@@ -878,6 +878,16 @@ def _normalize_next_rent_status(value):
     return "unknown"
 
 
+def _long_renew_next_state(renew_until, now_date, current_status):
+    """Return consistent renewal flags while a long-term payment is still active."""
+    status = _normalize_next_rent_status(current_status)
+    if status in {"non_renew", "reserved"}:
+        return 0, status
+    if now_date < _one_month_before(renew_until):
+        return 1, "confirmed"
+    return 0, "unknown"
+
+
 def normalize_renew_notice_days_text(value):
     raw = str(value or "").replace("，", ",")
     days = []
@@ -958,6 +968,7 @@ def _server_rental_cycle_key(server_row, now_dt=None):
 def apply_monthly_rental_rollover_if_needed(now_dt=None):
     now_dt = now_dt or datetime.now(TIMEZONE)
     with closing(get_conn()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
         rows = conn.execute(
             "SELECT id, name, reset_day, reset_hour, reset_minute, is_rented, is_renewed, renew_until_date, renter_name, renter_email, next_rent_status, rental_rollover_key, delivery_email_sent_at, renew_notice_sent_keys FROM servers ORDER BY sort_order ASC, id ASC"
         ).fetchall()
@@ -975,8 +986,9 @@ def apply_monthly_rental_rollover_if_needed(now_dt=None):
                 is_rented = int(row["is_rented"] or 0) == 1
                 next_current_tenant = current_tenant if is_rented else ""
                 next_current_email = current_email if is_rented else ""
-                long_renew_active = now_dt.date() < _one_month_before(renew_until)
-                desired_is_renewed = 1 if long_renew_active else 0
+                desired_is_renewed, desired_next_status = _long_renew_next_state(
+                    renew_until, now_dt.date(), row["next_rent_status"]
+                )
 
                 if rollover_key != cycle_key:
                     conn.execute(
@@ -985,29 +997,29 @@ def apply_monthly_rental_rollover_if_needed(now_dt=None):
                         SET last_month_tenant = ?,
                             renter_name = ?,
                             renter_email = ?,
-                            next_rent_status = 'confirmed',
+                            next_rent_status = ?,
                             is_renewed = ?,
                             delivery_email_sent_at = CASE WHEN ? <> '' THEN delivery_email_sent_at ELSE NULL END,
                             renew_notice_sent_keys = CASE WHEN ? <> '' THEN renew_notice_sent_keys ELSE '' END,
                             rental_rollover_key = ?
                         WHERE id = ?
                         """,
-                        (current_tenant, next_current_tenant, next_current_email, desired_is_renewed, next_current_email, next_current_email, cycle_key, row["id"]),
+                        (current_tenant, next_current_tenant, next_current_email, desired_next_status, desired_is_renewed, next_current_email, next_current_email, cycle_key, row["id"]),
                     )
                     changed += 1
                 elif (
-                    _normalize_next_rent_status(row["next_rent_status"]) != "confirmed"
+                    _normalize_next_rent_status(row["next_rent_status"]) != desired_next_status
                     or int(row["is_renewed"] or 0) != desired_is_renewed
                 ):
                     # 本月迁移已完成时，只修正续租标记，不重复改动租户资料。
                     conn.execute(
                         """
                         UPDATE servers
-                        SET next_rent_status = 'confirmed',
+                        SET next_rent_status = ?,
                             is_renewed = ?
                         WHERE id = ?
                         """,
-                        (desired_is_renewed, row["id"]),
+                        (desired_next_status, desired_is_renewed, row["id"]),
                     )
                     changed += 1
                 continue
@@ -5647,20 +5659,27 @@ def check_scheduled_reset_jobs(now_dt=None):
     batch_key = now.strftime("%Y-%m-%d %H:%M")
     scheduled_for = now.strftime("%Y-%m-%d %H:%M:%S")
 
-    with closing(get_conn()) as conn:
-        rows = conn.execute("SELECT * FROM servers ORDER BY sort_order ASC, id ASC").fetchall()
-
-    # 长期续费：在到期日前一个月的同一天，自动取消“续租中”状态。
+    # 长期续费：进入最后一个周期时，同时同步详情及出租管理状态。
     long_renew_events = []
     with closing(get_conn()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        rows = conn.execute("SELECT * FROM servers ORDER BY sort_order ASC, id ASC").fetchall()
         for row in rows:
             renew_until = _parse_date_text(row["renew_until_date"])
             if not renew_until:
                 continue
             one_month_before = _one_month_before(renew_until)
-            if now.date() >= one_month_before and now.date() < renew_until and int(row["is_renewed"] or 0) == 1:
-                conn.execute("UPDATE servers SET is_renewed = 0 WHERE id = ?", (row["id"],))
-                long_renew_events.append((row["id"], row["name"]))
+            if one_month_before <= now.date() < renew_until:
+                desired_is_renewed, desired_next_status = _long_renew_next_state(
+                    renew_until, now.date(), row["next_rent_status"]
+                )
+                if (int(row["is_renewed"] or 0) != desired_is_renewed
+                        or _normalize_next_rent_status(row["next_rent_status"]) != desired_next_status):
+                    conn.execute(
+                        "UPDATE servers SET is_renewed = ?, next_rent_status = ? WHERE id = ?",
+                        (desired_is_renewed, desired_next_status, row["id"]),
+                    )
+                    long_renew_events.append((row["id"], row["name"]))
         conn.commit()
         rows = conn.execute("SELECT * FROM servers ORDER BY sort_order ASC, id ASC").fetchall()
 
@@ -6429,6 +6448,7 @@ def send_manual_renew_notice_email(server_id):
 def update_rental_next_status(server_id):
     status = _normalize_next_rent_status(request.form.get("next_rent_status"))
     with closing(get_conn()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
             "SELECT id, name, renter_name, reserved_renter_name, renew_until_date FROM servers WHERE id = ?",
             (server_id,),
@@ -7106,17 +7126,40 @@ def delete_server(server_id):
 @login_required
 def toggle_renew(server_id):
     with closing(get_conn()) as conn:
-        row = conn.execute("SELECT is_renewed, name FROM servers WHERE id = ?", (server_id,)).fetchone()
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT is_renewed, name, next_rent_status, renew_until_date FROM servers WHERE id = ?",
+            (server_id,),
+        ).fetchone()
         if not row:
             flash("服务器不存在", "error")
             return redirect(url_for("details_page"))
         next_state = 0 if row["is_renewed"] else 1
-        conn.execute("UPDATE servers SET is_renewed = ? WHERE id = ?", (next_state, server_id))
+        renew_until = _parse_date_text(row["renew_until_date"])
+        now_date = datetime.now(TIMEZONE).date()
+
+        status = _normalize_next_rent_status(row["next_rent_status"])
+        next_status = "confirmed" if next_state else (
+            status if status in {"non_renew", "reserved"} else "unknown"
+        )
+        should_roll_long_renew = bool(
+            next_state and renew_until and _one_month_before(renew_until) <= now_date < renew_until
+        )
+        next_renew_until_text = (
+            _one_month_after(renew_until).strftime("%Y-%m-%d")
+            if should_roll_long_renew else str(row["renew_until_date"] or "")
+        )
+        conn.execute(
+            "UPDATE servers SET is_renewed = ?, next_rent_status = ?, renew_until_date = ? WHERE id = ?",
+            (next_state, next_status, next_renew_until_text, server_id),
+        )
         conn.commit()
     canceled = 0
     if next_state == 1:
         canceled = cancel_pending_scheduled_tasks(server_id, reason="已切换为续租状态，已取消队列中的定时重置任务")
-    flash("已切换为续租状态，后续将跳过定时重置" if next_state else "已关闭续租状态，恢复按计划重置", "success")
+    flash("已切换为续租状态，后续将跳过定时重置" if next_state else "已关闭续租状态；有效长期续费仍按截止日期保护", "success")
+    if should_roll_long_renew:
+        flash(f"长期续费已自动顺延至 {next_renew_until_text}", "success")
     if canceled:
         flash(f"[{row['name']}] 已取消 {canceled} 条排队中的定时重置任务", "success")
     return redirect(url_for("details_page"))
@@ -7131,23 +7174,27 @@ def set_renew_until(server_id):
         flash("长期续费日期格式错误，请使用 YYYY-MM-DD", "error")
         return redirect(url_for("details_page"))
     with closing(get_conn()) as conn:
-        row = conn.execute("SELECT id, name FROM servers WHERE id = ?", (server_id,)).fetchone()
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT id, name, next_rent_status FROM servers WHERE id = ?", (server_id,)).fetchone()
         if not row:
             flash("服务器不存在", "error")
             return redirect(url_for("details_page"))
 
-        if renew_until and datetime.now(TIMEZONE).date() < renew_until:
-            # 设置未来的长期续费日期时，立即同步出租状态；临近到期的提醒窗口仍遵循原有规则。
-            long_renew_active = datetime.now(TIMEZONE).date() < _one_month_before(renew_until)
+        now_date = datetime.now(TIMEZONE).date()
+        if renew_until and now_date < renew_until:
+            # 未来的长期续费日期按同一规则同步；最后一个周期不覆盖手动状态。
+            desired_is_renewed, desired_next_status = _long_renew_next_state(
+                renew_until, now_date, row["next_rent_status"]
+            )
             conn.execute(
                 """
                 UPDATE servers
                 SET renew_until_date = ?,
                     is_renewed = ?,
-                    next_rent_status = 'confirmed'
+                    next_rent_status = ?
                 WHERE id = ?
                 """,
-                (date_text, 1 if long_renew_active else 0, server_id),
+                (date_text, desired_is_renewed, desired_next_status, server_id),
             )
         else:
             conn.execute("UPDATE servers SET renew_until_date=? WHERE id=?", (date_text, server_id))
