@@ -5774,7 +5774,7 @@ def public_stock_group_page(section, group_id):
 def require_login():
     if DETAILED_LOG_ENABLED:
         g._req_start = time.time()
-    public_endpoints = {"login_page", "login_submit", "static", "uploaded_data_file", "api_v1_instances", "api_v1_instance_throttle"}
+    public_endpoints = {"login_page", "login_submit", "static", "uploaded_data_file", "api_v1_instances", "api_v1_instance_throttle", "api_v1_pt_configs"}
     if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
         if request.endpoint == "login_submit" or session.get("logged_in"):
             if not _same_origin_mutation():
