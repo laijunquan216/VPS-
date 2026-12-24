@@ -62,9 +62,14 @@ http://你的面板IP:5000
 ## 环境变量
 
 - `VPS_PANEL_DB`：数据库路径（默认 `panel.db`）
-- `FLASK_SECRET`：会话密钥（建议修改）
-- `PANEL_HOST`：监听地址（默认 `0.0.0.0`）
-- `PANEL_PORT`：监听端口（默认 `5000`）
+- `FLASK_SECRET`：会话密钥（至少 64 字符随机值，`install_panel.sh` 会自动生成并写入 `.env`）
+- `PANEL_CREDENTIAL_KEY`：凭据加密密钥（Fernet 密钥，必填；`install_panel.sh` 会自动生成并写入 `/opt/vps-panel/.env`，权限 `600`，升级时自动保留）
+- `PANEL_HOST`：监听地址（`install_panel.sh` 默认 `127.0.0.1`）
+- `PANEL_PORT`：监听端口（默认 `5000`，生产由 `waitress` 提供 WSGI 服务）
+- `PANEL_VT_ALLOWED_ROOTS`：允许本机 VT 数据打包的目录白名单（逗号分隔绝对路径）；默认仅允许已保存的 `local_vt_data_path` 及其子目录
+- `UPLOADED_FILE_URL_TTL_SECONDS`：`/files/<filename>` 签名下载链接有效期（秒，默认 `86400` 即 24 小时）
+- `PANEL_TRUST_PROXY`：是否信任反向代理传入的 `X-Forwarded-For`（默认 `0`；仅在 Nginx/Caddy 等可信反代后设为 `1`）
+- `LOGIN_MAX_FAILURES` / `LOGIN_BASE_LOCK_SECONDS`：登录防爆破阈值与基础锁定时长（默认连续失败 `5` 次锁定 `900` 秒并逐级加倍）
 - `SSH_RECONNECT_TIMEOUT_SECONDS`：重连超时秒数（默认 `1800`）
 - `SSH_RETRY_INTERVAL_SECONDS`：重连重试间隔秒数（默认 `15`）
 - `POST_REINSTALL_WAIT_SECONDS`：DD命令后台启动后首次等待秒数（默认 `30`）
@@ -115,9 +120,26 @@ Debian/Ubuntu 可执行：
 ## 安全建议（强烈建议）
 
 1. 请把面板放在仅你可访问的管理机上（配合安全组/IP 白名单）。
-2. 初次部署后立即修改 `FLASK_SECRET`。
+2. 初次部署后妥善保管 `/opt/vps-panel/.env` 中的 `FLASK_SECRET` 与 `PANEL_CREDENTIAL_KEY`（文件权限 `600`）。
 3. 建议反向代理到 HTTPS（Nginx/Caddy）。
 4. 脚本中避免打印敏感 Token（日志会保存输出）。
+
+### 凭据加密与备份恢复说明
+
+- **加密范围**：数据库中的 `servers.ssh_password`、`global_config.smtp_password`、`scp_accounts.refresh_token`（及历史 `scp_accounts.password`）使用 `cryptography.fernet.Fernet` 加密后存储，密文以 `enc:fernet:v1:` 为前缀；页面表单（设置页）不再回填 SMTP 密码与 SSH 密码，留空保存表示保留原值（服务器详情页仍保留明文 root 密码显示以便发货）。
+- **密钥位置**：加密密钥 `PANEL_CREDENTIAL_KEY` 独立存放在数据库之外的 `/opt/vps-panel/.env` 中（权限 `600`）。通过 `install_panel.sh` 安装时会自动生成，后续升级会自动保留已有密钥，不会覆盖。
+- **旧库自动迁移**：首次升级启动时，面板会自动将旧 `panel.db` 中的明文凭据就地加密；若 `PANEL_CREDENTIAL_KEY` 缺失、格式错误或与密文不匹配，启动会直接报错并中止，不会静默清空或写坏凭据。
+- **密钥丢失后果**：`PANEL_CREDENTIAL_KEY` 一旦丢失且无备份，数据库中已加密的 SSH 密码、SMTP 密码与 SCP Refresh Token 将**无法解密**，只能重新录入凭据并重新进行 Netcup OIDC 授权。请务必与数据库分开妥善备份 `.env` 中的该密钥。
+- **备份与恢复注意事项**：
+  - 手动下载与定时邮件发送的 JSON 备份均**不含明文凭据**（凭据以密文导出）。
+  - 迁移或恢复到新机器时，必须**同时迁移旧机器 `.env` 中的 `PANEL_CREDENTIAL_KEY`**，否则无法恢复或解密备份中的凭据（校验失败会在清空当前库之前直接报错）。
+  - 旧版明文 JSON 备份仍兼容导入，导入时会自动使用当前 `PANEL_CREDENTIAL_KEY` 加密入库。
+- **VT 目录打包与签名下载链接说明**：
+  - 本机 VT 数据打包仅允许白名单目录（`PANEL_VT_ALLOWED_ROOTS` 或已保存的 `local_vt_data_path` 及其子目录），通过 `realpath` 校验且不跟随指向白名单外的符号链接。首次在新目录打包前，请先在 `.env` 中配置 `PANEL_VT_ALLOWED_ROOTS`。
+  - `/files/<filename>` 签名链接现已带有效期（`exp` 参数，默认 24 小时）。**升级后旧版永不过期的签名链接将立即失效**；面板在执行 SSH 任务 2 注入链接时会自动生成新的有效签名链接，不影响正常部署流程。
+- **登录防爆破与生产 WSGI**：
+  - `/login` 按来源 IP 限制连续失败次数（默认 5 次锁定 15 分钟，再次触发逐级加倍，登录成功自动清零）；仅当 `PANEL_TRUST_PROXY=1` 时读取 `X-Forwarded-For`。
+  - 管理面板与公开库存页均改由 `waitress` 提供生产 WSGI 服务，升级时需通过 `install_panel.sh`（或 `pip install -r requirements.txt`）安装 `waitress`。
 
 ## 注意事项
 

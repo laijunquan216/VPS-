@@ -28,6 +28,7 @@ from logging.handlers import RotatingFileHandler
 from zoneinfo import ZoneInfo
 
 import paramiko
+from cryptography.fernet import Fernet, InvalidToken
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.executors.pool import ThreadPoolExecutor
 from flask import (
@@ -47,7 +48,7 @@ from flask import (
 from werkzeug.security import check_password_hash, generate_password_hash
 from markupsafe import Markup, escape
 from werkzeug.utils import secure_filename
-from werkzeug.serving import make_server
+from waitress import create_server as waitress_create_server
 
 DB_PATH = os.environ.get("VPS_PANEL_DB", "panel.db")
 PANEL_HOST = os.environ.get("PANEL_HOST", "0.0.0.0")
@@ -73,6 +74,12 @@ DEFAULT_MAX_RETRIES = int(os.environ.get("DEFAULT_MAX_RETRIES", "2"))
 DEFAULT_RETRY_BACKOFF_SECONDS = os.environ.get("DEFAULT_RETRY_BACKOFF_SECONDS", "60,180")
 SCHEDULED_RESET_GRACE_MINUTES = 5
 UPLOAD_DATA_DIR = os.environ.get("VPS_PANEL_UPLOAD_DATA_DIR", os.path.join(os.getcwd(), "uploaded_data"))
+UPLOADED_FILE_URL_TTL_SECONDS = max(60, int(os.environ.get("UPLOADED_FILE_URL_TTL_SECONDS", "86400")))
+PANEL_VT_ALLOWED_ROOTS = os.environ.get("PANEL_VT_ALLOWED_ROOTS", "").strip()
+PANEL_TRUST_PROXY = str(os.environ.get("PANEL_TRUST_PROXY", "0")).strip().lower() in {"1", "true", "yes", "on"}
+LOGIN_MAX_FAILURES = max(1, int(os.environ.get("LOGIN_MAX_FAILURES", "5")))
+LOGIN_BASE_LOCK_SECONDS = max(1, int(os.environ.get("LOGIN_BASE_LOCK_SECONDS", "900")))
+LOGIN_MAX_LOCK_SECONDS = max(LOGIN_BASE_LOCK_SECONDS, int(os.environ.get("LOGIN_MAX_LOCK_SECONDS", "86400")))
 os.makedirs(UPLOAD_DATA_DIR, exist_ok=True)
 
 app = Flask(__name__)
@@ -86,11 +93,212 @@ app.config.update(
     SESSION_COOKIE_SECURE=str(os.environ.get("PANEL_COOKIE_SECURE", "0")).strip().lower() in {"1", "true", "yes", "on"},
 )
 
-def _uploaded_file_signature(filename):
-    return hmac.new(app.secret_key.encode("utf-8"), filename.encode("utf-8"), hashlib.sha256).hexdigest()
+CREDENTIAL_CIPHER_PREFIX = "enc:fernet:v1:"
 
-def _signed_uploaded_file_url(filename):
-    return url_for("uploaded_data_file", filename=filename, sig=_uploaded_file_signature(filename))
+
+class CredentialEncryptionError(RuntimeError):
+    """Raised when PANEL_CREDENTIAL_KEY is missing/invalid or credential decryption fails."""
+
+
+def _build_credential_fernet(raw_key=None):
+    key_text = (os.environ.get("PANEL_CREDENTIAL_KEY") if raw_key is None else raw_key) or ""
+    key_text = key_text.strip()
+    if not key_text:
+        raise CredentialEncryptionError(
+            "PANEL_CREDENTIAL_KEY is not set; set a valid Fernet key in .env (or run install_panel.sh to generate it)"
+        )
+    try:
+        return Fernet(key_text.encode("utf-8"))
+    except Exception as exc:
+        raise CredentialEncryptionError(
+            "PANEL_CREDENTIAL_KEY is not a valid Fernet key; check .env and restore the original key"
+        ) from exc
+
+
+CREDENTIAL_FERNET = _build_credential_fernet()
+
+
+def is_encrypted_credential(value):
+    return isinstance(value, str) and value.startswith(CREDENTIAL_CIPHER_PREFIX)
+
+
+def decrypt_credential(value):
+    if value is None or value == "":
+        return ""
+    text = value if isinstance(value, str) else str(value)
+    if not text:
+        return ""
+    if not text.startswith(CREDENTIAL_CIPHER_PREFIX):
+        return text
+    token = text[len(CREDENTIAL_CIPHER_PREFIX):]
+    if not token:
+        raise CredentialEncryptionError("Encrypted credential payload is empty or corrupted")
+    try:
+        return CREDENTIAL_FERNET.decrypt(token.encode("utf-8")).decode("utf-8")
+    except InvalidToken as exc:
+        raise CredentialEncryptionError(
+            "无法使用当前 PANEL_CREDENTIAL_KEY 解密凭据，请检查 .env 中的 PANEL_CREDENTIAL_KEY 是否正确"
+        ) from exc
+
+
+def encrypt_credential(value):
+    if value is None or value == "":
+        return ""
+    text = value if isinstance(value, str) else str(value)
+    if not text:
+        return ""
+    if text.startswith(CREDENTIAL_CIPHER_PREFIX):
+        # Verify the existing ciphertext is decryptable with the active key.
+        decrypt_credential(text)
+        return text
+    token = CREDENTIAL_FERNET.encrypt(text.encode("utf-8")).decode("utf-8")
+    return CREDENTIAL_CIPHER_PREFIX + token
+
+
+def ensure_encrypted_credential(value):
+    return encrypt_credential(value)
+
+
+def _decrypt_row_fields(row, fields):
+    if row is None:
+        return None
+    item = dict(row)
+    for field in fields:
+        if field in item:
+            item[field] = decrypt_credential(item[field])
+    return item
+
+
+def migrate_plaintext_credentials(conn):
+    """Encrypt legacy plaintext credentials in place and verify existing ciphertexts."""
+    server_updates = []
+    for row in conn.execute("SELECT id, ssh_password FROM servers").fetchall():
+        raw_val = row["ssh_password"] or ""
+        if not raw_val:
+            continue
+        if is_encrypted_credential(raw_val):
+            decrypt_credential(raw_val)
+        else:
+            server_updates.append((encrypt_credential(raw_val), row["id"]))
+
+    global_updates = []
+    for row in conn.execute("SELECT id, smtp_password FROM global_config").fetchall():
+        raw_val = row["smtp_password"] or ""
+        if not raw_val:
+            continue
+        if is_encrypted_credential(raw_val):
+            decrypt_credential(raw_val)
+        else:
+            global_updates.append((encrypt_credential(raw_val), row["id"]))
+
+    scp_updates = []
+    for row in conn.execute("SELECT id, refresh_token, password FROM scp_accounts").fetchall():
+        raw_rt = row["refresh_token"] or ""
+        raw_pw = row["password"] or ""
+        new_rt = raw_rt
+        new_pw = raw_pw
+        changed = False
+        if raw_rt:
+            if is_encrypted_credential(raw_rt):
+                decrypt_credential(raw_rt)
+            else:
+                new_rt = encrypt_credential(raw_rt)
+                changed = True
+        if raw_pw:
+            if is_encrypted_credential(raw_pw):
+                decrypt_credential(raw_pw)
+            else:
+                new_pw = encrypt_credential(raw_pw)
+                changed = True
+        if changed:
+            scp_updates.append((new_rt, new_pw, row["id"]))
+
+    for enc_val, row_id in server_updates:
+        conn.execute("UPDATE servers SET ssh_password = ? WHERE id = ?", (enc_val, row_id))
+    for enc_val, row_id in global_updates:
+        conn.execute("UPDATE global_config SET smtp_password = ? WHERE id = ?", (enc_val, row_id))
+    for enc_rt, enc_pw, row_id in scp_updates:
+        conn.execute("UPDATE scp_accounts SET refresh_token = ?, password = ? WHERE id = ?", (enc_rt, enc_pw, row_id))
+
+def _uploaded_file_signature(filename, exp_ts):
+    payload = f"{filename}:{int(exp_ts)}".encode("utf-8")
+    return hmac.new(app.secret_key.encode("utf-8"), payload, hashlib.sha256).hexdigest()
+
+
+def _signed_uploaded_file_url(filename, ttl_seconds=None, now_ts=None):
+    ttl = UPLOADED_FILE_URL_TTL_SECONDS if ttl_seconds is None else max(1, int(ttl_seconds))
+    base_now = int(time.time()) if now_ts is None else int(now_ts)
+    exp_ts = base_now + ttl
+    sig = _uploaded_file_signature(filename, exp_ts)
+    return f"/files/{urlparse.quote(filename)}?exp={exp_ts}&sig={sig}"
+
+
+def _refresh_local_signed_file_url(url_text, ttl_seconds=None, now_ts=None):
+    text = (url_text or "").strip()
+    if not text:
+        return ""
+    parsed_url = urlparse.urlsplit(text)
+    filename = os.path.basename(parsed_url.path)
+    if parsed_url.path.endswith("/files/" + filename) and filename.lower().endswith(".zip"):
+        ttl = UPLOADED_FILE_URL_TTL_SECONDS if ttl_seconds is None else max(1, int(ttl_seconds))
+        base_now = int(time.time()) if now_ts is None else int(now_ts)
+        exp_ts = base_now + ttl
+        query = dict(urlparse.parse_qsl(parsed_url.query, keep_blank_values=True))
+        query["exp"] = str(exp_ts)
+        query["sig"] = _uploaded_file_signature(filename, exp_ts)
+        return urlparse.urlunsplit(
+            (parsed_url.scheme, parsed_url.netloc, parsed_url.path, urlparse.urlencode(query), parsed_url.fragment)
+        )
+    return text
+
+
+_LOGIN_ATTEMPTS = {}
+_LOGIN_ATTEMPTS_LOCK = threading.Lock()
+
+
+def _get_client_ip(req=None):
+    req_obj = req if req is not None else request
+    if PANEL_TRUST_PROXY:
+        xff = (req_obj.headers.get("X-Forwarded-For") or "").strip()
+        if xff:
+            first_ip = xff.split(",", 1)[0].strip()
+            if first_ip:
+                return first_ip
+    return (req_obj.remote_addr or "unknown").strip() or "unknown"
+
+
+def _check_login_rate_limit(client_ip, now_ts=None):
+    now = time.time() if now_ts is None else float(now_ts)
+    with _LOGIN_ATTEMPTS_LOCK:
+        entry = _LOGIN_ATTEMPTS.get(client_ip)
+        if not entry:
+            return False, 0
+        lock_until = float(entry.get("lock_until") or 0.0)
+        if now < lock_until:
+            return True, max(1, int(lock_until - now + 0.999))
+    return False, 0
+
+
+def _record_login_failure(client_ip, now_ts=None):
+    now = time.time() if now_ts is None else float(now_ts)
+    with _LOGIN_ATTEMPTS_LOCK:
+        entry = _LOGIN_ATTEMPTS.setdefault(client_ip, {"failures": 0, "lock_until": 0.0, "lock_level": 0})
+        entry["failures"] = int(entry.get("failures") or 0) + 1
+        if entry["failures"] >= LOGIN_MAX_FAILURES:
+            entry["lock_level"] = int(entry.get("lock_level") or 0) + 1
+            duration = min(
+                LOGIN_BASE_LOCK_SECONDS * (2 ** (entry["lock_level"] - 1)),
+                LOGIN_MAX_LOCK_SECONDS,
+            )
+            entry["lock_until"] = now + duration
+            entry["failures"] = 0
+            return True, int(duration)
+        return False, 0
+
+
+def _clear_login_failures(client_ip):
+    with _LOGIN_ATTEMPTS_LOCK:
+        _LOGIN_ATTEMPTS.pop(client_ip, None)
 
 def _same_origin_mutation():
     source = (request.headers.get("Origin") or request.headers.get("Referer") or "").strip()
@@ -200,6 +408,27 @@ SNAPSHOT_RUNNING_SERVERS = set()
 SCP_OIDC_BASE = "https://www.servercontrolpanel.de/realms/scp/protocol/openid-connect"
 SCP_DEVICE_FLOWS = {}
 SCP_DEVICE_FLOWS_LOCK = threading.Lock()
+SCP_ACCOUNT_LOCKS = {}
+SCP_ACCOUNT_LOCKS_GUARD = threading.Lock()
+SCP_ACCESS_TOKEN_CACHE = {}
+SCP_TOKEN_REFRESH_MARGIN_SECONDS = 60
+
+
+def _get_scp_account_lock(account_key):
+    with SCP_ACCOUNT_LOCKS_GUARD:
+        lock = SCP_ACCOUNT_LOCKS.get(account_key)
+        if lock is None:
+            lock = threading.Lock()
+            SCP_ACCOUNT_LOCKS[account_key] = lock
+        return lock
+
+
+def _invalidate_scp_token_cache(account_id):
+    if account_id is None:
+        return
+    key = f"id:{int(account_id)}"
+    with _get_scp_account_lock(key):
+        SCP_ACCESS_TOKEN_CACHE.pop(key, None)
 
 
 def get_conn():
@@ -626,20 +855,16 @@ def init_db():
                 (generate_password_hash(initial_password), datetime.now(TIMEZONE).strftime("%Y-%m-%d %H:%M:%S")),
             )
             _write_initial_admin_password(initial_password)
-        # Re-sign stored ZIP download URLs when the signing key changes.
+        # Re-sign stored ZIP download URLs when the signing key changes or legacy URLs lack exp.
         cfg = conn.execute("SELECT data_zip_url, local_vt_data_zip_url FROM global_config WHERE id = 1").fetchone()
         for column in ("data_zip_url", "local_vt_data_zip_url"):
             old_url = str(cfg[column] or "").strip() if cfg else ""
             if not old_url:
                 continue
-            parsed_url = urlparse.urlsplit(old_url)
-            filename = os.path.basename(parsed_url.path)
-            if parsed_url.path.endswith("/files/" + filename) and filename.lower().endswith(".zip"):
-                query = dict(urlparse.parse_qsl(parsed_url.query, keep_blank_values=True))
-                query["sig"] = _uploaded_file_signature(filename)
-                new_url = urlparse.urlunsplit((parsed_url.scheme, parsed_url.netloc, parsed_url.path, urlparse.urlencode(query), parsed_url.fragment))
-                if new_url != old_url:
-                    conn.execute(f"UPDATE global_config SET {column} = ? WHERE id = 1", (new_url,))
+            new_url = _refresh_local_signed_file_url(old_url)
+            if new_url and new_url != old_url:
+                conn.execute(f"UPDATE global_config SET {column} = ? WHERE id = 1", (new_url,))
+        migrate_plaintext_credentials(conn)
         conn.commit()
 
 
@@ -737,7 +962,7 @@ def start_api_image_refresh_background_job():
 
 def list_servers():
     with closing(get_conn()) as conn:
-        return conn.execute(
+        rows = conn.execute(
             """
             SELECT s.*, g.name AS group_name, g.description AS group_description, g.sort_order AS group_sort_order
             FROM servers s
@@ -745,6 +970,7 @@ def list_servers():
             ORDER BY s.sort_order ASC, s.id ASC
             """
         ).fetchall()
+    return [_decrypt_row_fields(row, ("ssh_password",)) for row in rows]
 
 
 def list_server_groups():
@@ -809,66 +1035,10 @@ def save_traffic_metrics_cache(server_id, windows, daily_rows, steps, samples):
         conn.commit()
 
 
-def load_traffic_metrics_cache_map():
-    with closing(get_conn()) as conn:
-        rows = conn.execute("SELECT * FROM traffic_metrics_cache").fetchall()
-    out = {}
-    for row in rows:
-        try:
-            windows = json.loads(row["windows_json"] or "{}")
-        except Exception:
-            windows = {}
-        try:
-            daily_rows = json.loads(row["daily_rows_json"] or "[]")
-        except Exception:
-            daily_rows = []
-        try:
-            steps = json.loads(row["steps_json"] or "{}")
-        except Exception:
-            steps = {}
-        try:
-            samples = json.loads(row["samples_json"] or "{}")
-        except Exception:
-            samples = {}
-        out[row["server_id"]] = {
-            "generated_at": row["generated_at"],
-            "windows": windows,
-            "daily_rows": daily_rows,
-            "steps": steps,
-            "samples": samples,
-        }
-    return out
-
-
-def save_traffic_metrics_cache(server_id, windows, daily_rows, steps, samples):
-    now_text = datetime.now(TIMEZONE).strftime("%Y-%m-%d %H:%M:%S")
-    with closing(get_conn()) as conn:
-        conn.execute(
-            """
-            INSERT INTO traffic_metrics_cache(server_id, generated_at, windows_json, daily_rows_json, steps_json, samples_json)
-            VALUES(?, ?, ?, ?, ?, ?)
-            ON CONFLICT(server_id) DO UPDATE SET
-                generated_at=excluded.generated_at,
-                windows_json=excluded.windows_json,
-                daily_rows_json=excluded.daily_rows_json,
-                steps_json=excluded.steps_json,
-                samples_json=excluded.samples_json
-            """,
-            (
-                server_id,
-                now_text,
-                json.dumps(windows or {}, ensure_ascii=False),
-                json.dumps(daily_rows or [], ensure_ascii=False),
-                json.dumps(steps or {}, ensure_ascii=False),
-                json.dumps(samples or {}, ensure_ascii=False),
-            ),
-        )
-        conn.commit()
-
-
 def get_server(server_id):
     with closing(get_conn()) as conn:
-        return conn.execute("SELECT * FROM servers WHERE id=?", (server_id,)).fetchone()
+        row = conn.execute("SELECT * FROM servers WHERE id=?", (server_id,)).fetchone()
+    return _decrypt_row_fields(row, ("ssh_password",))
 
 
 def _normalize_next_rent_status(value):
@@ -1083,14 +1253,16 @@ def list_rental_management_rows():
 
 def list_scp_accounts():
     with closing(get_conn()) as conn:
-        return conn.execute("SELECT * FROM scp_accounts ORDER BY id ASC").fetchall()
+        rows = conn.execute("SELECT * FROM scp_accounts ORDER BY id ASC").fetchall()
+    return [_decrypt_row_fields(row, ("refresh_token", "password")) for row in rows]
 
 
 def get_scp_account(account_id):
     if not account_id:
         return None
     with closing(get_conn()) as conn:
-        return conn.execute("SELECT * FROM scp_accounts WHERE id=?", (account_id,)).fetchone()
+        row = conn.execute("SELECT * FROM scp_accounts WHERE id=?", (account_id,)).fetchone()
+    return _decrypt_row_fields(row, ("refresh_token", "password"))
 
 
 def bind_scp_server(server_id, account_id, scp_server_id):
@@ -1235,38 +1407,68 @@ def _scp_oidc_post_form(path, form_data, timeout_seconds=30):
     return json.loads(raw or "{}")
 
 
-def _scp_rest_refresh_access_token(account_row, timeout_seconds=60):
-    refresh_token = (account_row["refresh_token"] or "").strip()
-    if not refresh_token:
-        return None
-
-    data = _scp_oidc_post_form(
-        "token",
-        {
-            "client_id": "scp",
-            "refresh_token": refresh_token,
-            "grant_type": "refresh_token",
-        },
-        timeout_seconds=timeout_seconds,
-    )
-    token = _scp_rest_extract_token(data)
-    if not token:
-        detail = data.get("error_description") or data.get("error") or "未返回access_token"
-        raise RuntimeError(f"SCP OIDC 刷新失败: {detail}")
-
-    # Keycloak may rotate refresh tokens. Persist the replacement immediately
-    # so subsequent requests do not keep presenting an invalidated token.
-    rotated_refresh = str(data.get("refresh_token") or "").strip()
+def _scp_rest_refresh_access_token(account_row, timeout_seconds=60, force_refresh=False):
     account_id = account_row["id"] if isinstance(account_row, sqlite3.Row) else account_row.get("id")
-    if rotated_refresh and rotated_refresh != refresh_token and account_id:
-        now_text = datetime.now(TIMEZONE).strftime("%Y-%m-%d %H:%M:%S")
-        with closing(get_conn()) as conn:
-            conn.execute(
-                "UPDATE scp_accounts SET refresh_token=?, updated_at=? WHERE id=?",
-                (rotated_refresh, now_text, account_id),
-            )
-            conn.commit()
-    return token
+    fallback_rt = decrypt_credential((account_row["refresh_token"] or "").strip()).strip()
+    cache_key = f"id:{int(account_id)}" if account_id else f"rt:{hashlib.sha256(fallback_rt.encode('utf-8')).hexdigest()[:16]}"
+
+    with _get_scp_account_lock(cache_key):
+        now = time.time()
+        if not force_refresh:
+            cached = SCP_ACCESS_TOKEN_CACHE.get(cache_key)
+            if cached and cached.get("token") and now < float(cached.get("expires_at") or 0):
+                return cached["token"]
+
+        # Re-read refresh_token from DB inside the lock so concurrent waiters
+        # always use the latest rotated token if another thread refreshed earlier.
+        refresh_token = fallback_rt
+        if account_id:
+            with closing(get_conn()) as conn:
+                latest_row = conn.execute(
+                    "SELECT refresh_token FROM scp_accounts WHERE id = ?",
+                    (account_id,),
+                ).fetchone()
+            if latest_row and latest_row["refresh_token"]:
+                refresh_token = decrypt_credential((latest_row["refresh_token"] or "").strip()).strip()
+        if not refresh_token:
+            return None
+
+        data = _scp_oidc_post_form(
+            "token",
+            {
+                "client_id": "scp",
+                "refresh_token": refresh_token,
+                "grant_type": "refresh_token",
+            },
+            timeout_seconds=timeout_seconds,
+        )
+        token = _scp_rest_extract_token(data)
+        if not token:
+            detail = data.get("error_description") or data.get("error") or "未返回access_token"
+            raise RuntimeError(f"SCP OIDC 刷新失败: {detail}")
+
+        # Keycloak may rotate refresh tokens. Persist the replacement atomically
+        # inside the per-account lock before releasing any waiting callers.
+        rotated_refresh = str(data.get("refresh_token") or "").strip()
+        if rotated_refresh and rotated_refresh != refresh_token and account_id:
+            now_text = datetime.now(TIMEZONE).strftime("%Y-%m-%d %H:%M:%S")
+            with closing(get_conn()) as conn:
+                conn.execute(
+                    "UPDATE scp_accounts SET refresh_token=?, updated_at=? WHERE id=?",
+                    (encrypt_credential(rotated_refresh), now_text, account_id),
+                )
+                conn.commit()
+
+        try:
+            expires_in = int(data.get("expires_in") or 300)
+        except (TypeError, ValueError):
+            expires_in = 300
+        effective_ttl = max(15, expires_in - SCP_TOKEN_REFRESH_MARGIN_SECONDS) if expires_in > SCP_TOKEN_REFRESH_MARGIN_SECONDS else max(5, expires_in // 2)
+        SCP_ACCESS_TOKEN_CACHE[cache_key] = {
+            "token": token,
+            "expires_at": time.time() + effective_ttl,
+        }
+        return token
 
 
 def _scp_device_flow_owner():
@@ -1369,7 +1571,7 @@ def poll_scp_device_authorization(flow_id):
         return jsonify({"status": "error", "message": "连接 Netcup 授权服务失败，请稍后重试"}), 502
 
     if data.get("access_token") and data.get("refresh_token"):
-        refresh_token = str(data["refresh_token"]).strip()
+        refresh_token = encrypt_credential(str(data["refresh_token"]).strip())
         now_text = datetime.now(TIMEZONE).strftime("%Y-%m-%d %H:%M:%S")
         with closing(get_conn()) as conn:
             existing = conn.execute("SELECT id FROM scp_accounts WHERE username=? LIMIT 1", (flow["username"],)).fetchone()
@@ -1386,6 +1588,7 @@ def poll_scp_device_authorization(flow_id):
                 )
                 account_id = cur.lastrowid
             conn.commit()
+        _invalidate_scp_token_cache(account_id)
         with SCP_DEVICE_FLOWS_LOCK:
             flow["status"] = "completed"
             flow["device_code"] = ""
@@ -2250,11 +2453,12 @@ def get_global_config():
     with closing(get_conn()) as conn:
         row = conn.execute("SELECT * FROM global_config WHERE id=1").fetchone()
         if row:
-            return row
+            return _decrypt_row_fields(row, ("smtp_password",))
         now_text = datetime.now(TIMEZONE).strftime("%Y-%m-%d %H:%M:%S")
         conn.execute("INSERT OR IGNORE INTO global_config(id, updated_at) VALUES (1, ?)", (now_text,))
         conn.commit()
-        return conn.execute("SELECT * FROM global_config WHERE id=1").fetchone()
+        row = conn.execute("SELECT * FROM global_config WHERE id=1").fetchone()
+        return _decrypt_row_fields(row, ("smtp_password",))
 
 
 
@@ -2301,6 +2505,11 @@ def update_detailed_log_config(enabled, log_path):
 
 def update_global_config(reset_command, ssh_command_2, ssh_command_3, agent_install_command, panel_base_url, notify_email_enabled, smtp_host, smtp_port, smtp_user, smtp_password, smtp_from, notify_email_to, traffic_sample_interval_minutes, data_zip_enabled, data_zip_source, local_vt_data_path, local_setting_json_enabled, api_failure_notify_enabled, renew_notice_days):
     with closing(get_conn()) as conn:
+        if smtp_password:
+            stored_smtp_password = encrypt_credential(smtp_password)
+        else:
+            existing = conn.execute("SELECT smtp_password FROM global_config WHERE id=1").fetchone()
+            stored_smtp_password = ensure_encrypted_credential((existing["smtp_password"] if existing else "") or "")
         conn.execute(
             """
             UPDATE global_config
@@ -2317,7 +2526,7 @@ def update_global_config(reset_command, ssh_command_2, ssh_command_3, agent_inst
                 smtp_host.strip(),
                 int(smtp_port),
                 smtp_user.strip(),
-                smtp_password,
+                stored_smtp_password,
                 smtp_from.strip(),
                 notify_email_to.strip(),
                 max(1, int(traffic_sample_interval_minutes)),
@@ -2390,7 +2599,7 @@ def list_logs_grouped_by_server(limit_per_server=50):
 
 def list_detail_rows():
     with closing(get_conn()) as conn:
-        return conn.execute(
+        rows = conn.execute(
             """
             SELECT s.id, s.name, s.renter_name, s.renter_email, s.delivery_email_sent_at, s.server_note, s.ip, s.ssh_password, s.reset_day, s.reset_hour, s.reset_minute,
                    s.auto_reset, s.is_renewed, s.is_rented, s.renew_until_date, s.next_rent_status, s.sort_order,
@@ -2425,6 +2634,7 @@ def list_detail_rows():
             ORDER BY s.sort_order ASC, s.id ASC
             """
         ).fetchall()
+    return [_decrypt_row_fields(row, ("ssh_password",)) for row in rows]
 
 
 def export_backup_payload():
@@ -2438,12 +2648,22 @@ def export_backup_payload():
         scp_accounts = [dict(row) for row in conn.execute("SELECT * FROM scp_accounts ORDER BY id").fetchall()]
         server_groups = [dict(row) for row in conn.execute("SELECT * FROM server_groups ORDER BY sort_order ASC, id ASC").fetchall()]
 
+    global_cfg_dict = dict(global_cfg) if global_cfg else {}
+    if global_cfg_dict:
+        global_cfg_dict["smtp_password"] = ensure_encrypted_credential(global_cfg_dict.get("smtp_password") or "")
+    for server in servers:
+        server["ssh_password"] = ensure_encrypted_credential(server.get("ssh_password") or "")
+    for account in scp_accounts:
+        account["refresh_token"] = ensure_encrypted_credential(account.get("refresh_token") or "")
+        account["password"] = ensure_encrypted_credential(account.get("password") or "")
+
     payload = {
         "meta": {
             "exported_at": datetime.now(TIMEZONE).strftime("%Y-%m-%d %H:%M:%S"),
             "version": 2,
+            "credentials_encrypted": True,
         },
-        "global_config": dict(global_cfg) if global_cfg else {},
+        "global_config": global_cfg_dict,
         "servers": servers,
         "job_logs": logs,
         "task_queue": queued_tasks,
@@ -2471,6 +2691,18 @@ def restore_backup_payload(payload):
     if not isinstance(servers, list) or not isinstance(logs, list) or not isinstance(global_cfg, dict) or not isinstance(queued_tasks, list) or not isinstance(notification_batches, list) or not isinstance(notification_batch_items, list) or not isinstance(scp_accounts, list) or not isinstance(server_groups, list):
         raise ValueError("备份文件缺少必要字段")
 
+    # Validate & encrypt all credentials BEFORE touching the database so a wrong
+    # PANEL_CREDENTIAL_KEY fails fast without wiping existing data.
+    prepared_smtp_password = ensure_encrypted_credential(global_cfg.get("smtp_password", ""))
+    prepared_server_passwords = [ensure_encrypted_credential(server.get("ssh_password", "")) for server in servers]
+    prepared_scp_creds = [
+        (
+            ensure_encrypted_credential(account.get("password", "")),
+            ensure_encrypted_credential(account.get("refresh_token", "")),
+        )
+        for account in scp_accounts
+    ]
+
     with closing(get_conn()) as conn:
         conn.execute("DELETE FROM job_logs")
         conn.execute("DELETE FROM servers")
@@ -2481,114 +2713,146 @@ def restore_backup_payload(payload):
         conn.execute("DELETE FROM scp_accounts")
         conn.execute("DELETE FROM server_groups")
 
+        auto_delay_hours = int(global_cfg.get("auto_delivery_delay_hours", 6) or 6)
+        auto_delay_minutes_raw = global_cfg.get("auto_delivery_delay_minutes")
+        if auto_delay_minutes_raw is None or float(auto_delay_minutes_raw or 0) <= 0:
+            auto_delay_minutes = float(max(0, auto_delay_hours) * 60)
+        else:
+            auto_delay_minutes = float(auto_delay_minutes_raw)
+
+        global_cfg_row = {
+            "id": 1,
+            "reset_command": global_cfg.get("reset_command", ""),
+            "ssh_command_2": global_cfg.get("ssh_command_2", ""),
+            "ssh_command_3": global_cfg.get("ssh_command_3", ""),
+            "agent_install_command": global_cfg.get("agent_install_command", ""),
+            "panel_base_url": global_cfg.get("panel_base_url", ""),
+            "notify_email_enabled": int(global_cfg.get("notify_email_enabled", 0)),
+            "smtp_host": global_cfg.get("smtp_host", ""),
+            "smtp_port": int(global_cfg.get("smtp_port", 587) or 587),
+            "smtp_user": global_cfg.get("smtp_user", ""),
+            "smtp_password": prepared_smtp_password,
+            "smtp_from": global_cfg.get("smtp_from", ""),
+            "notify_email_to": global_cfg.get("notify_email_to", ""),
+            "traffic_sample_interval_minutes": int(global_cfg.get("traffic_sample_interval_minutes", 60) or 60),
+            "backup_email_enabled": int(global_cfg.get("backup_email_enabled", 0) or 0),
+            "backup_email_to": global_cfg.get("backup_email_to", ""),
+            "backup_interval_days": int(global_cfg.get("backup_interval_days", 7) or 7),
+            "backup_last_sent_at": global_cfg.get("backup_last_sent_at"),
+            "detailed_log_enabled": int(global_cfg.get("detailed_log_enabled", DETAILED_LOG_ENABLED_DEFAULT) or 0),
+            "detailed_log_path": (global_cfg.get("detailed_log_path", DETAILED_LOG_PATH_DEFAULT) or DETAILED_LOG_PATH_DEFAULT).strip(),
+            "data_zip_url": global_cfg.get("data_zip_url", ""),
+            "data_zip_enabled": int(global_cfg.get("data_zip_enabled", 0) or 0),
+            "data_zip_source": global_cfg.get("data_zip_source", "original"),
+            "local_vt_data_path": global_cfg.get("local_vt_data_path", ""),
+            "local_vt_data_zip_url": global_cfg.get("local_vt_data_zip_url", ""),
+            "local_setting_json_path": global_cfg.get("local_setting_json_path", ""),
+            "local_setting_json_enabled": int(global_cfg.get("local_setting_json_enabled", 0) or 0),
+            "api_failure_notify_enabled": int(global_cfg.get("api_failure_notify_enabled", 0) or 0),
+            "auto_delivery_delay_hours": auto_delay_hours,
+            "auto_delivery_delay_minutes": auto_delay_minutes,
+            "panel_password_hash": global_cfg.get("panel_password_hash") or _generate_initial_admin_password_hash(),
+            "renew_notice_days": normalize_renew_notice_days_text(global_cfg.get("renew_notice_days", "5,2")),
+            "stock_page_title": (global_cfg.get("stock_page_title", "库存展示") or "库存展示").strip(),
+            "public_stock_port": int(global_cfg.get("public_stock_port", PUBLIC_STOCK_PORT) or PUBLIC_STOCK_PORT),
+            "updated_at": global_cfg.get("updated_at"),
+        }
+        gc_cols = list(global_cfg_row.keys())
         conn.execute(
-            """
-            INSERT INTO global_config(id, reset_command, ssh_command_2, ssh_command_3, agent_install_command, panel_base_url, notify_email_enabled, smtp_host, smtp_port, smtp_user, smtp_password, smtp_from, notify_email_to, traffic_sample_interval_minutes, backup_email_enabled, backup_email_to, backup_interval_days, backup_last_sent_at, detailed_log_enabled, detailed_log_path, data_zip_url, data_zip_enabled, data_zip_source, local_vt_data_path, local_vt_data_zip_url, local_setting_json_path, local_setting_json_enabled, api_failure_notify_enabled, panel_password_hash, renew_notice_days, stock_page_title, public_stock_port, updated_at)
-            VALUES(1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-            """,
-            (
-                global_cfg.get("reset_command", ""),
-                global_cfg.get("ssh_command_2", ""),
-                global_cfg.get("ssh_command_3", ""),
-                global_cfg.get("agent_install_command", ""),
-                global_cfg.get("panel_base_url", ""),
-                int(global_cfg.get("notify_email_enabled", 0)),
-                global_cfg.get("smtp_host", ""),
-                int(global_cfg.get("smtp_port", 587) or 587),
-                global_cfg.get("smtp_user", ""),
-                global_cfg.get("smtp_password", ""),
-                global_cfg.get("smtp_from", ""),
-                global_cfg.get("notify_email_to", ""),
-                int(global_cfg.get("traffic_sample_interval_minutes", 60) or 60),
-                int(global_cfg.get("backup_email_enabled", 0) or 0),
-                global_cfg.get("backup_email_to", ""),
-                int(global_cfg.get("backup_interval_days", 7) or 7),
-                global_cfg.get("backup_last_sent_at"),
-                int(global_cfg.get("detailed_log_enabled", DETAILED_LOG_ENABLED_DEFAULT) or 0),
-                (global_cfg.get("detailed_log_path", DETAILED_LOG_PATH_DEFAULT) or DETAILED_LOG_PATH_DEFAULT).strip(),
-                global_cfg.get("data_zip_url", ""),
-                int(global_cfg.get("data_zip_enabled", 0) or 0),
-                global_cfg.get("data_zip_source", "original"),
-                global_cfg.get("local_vt_data_path", ""),
-                global_cfg.get("local_vt_data_zip_url", ""),
-                global_cfg.get("local_setting_json_path", ""),
-                int(global_cfg.get("local_setting_json_enabled", 0) or 0),
-                int(global_cfg.get("api_failure_notify_enabled", 0) or 0),
-                global_cfg.get("panel_password_hash") or _generate_initial_admin_password_hash(),
-                normalize_renew_notice_days_text(global_cfg.get("renew_notice_days", "5,2")),
-                (global_cfg.get("stock_page_title", "库存展示") or "库存展示").strip(),
-                int(global_cfg.get("public_stock_port", PUBLIC_STOCK_PORT) or PUBLIC_STOCK_PORT),
-                global_cfg.get("updated_at"),
-            ),
+            f"INSERT INTO global_config({', '.join(gc_cols)}) VALUES({', '.join('?' for _ in gc_cols)})",
+            tuple(global_cfg_row[c] for c in gc_cols),
         )
 
-        for server in servers:
+        for idx, server in enumerate(servers):
+            server_row_data = {
+                "id": server.get("id"),
+                "name": server.get("name", ""),
+                "ip": server.get("ip", ""),
+                "ssh_port": int(server.get("ssh_port", 22)),
+                "ssh_user": server.get("ssh_user", "root") or "root",
+                "ssh_password": prepared_server_passwords[idx],
+                "reset_day": int(server.get("reset_day", 1)),
+                "reset_hour": int(server.get("reset_hour", 1)),
+                "reset_minute": int(server.get("reset_minute", 0)),
+                "auto_reset": int(server.get("auto_reset", 0)),
+                "is_renewed": int(server.get("is_renewed", 0)),
+                "is_rented": int(server.get("is_rented", 0)),
+                "renew_until_date": server.get("renew_until_date", ""),
+                "next_rent_status": _normalize_next_rent_status(server.get("next_rent_status", "unknown")),
+                "last_month_tenant": (server.get("last_month_tenant", "") or "").strip(),
+                "rental_rollover_key": (server.get("rental_rollover_key", "") or "").strip(),
+                "renter_name": (server.get("renter_name", "") or "").strip(),
+                "renter_email": (server.get("renter_email", "") or "").strip(),
+                "reserved_renter_name": (server.get("reserved_renter_name", "") or "").strip(),
+                "reserved_renter_email": (server.get("reserved_renter_email", "") or "").strip(),
+                "delivery_email_sent_at": server.get("delivery_email_sent_at"),
+                "pending_delivery_at": (server.get("pending_delivery_at", "") or "").strip(),
+                "pending_delivery_done": int(server.get("pending_delivery_done", 0) or 0),
+                "pending_delivery_batch_key": (server.get("pending_delivery_batch_key", "") or "").strip(),
+                "last_scheduled_trigger_key": (server.get("last_scheduled_trigger_key", "") or "").strip(),
+                "renew_notice_sent_keys": (server.get("renew_notice_sent_keys", "") or "").strip(),
+                "server_note": (server.get("server_note", "") or "").strip(),
+                "server_group_id": server.get("server_group_id"),
+                "sort_order": int(server.get("sort_order", 0)),
+                "max_retries": int(server.get("max_retries", 2)),
+                "retry_backoff_seconds": str(server.get("retry_backoff_seconds", "60,180")),
+                "scp_account_id": server.get("scp_account_id"),
+                "scp_server_id": server.get("scp_server_id", ""),
+                "reinstall_mode": (server.get("reinstall_mode") or "ssh"),
+                "agent_token": server.get("agent_token", ""),
+                "period_key": server.get("period_key", ""),
+                "period_upload_bytes": int(server.get("period_upload_bytes", 0)),
+                "period_download_bytes": int(server.get("period_download_bytes", 0)),
+                "last_agent_rx_bytes": int(server.get("last_agent_rx_bytes", 0)),
+                "last_agent_tx_bytes": int(server.get("last_agent_tx_bytes", 0)),
+                "last_agent_report_at": server.get("last_agent_report_at"),
+                "last_traffic_sync_at": server.get("last_traffic_sync_at"),
+                "traffic_sample_interval_minutes": int(server.get("traffic_sample_interval_minutes", 0) or 0),
+                "last_traffic_sample_attempt_at": server.get("last_traffic_sample_attempt_at"),
+                "traffic_throttled": int(server.get("traffic_throttled", 0) or 0),
+                "last_reset_at": server.get("last_reset_at"),
+                "ssh_status": (server.get("ssh_status", "unknown") or "unknown"),
+                "ssh_checked_at": server.get("ssh_checked_at"),
+                "scp_image_catalog": server.get("scp_image_catalog", "") or "",
+                "scp_selected_image": server.get("scp_selected_image", "") or "",
+                "snapshot_auto_enabled": int(server.get("snapshot_auto_enabled", 0) or 0),
+                "snapshot_auto_mode": (server.get("snapshot_auto_mode", "online") or "online"),
+                "snapshot_auto_disk_name": (server.get("snapshot_auto_disk_name", "") or ""),
+                "snapshot_keep_count": int(server.get("snapshot_keep_count", 3) or 3),
+                "snapshot_schedule_hour": int(server.get("snapshot_schedule_hour", 3) or 3),
+                "snapshot_schedule_minute": int(server.get("snapshot_schedule_minute", 0) or 0),
+                "snapshot_schedule_cron": (server.get("snapshot_schedule_cron", "0 3 * * *") or "0 3 * * *"),
+                "snapshot_last_run_slot": (server.get("snapshot_last_run_slot", "") or ""),
+            }
+            s_cols = list(server_row_data.keys())
             conn.execute(
-                """
-                INSERT INTO servers(id, name, ip, ssh_port, ssh_user, ssh_password, reset_day, reset_hour, reset_minute, auto_reset, is_renewed, is_rented, renew_until_date, next_rent_status, last_month_tenant, rental_rollover_key, renter_name, renter_email, delivery_email_sent_at, pending_delivery_at, pending_delivery_done, pending_delivery_batch_key, renew_notice_sent_keys, server_note, server_group_id, sort_order, max_retries, retry_backoff_seconds, scp_account_id, scp_server_id, reinstall_mode, agent_token, period_key, period_upload_bytes, period_download_bytes, last_agent_rx_bytes, last_agent_tx_bytes, last_agent_report_at, last_reset_at, ssh_status, ssh_checked_at)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                """,
-                (
-                    server.get("id"),
-                    server.get("name", ""),
-                    server.get("ip", ""),
-                    int(server.get("ssh_port", 22)),
-                    server.get("ssh_user", "root") or "root",
-                    server.get("ssh_password", ""),
-                    int(server.get("reset_day", 1)),
-                    int(server.get("reset_hour", 1)),
-                    int(server.get("reset_minute", 0)),
-                    int(server.get("auto_reset", 0)),
-                    int(server.get("is_renewed", 0)),
-                    int(server.get("is_rented", 0)),
-                    server.get("renew_until_date", ""),
-                    _normalize_next_rent_status(server.get("next_rent_status", "unknown")),
-                    (server.get("last_month_tenant", "") or "").strip(),
-                    (server.get("rental_rollover_key", "") or "").strip(),
-                    (server.get("renter_name", "") or "").strip(),
-                    (server.get("renter_email", "") or "").strip(),
-                    server.get("delivery_email_sent_at"),
-                    (server.get("pending_delivery_at", "") or "").strip(),
-                    int(server.get("pending_delivery_done", 0) or 0),
-                    (server.get("pending_delivery_batch_key", "") or "").strip(),
-                    (server.get("renew_notice_sent_keys", "") or "").strip(),
-                    (server.get("server_note", "") or "").strip(),
-                    server.get("server_group_id"),
-                    int(server.get("sort_order", 0)),
-                    int(server.get("max_retries", 2)),
-                    str(server.get("retry_backoff_seconds", "60,180")),
-                    server.get("scp_account_id"),
-                    server.get("scp_server_id", ""),
-                    (server.get("reinstall_mode") or "ssh"),
-                    server.get("agent_token", ""),
-                    server.get("period_key", ""),
-                    int(server.get("period_upload_bytes", 0)),
-                    int(server.get("period_download_bytes", 0)),
-                    int(server.get("last_agent_rx_bytes", 0)),
-                    int(server.get("last_agent_tx_bytes", 0)),
-                    server.get("last_agent_report_at"),
-                    server.get("last_reset_at"),
-                    (server.get("ssh_status", "unknown") or "unknown"),
-                    server.get("ssh_checked_at"),
-                ),
+                f"INSERT INTO servers({', '.join(s_cols)}) VALUES({', '.join('?' for _ in s_cols)})",
+                tuple(server_row_data[c] for c in s_cols),
             )
 
-        for account in scp_accounts:
+        for idx, account in enumerate(scp_accounts):
             now_text = datetime.now(TIMEZONE).strftime("%Y-%m-%d %H:%M:%S")
+            enc_pwd, enc_rt = prepared_scp_creds[idx]
             conn.execute(
-                "INSERT INTO scp_accounts(id, name, username, password, refresh_token, api_endpoint, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?)",
+                """
+                INSERT INTO scp_accounts(id, name, username, password, refresh_token, api_endpoint, api_status, api_checked_at, api_last_error, api_last_notified_at, created_at, updated_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
                 (
                     account.get("id"),
                     account.get("name", ""),
                     account.get("username", ""),
-                    account.get("password", ""),
-                    account.get("refresh_token", ""),
+                    enc_pwd,
+                    enc_rt,
                     account.get("api_endpoint") or "https://www.servercontrolpanel.de/scp-core/api/v1",
+                    (account.get("api_status", "unknown") or "unknown"),
+                    account.get("api_checked_at"),
+                    (account.get("api_last_error", "") or ""),
+                    account.get("api_last_notified_at"),
                     account.get("created_at") or now_text,
                     account.get("updated_at") or now_text,
                 ),
             )
-
 
         for group in server_groups:
             now_text = datetime.now(TIMEZONE).strftime("%Y-%m-%d %H:%M:%S")
@@ -2642,6 +2906,44 @@ def restore_backup_payload(payload):
                     task.get("updated_at") or datetime.now(TIMEZONE).strftime("%Y-%m-%d %H:%M:%S"),
                 ),
             )
+
+        for batch in notification_batches:
+            now_text = datetime.now(TIMEZONE).strftime("%Y-%m-%d %H:%M:%S")
+            conn.execute(
+                """
+                INSERT INTO notification_batches(id, batch_key, scheduled_for, notified, created_at, updated_at)
+                VALUES(?,?,?,?,?,?)
+                """,
+                (
+                    batch.get("id"),
+                    batch.get("batch_key", ""),
+                    batch.get("scheduled_for") or now_text,
+                    int(batch.get("notified", 0) or 0),
+                    batch.get("created_at") or now_text,
+                    batch.get("updated_at") or now_text,
+                ),
+            )
+
+        for item in notification_batch_items:
+            now_text = datetime.now(TIMEZONE).strftime("%Y-%m-%d %H:%M:%S")
+            conn.execute(
+                """
+                INSERT INTO notification_batch_items(id, batch_key, server_id, server_name, server_ip, status, note, log_id, created_at, updated_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    item.get("id"),
+                    item.get("batch_key", ""),
+                    int(item.get("server_id")),
+                    item.get("server_name", ""),
+                    item.get("server_ip", ""),
+                    item.get("status", ""),
+                    item.get("note", ""),
+                    item.get("log_id"),
+                    item.get("created_at") or now_text,
+                    item.get("updated_at") or now_text,
+                ),
+            )
         conn.commit()
     configure_detailed_logging(
         bool(int(global_cfg.get("detailed_log_enabled", 0) or 0)),
@@ -2691,7 +2993,7 @@ def update_last_reset(server_id):
 
 def update_server_password(server_id, new_password):
     with closing(get_conn()) as conn:
-        conn.execute("UPDATE servers SET ssh_password = ? WHERE id = ?", (new_password, server_id))
+        conn.execute("UPDATE servers SET ssh_password = ? WHERE id = ?", (encrypt_credential(new_password), server_id))
         conn.commit()
 
 
@@ -3345,6 +3647,7 @@ def _fetch_server_network_metrics(server_row, now_dt=None, timeout_seconds=60):
     steps = {}
     samples = {}
     metrics_path = f"servers/{urlparse.quote(scp_server_id)}/metrics/network?hours={{hours}}"
+    points_31d = []
 
     for key in ("today", "6h", "24h", "7d", "31d"):
         hours = int(hours_map[key])
@@ -3357,6 +3660,8 @@ def _fetch_server_network_metrics(server_row, now_dt=None, timeout_seconds=60):
             timeout_seconds=timeout_seconds,
         )
         points = _normalize_network_metrics_points(payload)
+        if key == "31d":
+            points_31d = points
         step_seconds = _infer_metric_step_seconds(points)
         start_dt = now_dt - timedelta(hours=hours)
         if key == "today":
@@ -3366,15 +3671,6 @@ def _fetch_server_network_metrics(server_row, now_dt=None, timeout_seconds=60):
         steps[key] = step_seconds
         samples[key] = len(points)
 
-    payload_31d = scp_rest_request(
-        account,
-        "GET",
-        metrics_path.format(hours=24 * 31),
-        token=token,
-        endpoint_base=endpoint_base,
-        timeout_seconds=timeout_seconds,
-    )
-    points_31d = _normalize_network_metrics_points(payload_31d)
     daily_rows, daily_step_seconds = _calc_daily_rows(points_31d, now_dt)
     steps["daily_31d"] = daily_step_seconds
     samples["daily_31d"] = len(points_31d)
@@ -3599,315 +3895,6 @@ def should_reset(server_row):
     return True
 
 
-def _integrate_points(points, start_dt, end_dt, step_seconds):
-    rx = 0.0
-    tx = 0.0
-    for item in points:
-        ts = item["ts"]
-        if ts < start_dt or ts > end_dt:
-            continue
-        rx += item["rx_bps"] * step_seconds
-        tx += item["tx_bps"] * step_seconds
-    return int(max(rx, 0.0)), int(max(tx, 0.0))
-
-
-def _hours_since_today_start(now_dt):
-    today_start = now_dt.replace(hour=0, minute=0, second=0, microsecond=0)
-    hours = int((now_dt - today_start).total_seconds() // 3600) + 1
-    return max(1, min(hours, 24))
-
-
-def _calc_daily_rows(points, now_dt):
-    step_seconds = _infer_metric_step_seconds(points)
-    daily_rows = []
-    for offset in range(30, -1, -1):
-        day_start = (now_dt - timedelta(days=offset)).replace(hour=0, minute=0, second=0, microsecond=0)
-        day_end = min(day_start + timedelta(days=1), now_dt)
-        if day_end <= day_start:
-            continue
-        rx, tx = _integrate_points(points, day_start, day_end, step_seconds)
-        daily_rows.append({
-            "date": day_start.strftime("%Y-%m-%d"),
-            "rx": rx,
-            "tx": tx,
-            "total": rx + tx,
-        })
-    return daily_rows, step_seconds
-
-
-def _fetch_server_network_metrics(server_row, now_dt=None, timeout_seconds=60):
-    binding_diagnostics = []
-    try:
-        account, scp_server_id = ensure_scp_server_account_binding(server_row, binding_diagnostics)
-    except Exception as exc:
-        detail = "；".join(binding_diagnostics)
-        raise RuntimeError(f"SCP账号绑定检查失败: {exc}" + (f"；巡检详情: {detail}" if detail else "")) from exc
-    if not account or not scp_server_id:
-        detail = "；".join(binding_diagnostics)
-        raise RuntimeError("当前SCP绑定不可用，且巡检其他已授权账号后未找到唯一的公网IP匹配" + (f"；巡检详情: {detail}" if detail else ""))
-
-    if binding_diagnostics and any("自动迁移SCP绑定" in line for line in binding_diagnostics):
-        log_system_event("scp_auto_migration", f"{server_row['name']} ({server_row['ip']})：" + "；".join(binding_diagnostics), server_id=server_row["id"])
-
-    endpoint_base, token = scp_rest_login(account, timeout_seconds=timeout_seconds)
-    now_dt = now_dt or datetime.now(TIMEZONE)
-    hours_map = {
-        "today": _hours_since_today_start(now_dt),
-        "6h": 6,
-        "24h": 24,
-        "7d": 24 * 7,
-        "31d": 24 * 31,
-    }
-
-    windows = {}
-    steps = {}
-    samples = {}
-    metrics_path = f"servers/{urlparse.quote(scp_server_id)}/metrics/network?hours={{hours}}"
-
-    for key in ("today", "6h", "24h", "7d", "31d"):
-        hours = int(hours_map[key])
-        payload = scp_rest_request(
-            account,
-            "GET",
-            metrics_path.format(hours=hours),
-            token=token,
-            endpoint_base=endpoint_base,
-            timeout_seconds=timeout_seconds,
-        )
-        points = _normalize_network_metrics_points(payload)
-        step_seconds = _infer_metric_step_seconds(points)
-        start_dt = now_dt - timedelta(hours=hours)
-        if key == "today":
-            start_dt = now_dt.replace(hour=0, minute=0, second=0, microsecond=0)
-        rx, tx = _integrate_points(points, start_dt, now_dt, step_seconds)
-        windows[key] = {"rx": rx, "tx": tx, "total": rx + tx}
-        steps[key] = step_seconds
-        samples[key] = len(points)
-
-    payload_31d = scp_rest_request(
-        account,
-        "GET",
-        metrics_path.format(hours=24 * 31),
-        token=token,
-        endpoint_base=endpoint_base,
-        timeout_seconds=timeout_seconds,
-    )
-    points_31d = _normalize_network_metrics_points(payload_31d)
-    daily_rows, daily_step_seconds = _calc_daily_rows(points_31d, now_dt)
-    steps["daily_31d"] = daily_step_seconds
-    samples["daily_31d"] = len(points_31d)
-
-    return windows, daily_rows, steps, samples
-
-def refresh_server_traffic_via_scp(server_row):
-    binding_diagnostics = []
-    try:
-        account, scp_server_id = ensure_scp_server_account_binding(server_row, binding_diagnostics)
-    except Exception as exc:
-        detail = "；".join(binding_diagnostics)
-        raise RuntimeError(f"SCP账号绑定检查失败: {exc}" + (f"；巡检详情: {detail}" if detail else "")) from exc
-    if not account or not scp_server_id:
-        detail = "；".join(binding_diagnostics)
-        raise RuntimeError("当前SCP绑定不可用，且巡检其他已授权账号后未找到唯一的公网IP匹配" + (f"；巡检详情: {detail}" if detail else ""))
-
-    if binding_diagnostics and any("自动迁移SCP绑定" in line for line in binding_diagnostics):
-        log_system_event("scp_auto_migration", f"{server_row['name']} ({server_row['ip']})：" + "；".join(binding_diagnostics), server_id=server_row["id"])
-
-    # Traffic sampling is best-effort background work; keep each network wait bounded.
-    endpoint_base, token = scp_rest_login(account, timeout_seconds=15)
-    payload = scp_rest_request(
-        account,
-        "GET",
-        f"servers/{urlparse.quote(scp_server_id)}?loadServerLiveInfo=true",
-        token=token,
-        endpoint_base=endpoint_base,
-        timeout_seconds=15,
-    )
-
-    live = payload.get("serverLiveInfo") if isinstance(payload, dict) else {}
-    interfaces = live.get("interfaces") if isinstance(live, dict) else []
-    if not isinstance(interfaces, list):
-        interfaces = []
-
-    rx_monthly_mib = 0.0
-    tx_monthly_mib = 0.0
-    throttled = False
-    for item in interfaces:
-        if not isinstance(item, dict):
-            continue
-        try:
-            rx_monthly_mib += float(item.get("rxMonthlyInMiB") or 0)
-        except Exception:
-            pass
-        try:
-            tx_monthly_mib += float(item.get("txMonthlyInMiB") or 0)
-        except Exception:
-            pass
-        throttled = throttled or bool(item.get("trafficThrottled"))
-
-    upload_bytes = int(max(tx_monthly_mib, 0) * 1024 * 1024)
-    download_bytes = int(max(rx_monthly_mib, 0) * 1024 * 1024)
-    now_text = datetime.now(TIMEZONE).strftime("%Y-%m-%d %H:%M:%S")
-
-    with closing(get_conn()) as conn:
-        conn.execute(
-            """
-            UPDATE servers
-            SET period_key=?, period_upload_bytes=?, period_download_bytes=?,
-                last_traffic_sync_at=?, traffic_throttled=?
-            WHERE id=?
-            """,
-            (
-                datetime.now(TIMEZONE).strftime("%Y-%m"),
-                upload_bytes,
-                download_bytes,
-                now_text,
-                1 if throttled else 0,
-                server_row["id"],
-            ),
-        )
-        conn.commit()
-
-
-def refresh_all_traffic_data_via_scp(now_dt=None):
-    cfg = get_global_config()
-    global_interval = int(cfg["traffic_sample_interval_minutes"] or 60) if cfg else 60
-    if global_interval < 1:
-        global_interval = 60
-
-    now_dt = now_dt or datetime.now(TIMEZONE)
-    if now_dt.tzinfo is None:
-        now_dt = now_dt.replace(tzinfo=TIMEZONE)
-
-    with closing(get_conn()) as conn:
-        rows = conn.execute("SELECT * FROM servers ORDER BY sort_order ASC, id ASC").fetchall()
-
-    ok_count = 0
-    fail_count = 0
-    skipped_count = 0
-    for row in rows:
-        server_interval = int(row["traffic_sample_interval_minutes"] or 0)
-        interval = server_interval if server_interval > 0 else global_interval
-        last_attempt_text = row["last_traffic_sample_attempt_at"] or row["last_traffic_sync_at"] or ""
-        if last_attempt_text:
-            try:
-                last_attempt = datetime.strptime(last_attempt_text, "%Y-%m-%d %H:%M:%S").replace(tzinfo=TIMEZONE)
-                if (now_dt - last_attempt).total_seconds() < interval * 60:
-                    skipped_count += 1
-                    continue
-            except (TypeError, ValueError):
-                pass
-
-        attempt_text = now_dt.strftime("%Y-%m-%d %H:%M:%S")
-        with closing(get_conn()) as conn:
-            conn.execute(
-                "UPDATE servers SET last_traffic_sample_attempt_at=? WHERE id=?",
-                (attempt_text, row["id"]),
-            )
-            conn.commit()
-
-        try:
-            refresh_server_traffic_via_scp(row)
-            ok_count += 1
-            log_system_event(
-                "traffic_sampling",
-                f"流量采样成功: {row['name']} ({row['ip']})，间隔 {interval} 分钟",
-                server_id=row["id"],
-            )
-        except Exception as exc:
-            fail_count += 1
-            log_system_event(
-                "traffic_sampling",
-                f"流量采样失败: {row['name']} ({row['ip']})",
-                level="error",
-                server_id=row["id"],
-                details=str(exc),
-            )
-
-    if ok_count or fail_count:
-        log_system_event(
-            "traffic_sampling_summary",
-            f"本轮流量采样完成，成功{ok_count}台，失败{fail_count}台，未到采样时间{skipped_count}台",
-        )
-
-
-def refresh_scp_account_statuses():
-    accounts = list_scp_accounts()
-    if not accounts:
-        return
-    ok_count = 0
-    fail_count = 0
-    for account in accounts:
-        ok, msg = check_scp_account_connection(account)
-        if ok:
-            ok_count += 1
-        else:
-            fail_count += 1
-    log_system_event("scp_api_check_summary", f"SCP账号连通性巡检完成：正常{ok_count}个，失败{fail_count}个")
-
-
-def update_server_ssh_status(server_id, is_online):
-    now_text = datetime.now(TIMEZONE).strftime("%Y-%m-%d %H:%M:%S")
-    status = "online" if is_online else "offline"
-    with closing(get_conn()) as conn:
-        conn.execute("UPDATE servers SET ssh_status = ?, ssh_checked_at = ? WHERE id = ?", (status, now_text, server_id))
-        conn.commit()
-
-
-def check_server_ssh_connectivity(server_row, timeout=8):
-    try:
-        client = connect_ssh(server_row, timeout=timeout)
-        client.close()
-        update_server_ssh_status(server_row["id"], True)
-        return True
-    except Exception:
-        update_server_ssh_status(server_row["id"], False)
-        return False
-
-
-def _parse_date_text(date_text):
-    text = str(date_text or "").strip()
-    if not text:
-        return None
-    try:
-        return datetime.strptime(text, "%Y-%m-%d").date()
-    except Exception:
-        return None
-
-
-def _one_month_before(date_obj):
-    year, month = date_obj.year, date_obj.month - 1
-    if month <= 0:
-        month = 12
-        year -= 1
-    day = month_day_safe(year, month, date_obj.day)
-    return datetime(year, month, day).date()
-
-
-def is_before_renew_until(server_row, now_dt):
-    renew_until = _parse_date_text(server_row["renew_until_date"] if isinstance(server_row, sqlite3.Row) else (server_row or {}).get("renew_until_date"))
-    if not renew_until:
-        return False
-    return now_dt.date() < renew_until
-
-
-def should_reset(server_row):
-    now = datetime.now(TIMEZONE)
-    if not server_row["auto_reset"]:
-        return False
-    if server_row["is_renewed"]:
-        return False
-    if is_before_renew_until(server_row, now):
-        return False
-    if server_row["reset_day"] != now.day:
-        return False
-    if now.hour != int(server_row["reset_hour"] or 1):
-        return False
-    if now.minute != int(server_row["reset_minute"] or 0):
-        return False
-    return True
-
-
 def is_reinstall_command(command):
     text = str(command or "")
     is_installnet = "InstallNET.sh" in text and "-pwd" in text
@@ -3946,7 +3933,7 @@ def connect_ssh(server_row, timeout=20):
         hostname=server_row["ip"],
         port=server_row["ssh_port"],
         username=server_row["ssh_user"],
-        password=server_row["ssh_password"],
+        password=decrypt_credential(server_row["ssh_password"]),
         timeout=timeout,
     )
     return client
@@ -4039,7 +4026,7 @@ def extract_summary(server_row, raw_output):
     lines = [
         f"{server_row['name']}（名称），{server_row['reset_day']}日 {int(server_row['reset_hour'] or 1):02d}:{int(server_row['reset_minute'] or 0):02d}（北京时间）重置，需要续租请提前下单",
         f"IP address: {ip_match.group(1) if ip_match else server_row['ip']}",
-        f"Your new root passwort is {pass_match.group(1).strip() if pass_match else server_row['ssh_password']}",
+        f"Your new root passwort is {pass_match.group(1).strip() if pass_match else decrypt_credential(server_row['ssh_password'])}",
     ]
 
     for block in (vertex, qb, fb):
@@ -4056,7 +4043,7 @@ def get_smtp_config():
 
     smtp_host = (cfg["smtp_host"] or "").strip()
     smtp_user = (cfg["smtp_user"] or "").strip()
-    smtp_password = cfg["smtp_password"] or ""
+    smtp_password = decrypt_credential(cfg["smtp_password"] or "")
     smtp_from = (cfg["smtp_from"] or "").strip()
     smtp_to = (cfg["notify_email_to"] or "").strip()
     smtp_port = int(cfg["smtp_port"] or 587)
@@ -4153,7 +4140,7 @@ def send_email_to_recipient(subject, body, to_email, category="tenant_notice"):
 
     smtp_host = (cfg["smtp_host"] or "").strip()
     smtp_user = (cfg["smtp_user"] or "").strip()
-    smtp_password = cfg["smtp_password"] or ""
+    smtp_password = decrypt_credential(cfg["smtp_password"] or "")
     smtp_from = (cfg["smtp_from"] or "").strip()
     smtp_port = int(cfg["smtp_port"] or 587)
     if not (smtp_host and smtp_from):
@@ -4368,6 +4355,7 @@ def run_remote(server_row, running_log_id, notify_on_failure=True, notify_on_suc
 
     try:
         mutable_server = dict(server_row)
+        mutable_server["ssh_password"] = decrypt_credential(mutable_server.get("ssh_password") or "")
         generated_password = None
         original_password = mutable_server["ssh_password"]
         global_cfg = get_global_config()
@@ -4516,7 +4504,7 @@ def run_remote(server_row, running_log_id, notify_on_failure=True, notify_on_suc
                 data_zip_source = (global_cfg["data_zip_source"] or "original").strip()
                 selected_zip_url = ""
                 if data_zip_source == "uploaded":
-                    selected_zip_url = (global_cfg["data_zip_url"] or "").strip()
+                    selected_zip_url = _refresh_local_signed_file_url(global_cfg["data_zip_url"] or "")
                 elif data_zip_source == "local_pack":
                     # 每次执行SSH任务2前尝试重新打包本机VT数据。
                     # 打包成功后函数会更新托管链接；失败则保留并使用上一次成功的链接。
@@ -4527,7 +4515,7 @@ def run_remote(server_row, running_log_id, notify_on_failure=True, notify_on_suc
                         output_lines.append("本机VT数据自动打包成功，SSH任务2将使用最新压缩包")
                     except Exception as pack_exc:
                         fallback_cfg = get_global_config()
-                        selected_zip_url = (fallback_cfg["local_vt_data_zip_url"] or "").strip()
+                        selected_zip_url = _refresh_local_signed_file_url(fallback_cfg["local_vt_data_zip_url"] or "")
                         if selected_zip_url:
                             output_lines.append(
                                 f"本机VT数据自动打包失败，将回退使用上一次成功的压缩包继续执行SSH任务2: {pack_exc}"
@@ -4725,13 +4713,50 @@ def save_uploaded_local_setting_json(file_storage):
     return saved_name
 
 
+def _get_allowed_vt_roots(global_cfg=None):
+    roots = []
+    raw_env = (os.environ.get("PANEL_VT_ALLOWED_ROOTS") or PANEL_VT_ALLOWED_ROOTS or "").strip()
+    for part in raw_env.split(","):
+        p = part.strip()
+        if p and os.path.isabs(p):
+            roots.append(os.path.realpath(p))
+    cfg = global_cfg if global_cfg is not None else get_global_config()
+    configured_path = ((cfg["local_vt_data_path"] if cfg else "") or "").strip()
+    if configured_path and os.path.isabs(configured_path):
+        roots.append(os.path.realpath(configured_path))
+    deduped = []
+    for root in roots:
+        if root not in deduped:
+            deduped.append(root)
+    return deduped
+
+
+def _is_realpath_within_roots(real_path, allowed_roots):
+    for root in allowed_roots:
+        try:
+            if os.path.commonpath([real_path, root]) == root:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 def package_local_vt_data_to_zip(source_dir, request_obj=None):
     source_dir = (source_dir or "").strip()
     if not source_dir:
         raise ValueError("请填写本机VT数据目录")
     if not os.path.isabs(source_dir):
         raise ValueError("VT数据目录必须使用绝对路径")
-    if not os.path.isdir(source_dir):
+
+    global_cfg = get_global_config()
+    allowed_roots = _get_allowed_vt_roots(global_cfg)
+    if not allowed_roots:
+        raise ValueError("未配置允许打包的 VT 目录白名单，请先在 .env 中设置 PANEL_VT_ALLOWED_ROOTS")
+
+    real_source = os.path.realpath(source_dir)
+    if not _is_realpath_within_roots(real_source, allowed_roots):
+        raise ValueError("所选 VT 数据目录不在允许的白名单范围内，请在 .env 中配置 PANEL_VT_ALLOWED_ROOTS")
+    if not os.path.isdir(real_source):
         raise ValueError("VT数据目录不存在或不可访问")
 
     ts = datetime.now(TIMEZONE).strftime("%Y%m%d-%H%M%S")
@@ -4739,11 +4764,10 @@ def package_local_vt_data_to_zip(source_dir, request_obj=None):
     saved_name = f"local-vt-{ts}-{token}.zip"
     archive_path = os.path.join(UPLOAD_DATA_DIR, saved_name)
 
-    normalized_source = os.path.normpath(source_dir)
+    normalized_source = os.path.normpath(real_source)
     source_parent = os.path.dirname(normalized_source)
     source_base_name = os.path.basename(normalized_source)
 
-    global_cfg = get_global_config()
     replace_setting_json = int(global_cfg["local_setting_json_enabled"] or 0) == 1
     uploaded_setting_path = _resolve_uploaded_local_setting_json_path(global_cfg["local_setting_json_path"])
     if replace_setting_json and not uploaded_setting_path:
@@ -4751,16 +4775,31 @@ def package_local_vt_data_to_zip(source_dir, request_obj=None):
 
     setting_arcname = f"{source_base_name}/setting.json"
     with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as zipf:
-        for root, dirs, files in os.walk(normalized_source, followlinks=True):
+        for root, dirs, files in os.walk(normalized_source, followlinks=False):
+            # Do not traverse symlinked subdirectories or anything outside allowed roots.
+            safe_dirs = []
+            for d in dirs:
+                dir_path = os.path.join(root, d)
+                if os.path.islink(dir_path):
+                    continue
+                if _is_realpath_within_roots(os.path.realpath(dir_path), allowed_roots):
+                    safe_dirs.append(d)
+            dirs[:] = safe_dirs
+
             rel_dir = os.path.relpath(root, source_parent)
             if rel_dir != ".":
                 zipf.writestr(f"{rel_dir}/", "")
             for filename in files:
                 file_path = os.path.join(root, filename)
+                real_file = os.path.realpath(file_path)
+                if not _is_realpath_within_roots(real_file, allowed_roots):
+                    continue
+                if not os.path.isfile(real_file):
+                    continue
                 arcname = os.path.relpath(file_path, source_parent)
                 if replace_setting_json and arcname == setting_arcname:
                     continue
-                zipf.write(file_path, arcname)
+                zipf.write(real_file, arcname)
 
         if not os.listdir(normalized_source):
             zipf.writestr(f"{source_base_name}/", "")
@@ -4775,7 +4814,7 @@ def package_local_vt_data_to_zip(source_dir, request_obj=None):
     with closing(get_conn()) as conn:
         conn.execute(
             "UPDATE global_config SET local_vt_data_path=?, local_vt_data_zip_url=?, updated_at=? WHERE id=1",
-            (source_dir, direct_url, now_text),
+            (real_source, direct_url, now_text),
         )
         conn.commit()
 
@@ -5652,12 +5691,32 @@ def check_lightweight_scheduled_jobs(now_dt=None):
     run_scheduled_snapshot_jobs(now)
 
 
+def _scheduled_reset_already_handled(row, target_dt, target_slot):
+    if str(row["last_scheduled_trigger_key"] or "").strip() == target_slot:
+        return True
+    last_reset_text = str(row["last_reset_at"] or "").strip()
+    if last_reset_text:
+        try:
+            last_reset_dt = datetime.strptime(last_reset_text, "%Y-%m-%d %H:%M:%S").replace(tzinfo=TIMEZONE)
+            if last_reset_dt >= target_dt:
+                return True
+        except ValueError:
+            pass
+    with closing(get_conn()) as conn:
+        existing_item = conn.execute(
+            "SELECT id FROM notification_batch_items WHERE batch_key = ? AND server_id = ? LIMIT 1",
+            (target_slot, row["id"]),
+        ).fetchone()
+    return bool(existing_item)
+
+
 def check_scheduled_reset_jobs(now_dt=None):
     now = datetime.now(TIMEZONE)
     if now_dt:
         now = now_dt
-    batch_key = now.strftime("%Y-%m-%d %H:%M")
-    scheduled_for = now.strftime("%Y-%m-%d %H:%M:%S")
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=TIMEZONE)
+    grace_seconds = max(0, int(SCHEDULED_RESET_GRACE_MINUTES)) * 60
 
     # 长期续费：进入最后一个周期时，同时同步详情及出租管理状态。
     long_renew_events = []
@@ -5686,56 +5745,66 @@ def check_scheduled_reset_jobs(now_dt=None):
     for sid, sname in long_renew_events:
         log_system_event("long_renew", f"服务器[{sname}] 已到续费日前一月，自动切换为未续租", server_id=sid)
 
-    due_rows = []
-    current_slot = now.strftime("%Y-%m-%d %H:%M")
+    due_batches = {}
     for row in rows:
         if not row["auto_reset"]:
             continue
         target_dt = build_current_month_reset_datetime(row, now)
-        if target_dt.strftime("%Y-%m-%d %H:%M") == current_slot:
-            due_rows.append((row, target_dt))
-    if not due_rows:
+        delta_seconds = (now - target_dt).total_seconds()
+        if not (0 <= delta_seconds <= grace_seconds):
+            continue
+        target_slot = target_dt.strftime("%Y-%m-%d %H:%M")
+        if _scheduled_reset_already_handled(row, target_dt, target_slot):
+            continue
+        due_batches.setdefault(target_slot, []).append((row, target_dt))
+
+    if not due_batches:
         write_detailed_log("scheduler.reset.no_due", now=now.strftime("%Y-%m-%d %H:%M:%S"))
         return
 
-    write_detailed_log("scheduler.reset.due", now=now.strftime("%Y-%m-%d %H:%M:%S"), due_count=len(due_rows))
-    with closing(get_conn()) as conn:
-        existing_batch = conn.execute("SELECT id FROM notification_batches WHERE batch_key = ?", (batch_key,)).fetchone()
-    if existing_batch:
-        write_detailed_log("scheduler.reset.batch_already_processed", batch_key=batch_key)
-        return
-    ensure_notification_batch(batch_key, scheduled_for)
+    total_due = sum(len(items) for items in due_batches.values())
+    write_detailed_log("scheduler.reset.due", now=now.strftime("%Y-%m-%d %H:%M:%S"), due_count=total_due)
 
-    for row, target_dt in due_rows:
-        if is_before_renew_until(row, now):
-            upsert_notification_batch_item(batch_key, row, "skipped", note=f"长期续费保护中（续费至{row['renew_until_date']}），已跳过定时重置")
-            log_system_event("scheduled_reset", f"服务器[{row['name']}] 因长期续费保护跳过定时重置", server_id=row["id"], details=row["renew_until_date"])
-            continue
+    for batch_key, due_rows in sorted(due_batches.items()):
+        scheduled_for = due_rows[0][1].strftime("%Y-%m-%d %H:%M:%S")
+        ensure_notification_batch(batch_key, scheduled_for)
 
-        if row["is_renewed"]:
-            renew_until = _parse_date_text(row["renew_until_date"])
-            if renew_until:
-                upsert_notification_batch_item(batch_key, row, "skipped", note=f"续租中（长期续费至{row['renew_until_date']}），已跳过定时重置")
-                log_system_event("scheduled_reset", f"服务器[{row['name']}] 因续租状态跳过定时重置", server_id=row["id"], details=row["renew_until_date"])
+        for row, target_dt in due_rows:
+            if is_before_renew_until(row, now):
+                with closing(get_conn()) as conn:
+                    conn.execute("UPDATE servers SET last_scheduled_trigger_key = ? WHERE id = ?", (batch_key, row["id"]))
+                    conn.commit()
+                upsert_notification_batch_item(batch_key, row, "skipped", note=f"长期续费保护中（续费至{row['renew_until_date']}），已跳过定时重置")
+                log_system_event("scheduled_reset", f"服务器[{row['name']}] 因长期续费保护跳过定时重置", server_id=row["id"], details=row["renew_until_date"])
                 continue
 
-            with closing(get_conn()) as conn:
-                conn.execute("UPDATE servers SET is_renewed = 0 WHERE id = ?", (row["id"],))
-                conn.commit()
-            upsert_notification_batch_item(batch_key, row, "skipped", note="续租中，已跳过定时重置；已自动切换为未续租（仅本周期跳过）")
-            log_system_event("scheduled_reset", f"服务器[{row['name']}] 因续租状态跳过定时重置", server_id=row["id"])
-            continue
+            if row["is_renewed"]:
+                renew_until = _parse_date_text(row["renew_until_date"])
+                if renew_until:
+                    with closing(get_conn()) as conn:
+                        conn.execute("UPDATE servers SET last_scheduled_trigger_key = ? WHERE id = ?", (batch_key, row["id"]))
+                        conn.commit()
+                    upsert_notification_batch_item(batch_key, row, "skipped", note=f"续租中（长期续费至{row['renew_until_date']}），已跳过定时重置")
+                    log_system_event("scheduled_reset", f"服务器[{row['name']}] 因续租状态跳过定时重置", server_id=row["id"], details=row["renew_until_date"])
+                    continue
 
-        ok, msg, log_id = run_for_server(row["id"], trigger_type="scheduled", batch_key=batch_key)
-        if ok:
-            with closing(get_conn()) as conn:
-                conn.execute("UPDATE servers SET last_scheduled_trigger_key = ? WHERE id = ?", (current_slot, row["id"]))
-                conn.commit()
-        log_system_event("scheduled_reset", f"服务器[{row['name']}] 已触发定时重置任务", server_id=row["id"], details=msg)
-        if not ok:
-            upsert_notification_batch_item(batch_key, row, "skipped", note=msg, log_id=log_id)
+                with closing(get_conn()) as conn:
+                    conn.execute("UPDATE servers SET is_renewed = 0, last_scheduled_trigger_key = ? WHERE id = ?", (batch_key, row["id"]))
+                    conn.commit()
+                upsert_notification_batch_item(batch_key, row, "skipped", note="续租中，已跳过定时重置；已自动切换为未续租（仅本周期跳过）")
+                log_system_event("scheduled_reset", f"服务器[{row['name']}] 因续租状态跳过定时重置", server_id=row["id"])
+                continue
 
-    maybe_send_batch_email(batch_key)
+            ok, msg, log_id = run_for_server(row["id"], trigger_type="scheduled", batch_key=batch_key)
+            if ok:
+                with closing(get_conn()) as conn:
+                    conn.execute("UPDATE servers SET last_scheduled_trigger_key = ? WHERE id = ?", (batch_key, row["id"]))
+                    conn.commit()
+            log_system_event("scheduled_reset", f"服务器[{row['name']}] 已触发定时重置任务", server_id=row["id"], details=msg)
+            if not ok:
+                upsert_notification_batch_item(batch_key, row, "skipped", note=msg, log_id=log_id)
+
+        maybe_send_batch_email(batch_key)
 
 
 def check_scheduled_jobs():
@@ -6082,6 +6151,28 @@ def revoke_controlled_api_key(key_id):
     return jsonify({"ok": True})
 
 
+@app.delete("/api/controlled-api-keys/<int:key_id>/record")
+@login_required
+def delete_controlled_api_key_record(key_id):
+    if key_id <= 0:
+        return jsonify({"ok": False, "error": "invalid_key_id"}), 400
+    with closing(get_conn()) as conn:
+        row = conn.execute(
+            "SELECT id, revoked_at FROM controlled_api_keys WHERE id = ?",
+            (key_id,),
+        ).fetchone()
+        if not row:
+            return jsonify({"ok": False, "error": "密钥记录不存在"}), 404
+        if not row["revoked_at"]:
+            return jsonify({"ok": False, "error": "活动中的密钥不可直接删除，请先撤销"}), 400
+        conn.execute(
+            "DELETE FROM controlled_api_keys WHERE id = ? AND revoked_at IS NOT NULL",
+            (key_id,),
+        )
+        conn.commit()
+    return jsonify({"ok": True})
+
+
 @app.route("/login", methods=["GET"])
 def login_page():
     if session.get("logged_in"):
@@ -6091,12 +6182,32 @@ def login_page():
 
 @app.route("/login", methods=["POST"])
 def login_submit():
+    client_ip = _get_client_ip()
+    locked, retry_after = _check_login_rate_limit(client_ip)
+    if locked:
+        wait_min = max(1, (retry_after + 59) // 60)
+        flash(f"登录失败次数过多，请约 {wait_min} 分钟后重试", "error")
+        resp = app.make_response(render_template("login.html", title="面板登录"))
+        resp.status_code = 429
+        resp.headers["Retry-After"] = str(retry_after)
+        return resp
+
     password = request.form.get("password", "")
     if verify_panel_password(password):
+        _clear_login_failures(client_ip)
         session.clear()
         session["logged_in"] = True
         flash("登录成功", "success")
         return redirect(url_for("details_page"))
+
+    newly_locked, lock_seconds = _record_login_failure(client_ip)
+    if newly_locked:
+        wait_min = max(1, (lock_seconds + 59) // 60)
+        flash(f"密码错误次数过多，已临时锁定约 {wait_min} 分钟", "error")
+        resp = app.make_response(render_template("login.html", title="面板登录"))
+        resp.status_code = 429
+        resp.headers["Retry-After"] = str(lock_seconds)
+        return resp
     flash("密码错误", "error")
     return redirect(url_for("login_page"))
 
@@ -6533,8 +6644,14 @@ def update_rental_reservation(server_id):
 def uploaded_data_file(filename):
     safe_name = os.path.basename(filename)
     signature = (request.args.get("sig") or "").strip()
-    expected = _uploaded_file_signature(safe_name)
-    if safe_name != filename or not safe_name.lower().endswith(".zip") or not hmac.compare_digest(signature, expected):
+    exp_raw = (request.args.get("exp") or "").strip()
+    if safe_name != filename or not safe_name.lower().endswith(".zip") or not exp_raw.isdigit():
+        return jsonify({"error": "not_found"}), 404
+    exp_ts = int(exp_raw)
+    if exp_ts < int(time.time()):
+        return jsonify({"error": "link_expired"}), 403
+    expected = _uploaded_file_signature(safe_name, exp_ts)
+    if not hmac.compare_digest(signature, expected):
         return jsonify({"error": "not_found"}), 404
     return send_from_directory(UPLOAD_DATA_DIR, safe_name, as_attachment=False)
 
@@ -6662,16 +6779,6 @@ def update_public_stock_settings():
     flash("库存展示配置已更新（端口修改需重启面板服务生效）", "success")
     return redirect(url_for("management_page"))
 
-    with closing(get_conn()) as conn:
-        conn.execute(
-            "UPDATE global_config SET stock_page_title = ?, public_stock_port = ?, updated_at = ? WHERE id = 1",
-            (title, public_port, datetime.now(TIMEZONE).strftime("%Y-%m-%d %H:%M:%S")),
-        )
-        conn.commit()
-
-    flash("库存展示配置已更新（端口修改需重启面板服务生效）", "success")
-    return redirect(url_for("management_page"))
-
 @app.route("/management/change-password", methods=["POST"])
 @login_required
 def change_panel_password():
@@ -6753,7 +6860,7 @@ def add_scp_account():
     with closing(get_conn()) as conn:
         conn.execute(
             "INSERT INTO scp_accounts(name, username, password, refresh_token, api_endpoint, created_at, updated_at) VALUES(?,?,?,?,?,?,?)",
-            (name, username, "", refresh_token, api_endpoint, now_text, now_text),
+            (name, username, "", encrypt_credential(refresh_token), api_endpoint, now_text, now_text),
         )
         conn.commit()
 
@@ -6794,9 +6901,10 @@ def update_scp_account(account_id):
     with closing(get_conn()) as conn:
         conn.execute(
             "UPDATE scp_accounts SET name=?, username=?, password='', refresh_token=?, api_endpoint=?, updated_at=? WHERE id=?",
-            (name, username, refresh_token, api_endpoint, now_text, account_id),
+            (name, username, encrypt_credential(refresh_token), api_endpoint, now_text, account_id),
         )
         conn.commit()
+    _invalidate_scp_token_cache(account_id)
 
     updated = get_scp_account(account_id)
     if updated:
@@ -6813,6 +6921,7 @@ def delete_scp_account(account_id):
         conn.execute("UPDATE servers SET scp_account_id = NULL, scp_server_id = '' WHERE scp_account_id = ?", (account_id,))
         conn.execute("DELETE FROM scp_accounts WHERE id = ?", (account_id,))
         conn.commit()
+    _invalidate_scp_token_cache(account_id)
 
     log_system_event("scp_account", f"删除SCP账号 id={account_id}", account_id=account_id)
     flash("SCP账号已删除，相关服务器绑定已清空", "success")
@@ -7024,7 +7133,7 @@ def add_server():
                 form["ip"].strip(),
                 ssh_port,
                 form.get("ssh_user", "root").strip() or "root",
-                form["ssh_password"],
+                encrypt_credential(form["ssh_password"]),
                 reset_day,
                 reset_hour,
                 reset_minute,
@@ -7076,6 +7185,15 @@ def update_server(server_id):
         return redirect(url_for("settings_page"))
 
     with closing(get_conn()) as conn:
+        raw_ssh_password = form.get("ssh_password") or ""
+        if raw_ssh_password:
+            stored_ssh_password = encrypt_credential(raw_ssh_password)
+        else:
+            existing_srv = conn.execute("SELECT ssh_password FROM servers WHERE id=?", (server_id,)).fetchone()
+            if not existing_srv:
+                flash("更新服务器失败: 服务器不存在", "error")
+                return redirect(url_for("settings_page"))
+            stored_ssh_password = ensure_encrypted_credential(existing_srv["ssh_password"] or "")
         conn.execute(
             """
             UPDATE servers
@@ -7087,7 +7205,7 @@ def update_server(server_id):
                 form["ip"].strip(),
                 ssh_port,
                 form.get("ssh_user", "root").strip() or "root",
-                form["ssh_password"],
+                stored_ssh_password,
                 reset_day,
                 reset_hour,
                 reset_minute,
@@ -7547,22 +7665,35 @@ def disable_snapshot_schedule():
     return redirect(url_for("snapshot_center", server_id=server_id))
 
 
+def create_panel_wsgi_server(host=None, port=None, threads=8):
+    bind_host = PANEL_HOST if host is None else host
+    bind_port = PANEL_PORT if port is None else int(port)
+    return waitress_create_server(app, host=bind_host, port=bind_port, threads=threads)
+
+
+def create_public_stock_wsgi_server(host=None, port=None, threads=8):
+    bind_host = PANEL_HOST if host is None else host
+    if port is None:
+        _, bind_port = get_public_stock_settings()
+    else:
+        bind_port = int(port)
+    return waitress_create_server(public_app, host=bind_host, port=bind_port, threads=threads)
+
+
 def start_public_stock_server():
     _, public_port = get_public_stock_settings()
     if public_port == PANEL_PORT:
         log_system_event("public_stock", f"库存展示端口与管理面板端口冲突: {public_port}", level="error")
         return None
     try:
-        # 库存展示端对外公开，单线程容易被慢请求/阻塞请求拖死，导致 nginx 504。
-        # 改为 threaded=True，避免一个请求卡死时整个公开库存页不可用。
-        server = make_server(PANEL_HOST, public_port, public_app, threaded=True)
+        server = create_public_stock_wsgi_server(host=PANEL_HOST, port=public_port, threads=8)
     except Exception as exc:
         log_system_event("public_stock", f"库存展示服务启动失败: {exc}", level="error")
         return None
 
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
-    log_system_event("public_stock", f"库存展示服务已启动: {PANEL_HOST}:{public_port}")
+    log_system_event("public_stock", f"库存展示服务已启动 (waitress): {PANEL_HOST}:{public_port}")
     return server
 
 
@@ -7595,9 +7726,11 @@ if __name__ == "__main__":
     start_task_worker()
     scheduler = start_scheduler()
     public_server = start_public_stock_server()
+    main_server = create_panel_wsgi_server(host=PANEL_HOST, port=PANEL_PORT, threads=8)
     try:
-        app.run(host=PANEL_HOST, port=PANEL_PORT, debug=False)
+        main_server.run()
     finally:
+        main_server.close()
         scheduler.shutdown()
         if public_server:
-            public_server.shutdown()
+            public_server.close()

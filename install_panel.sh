@@ -9,10 +9,19 @@ PANEL_PORT=${PANEL_PORT:-5000}
 PANEL_HOST=${PANEL_HOST:-127.0.0.1}
 CHECK_INTERVAL_MINUTES=${CHECK_INTERVAL_MINUTES:-60}
 EXISTING_PANEL_COOKIE_SECURE=""
+EXISTING_PANEL_VT_ALLOWED_ROOTS=""
+EXISTING_UPLOADED_FILE_URL_TTL_SECONDS=""
+EXISTING_PANEL_TRUST_PROXY=""
 if [ -f "$APP_DIR/.env" ]; then
   EXISTING_PANEL_COOKIE_SECURE="$(sed -n 's/^PANEL_COOKIE_SECURE=//p' "$APP_DIR/.env" | tail -n 1)"
+  EXISTING_PANEL_VT_ALLOWED_ROOTS="$(sed -n 's/^PANEL_VT_ALLOWED_ROOTS=//p' "$APP_DIR/.env" | tail -n 1)"
+  EXISTING_UPLOADED_FILE_URL_TTL_SECONDS="$(sed -n 's/^UPLOADED_FILE_URL_TTL_SECONDS=//p' "$APP_DIR/.env" | tail -n 1)"
+  EXISTING_PANEL_TRUST_PROXY="$(sed -n 's/^PANEL_TRUST_PROXY=//p' "$APP_DIR/.env" | tail -n 1)"
 fi
 PANEL_COOKIE_SECURE=${PANEL_COOKIE_SECURE:-${EXISTING_PANEL_COOKIE_SECURE:-0}}
+PANEL_VT_ALLOWED_ROOTS=${PANEL_VT_ALLOWED_ROOTS:-${EXISTING_PANEL_VT_ALLOWED_ROOTS:-}}
+UPLOADED_FILE_URL_TTL_SECONDS=${UPLOADED_FILE_URL_TTL_SECONDS:-${EXISTING_UPLOADED_FILE_URL_TTL_SECONDS:-86400}}
+PANEL_TRUST_PROXY=${PANEL_TRUST_PROXY:-${EXISTING_PANEL_TRUST_PROXY:-0}}
 
 # Preserve a previously generated strong key across updates; replace known weak defaults.
 EXISTING_FLASK_SECRET=""
@@ -26,6 +35,38 @@ elif [ "${#EXISTING_FLASK_SECRET}" -ge 64 ] && [ "$EXISTING_FLASK_SECRET" != "ch
 else
   PANEL_FLASK_SECRET="$("$PYTHON_BIN" -c 'import secrets; print(secrets.token_hex(32))')"
   echo "[SECURITY] Generated a new random FLASK_SECRET."
+fi
+
+# Preserve PANEL_CREDENTIAL_KEY across updates so encrypted DB credentials remain decryptable.
+is_valid_fernet_key() {
+  "$PYTHON_BIN" - "$1" <<'PY' >/dev/null 2>&1
+import base64, sys
+key = (sys.argv[1] if len(sys.argv) > 1 else "").strip()
+raw = base64.urlsafe_b64decode(key.encode("ascii"))
+assert len(raw) == 32
+assert base64.urlsafe_b64encode(raw).decode("ascii") == key
+PY
+}
+
+EXISTING_PANEL_CREDENTIAL_KEY=""
+if [ -f "$APP_DIR/.env" ]; then
+  EXISTING_PANEL_CREDENTIAL_KEY="$(sed -n 's/^PANEL_CREDENTIAL_KEY=//p' "$APP_DIR/.env" | tail -n 1)"
+fi
+if [ -n "${PANEL_CREDENTIAL_KEY:-}" ]; then
+  if ! is_valid_fernet_key "$PANEL_CREDENTIAL_KEY"; then
+    echo "[ERROR] 环境变量 PANEL_CREDENTIAL_KEY 不是合法的 Fernet 密钥，请检查后重试。"
+    exit 1
+  fi
+  RESOLVED_PANEL_CREDENTIAL_KEY="$PANEL_CREDENTIAL_KEY"
+elif [ -n "$EXISTING_PANEL_CREDENTIAL_KEY" ]; then
+  if ! is_valid_fernet_key "$EXISTING_PANEL_CREDENTIAL_KEY"; then
+    echo "[ERROR] $APP_DIR/.env 中的 PANEL_CREDENTIAL_KEY 格式无效，为防止凭据损坏已中止安装，请人工检查 .env。"
+    exit 1
+  fi
+  RESOLVED_PANEL_CREDENTIAL_KEY="$EXISTING_PANEL_CREDENTIAL_KEY"
+else
+  RESOLVED_PANEL_CREDENTIAL_KEY="$("$PYTHON_BIN" -c 'import base64, os; print(base64.urlsafe_b64encode(os.urandom(32)).decode("ascii"))')"
+  echo "[SECURITY] Generated a new random PANEL_CREDENTIAL_KEY."
 fi
 
 install_python_venv_deps() {
@@ -77,9 +118,16 @@ cat > "$APP_DIR/.env" <<EOF
 VPS_PANEL_DB=$APP_DIR/panel.db
 CHECK_INTERVAL_MINUTES=$CHECK_INTERVAL_MINUTES
 FLASK_SECRET=$PANEL_FLASK_SECRET
+PANEL_CREDENTIAL_KEY=$RESOLVED_PANEL_CREDENTIAL_KEY
 PANEL_HOST=$PANEL_HOST
 PANEL_PORT=$PANEL_PORT
 PANEL_COOKIE_SECURE=$PANEL_COOKIE_SECURE
+# 本机 VT 数据打包白名单目录（逗号分隔绝对路径，例如 /root/vertex/data）；默认仅允许已配置的 local_vt_data_path 及其子目录
+PANEL_VT_ALLOWED_ROOTS=$PANEL_VT_ALLOWED_ROOTS
+# /files 签名下载链接有效期（秒，默认 86400 = 24 小时）
+UPLOADED_FILE_URL_TTL_SECONDS=$UPLOADED_FILE_URL_TTL_SECONDS
+# 仅在面板前面有可信反向代理（如 Nginx/Caddy）且正确覆盖 X-Forwarded-For 时设为 1
+PANEL_TRUST_PROXY=$PANEL_TRUST_PROXY
 SSH_RECONNECT_TIMEOUT_SECONDS=${SSH_RECONNECT_TIMEOUT_SECONDS:-1800}
 SSH_RETRY_INTERVAL_SECONDS=${SSH_RETRY_INTERVAL_SECONDS:-15}
 POST_REINSTALL_WAIT_SECONDS=${POST_REINSTALL_WAIT_SECONDS:-30}
