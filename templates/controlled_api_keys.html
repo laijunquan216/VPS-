@@ -71,23 +71,6 @@
   </div>
 </div>
 
-<style>
-.key-server-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:9px;margin-top:10px}
-.key-server-option{display:flex;align-items:center;gap:10px;padding:12px;border:1px solid var(--border-color,#d1d5db);border-radius:10px;cursor:pointer}
-.key-server-option span{display:flex;flex-direction:column;gap:3px}
-.key-server-option small{color:var(--muted-color,#6b7280)}
-.key-modal[hidden]{display:none}
-.key-modal{position:fixed;inset:0;z-index:1000;background:rgba(0,0,0,.62);display:flex;align-items:center;justify-content:center;padding:18px}
-.key-modal-card{width:min(680px,100%);background:var(--card-bg,#fff);color:var(--text-color,inherit);padding:24px;border-radius:14px;box-shadow:0 20px 60px rgba(0,0,0,.25)}
-.key-modal-card textarea{width:100%;box-sizing:border-box;margin:10px 0;padding:12px;font-family:monospace;user-select:all;overflow-wrap:anywhere}
-.table-wrap{width:100%;overflow-x:auto}
-#key-history-table{width:100%;border-collapse:collapse;min-width:760px}
-#key-history-table th,#key-history-table td{padding:11px 9px;border-bottom:1px solid var(--border-color,#e5e7eb);text-align:left;vertical-align:top}
-.key-status-active{color:#15803d;font-weight:700}.key-status-revoked{color:#b91c1c;font-weight:700}
-.key-scope-list{display:flex;flex-wrap:wrap;gap:5px}.key-scope-item{padding:3px 7px;border-radius:6px;background:var(--surface-color,#f3f4f6);font-size:.88em}
-@media(max-width:700px){.key-modal-card{padding:17px}}
-</style>
-
 <script>
 (() => {
   const form = document.getElementById('create-key-form');
@@ -169,7 +152,24 @@
           });
           actionCell.appendChild(revoke);
         } else {
-          actionCell.textContent = '—';
+          const remove = document.createElement('button');
+          remove.type = 'button';
+          remove.className = 'btn-tint-red';
+          remove.textContent = '删除记录';
+          remove.addEventListener('click', async () => {
+            if (!window.confirm('确定删除已撤销密钥“' + (key.name || '') + '”的历史记录？删除后无法恢复。')) return;
+            remove.disabled = true;
+            try {
+              const result = await fetch('/api/controlled-api-keys/' + encodeURIComponent(key.id) + '/record', {method:'DELETE',headers:{'Accept':'application/json'}});
+              const payload = await result.json();
+              if (!result.ok || !payload.ok) throw new Error(payload.error || '删除失败');
+              await loadKeys();
+            } catch (error) {
+              window.alert('删除失败：' + error.message);
+              remove.disabled = false;
+            }
+          });
+          actionCell.appendChild(remove);
         }
         row.appendChild(actionCell);
         historyBody.appendChild(row);

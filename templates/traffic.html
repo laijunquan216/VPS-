@@ -134,9 +134,17 @@
 
     const mkPath = (getter) => rows.map((r, i) => `${i === 0 ? 'M' : 'L'}${xAt(i)},${yAt(getter(r))}`).join(' ');
 
+    const isDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    const bgFill = isDark ? '#2c2c2e' : '#f5f5f9';
+    const bgStroke = isDark ? 'rgba(255,255,255,0.12)' : 'rgba(60,60,67,0.14)';
+    const legendFill = isDark ? '#d1d1d6' : '#3a3a3c';
+    const rxColor = isDark ? '#0a84ff' : '#007aff';
+    const txColor = isDark ? '#ff9f0a' : '#ff9500';
+
     const bg = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
     bg.setAttribute('x', P.l); bg.setAttribute('y', P.t); bg.setAttribute('width', innerW); bg.setAttribute('height', innerH);
-    bg.setAttribute('fill', '#f8fafc'); bg.setAttribute('stroke', '#e2e8f0');
+    bg.setAttribute('rx', '8');
+    bg.setAttribute('fill', bgFill); bg.setAttribute('stroke', bgStroke);
     svg.appendChild(bg);
 
     const mkLine = (d, color) => {
@@ -145,15 +153,17 @@
       p.setAttribute('fill', 'none');
       p.setAttribute('stroke', color);
       p.setAttribute('stroke-width', '2.5');
+      p.setAttribute('stroke-linecap', 'round');
+      p.setAttribute('stroke-linejoin', 'round');
       svg.appendChild(p);
     };
-    mkLine(mkPath((r) => r.rx), '#2563eb');
-    mkLine(mkPath((r) => r.tx), '#ea580c');
+    mkLine(mkPath((r) => r.rx), rxColor);
+    mkLine(mkPath((r) => r.tx), txColor);
 
     const legend = document.createElementNS('http://www.w3.org/2000/svg', 'text');
     legend.setAttribute('x', P.l);
     legend.setAttribute('y', H - 10);
-    legend.setAttribute('fill', '#334155');
+    legend.setAttribute('fill', legendFill);
     legend.setAttribute('font-size', '12');
     legend.textContent = '蓝色=上传  橙色=下载';
     svg.appendChild(legend);

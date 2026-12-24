@@ -42,7 +42,7 @@
         <label>SMTP Host<input name="smtp_host" placeholder="smtp.example.com" value="{{ global_cfg.smtp_host }}" /></label>
         <label>SMTP Port<input name="smtp_port" type="number" value="{{ global_cfg.smtp_port or 587 }}" /></label>
         <label>SMTP User<input name="smtp_user" value="{{ global_cfg.smtp_user }}" /></label>
-        <label>SMTP Password<input type="password" name="smtp_password" value="{{ global_cfg.smtp_password }}" /></label>
+        <label>SMTP Password<input type="password" name="smtp_password" value="" autocomplete="new-password" placeholder="留空则保留现有密码；如需更换请输入新密码" /></label>
         <label>发件人邮箱<input name="smtp_from" placeholder="panel@example.com" value="{{ global_cfg.smtp_from }}" /></label>
         <label>收件人邮箱<input name="notify_email_to" placeholder="you@example.com" value="{{ global_cfg.notify_email_to }}" /></label>
         <label>续费提醒天数<input name="renew_notice_days" placeholder="5,2" value="{{ global_cfg.renew_notice_days or '5,2' }}" /></label>
@@ -105,7 +105,7 @@
       <button type="submit" id="scp-device-start">一键获取 Netcup 授权</button>
       <p class="hint">点击后会打开 Netcup 官方授权页面。请在 Netcup 页面登录并确认；本面板不会收集你的 Netcup 密码，也不需要手动复制 Token。</p>
       <div id="scp-device-status" class="hint" role="status" aria-live="polite"></div>
-      <div id="scp-device-code" hidden style="margin-top:8px;padding:12px;border:1px solid var(--border-color, #ccc);border-radius:8px;">
+      <div id="scp-device-code" hidden class="settings-block" style="margin-top:10px;">
         <p>如果没有自动打开授权页面，请<a id="scp-device-link" href="https://www.servercontrolpanel.de/" target="_blank" rel="noopener noreferrer">点击这里打开 Netcup 官方授权页面</a>。</p>
         <p>验证码：<strong id="scp-device-user-code" style="font-size:1.25em;letter-spacing:2px;"></strong></p>
         <p class="hint">请在官方页面输入上面的验证码并确认授权。此页面会自动等待授权结果。</p>
@@ -219,7 +219,7 @@
             <button class="danger" type="submit">删除</button>
           </form>
         </div>
-        {% if a.api_last_error %}<p class="hint" style="color:#b91c1c;">最近错误：{{ a.api_last_error }}</p>{% endif %}
+        {% if a.api_last_error %}<p class="hint danger">最近错误：{{ a.api_last_error }}</p>{% endif %}
       </details>
     {% endfor %}
   </div>
@@ -301,7 +301,7 @@
       <label>IP<input name="ip" value="{{ s.ip }}" required /></label>
       <label>SSH端口<input name="ssh_port" type="number" value="{{ s.ssh_port }}" required /></label>
       <label>SSH用户<input name="ssh_user" value="{{ s.ssh_user }}" required /></label>
-      <label>root密码<input name="ssh_password" type="password" value="{{ s.ssh_password }}" required /></label>
+      <label>root密码<input name="ssh_password" type="password" value="" autocomplete="new-password" placeholder="留空则保留现有密码；如需更换请输入新密码" /></label>
       <label>每月重置日<input name="reset_day" type="number" min="1" max="31" value="{{ s.reset_day }}" required /></label>
       <label>重置时间-时<input name="reset_hour" type="number" min="0" max="23" value="{{ s.reset_hour or 1 }}" required /></label>
       <label>重置时间-分<input name="reset_minute" type="number" min="0" max="59" value="{{ s.reset_minute or 0 }}" required /></label>

@@ -42,15 +42,14 @@
 
   <div class="server-meta">
     <div><span>IP</span><strong>{{ row.ip }}</strong></div>
-    <div><span>root密码</span><strong>{{ row.ssh_password }}</strong></div>
+    <div><span>root密码</span><strong class="root-pwd-value">{{ row.ssh_password }}</strong></div>
     <div><span>重置日</span><strong>{{ row.reset_day }}日 {{ "%02d"|format(row.reset_hour or 1) }}:{{ "%02d"|format(row.reset_minute or 0) }}</strong></div>
-    <div><span>最后执行</span><strong>{{ row.latest_run_at or '-' }}</strong></div>
-    <div><span>上传流量（本周期）</span><strong>{{ row.traffic_upload_text }}</strong></div>
-    <div><span>下载流量（本周期）</span><strong>{{ row.traffic_download_text }}</strong></div>
-    <div><span>总流量（本周期）</span><strong>{{ row.traffic_total_text }}</strong></div>
-    <div><span>最近采样</span><strong>{{ row.last_traffic_sync_at or "暂无" }}</strong></div>
+    <div><span>上传（本周期）</span><strong>{{ row.traffic_upload_text }}</strong></div>
+    <div><span>下载（本周期）</span><strong>{{ row.traffic_download_text }}</strong></div>
+    <div><span>总流量（本周期）</span><strong>{{ row.traffic_total_text }}</strong><small class="meta-sub">采样 {{ row.last_traffic_sync_at or "暂无" }}</small></div>
     <div><span>长期续费至</span><strong>{{ row.renew_until_date or "未设置" }}</strong></div>
-    <div><span>预计下一次重置时间</span><strong>{{ row.next_reset_at_text }}</strong></div>
+    <div><span>预计下一次重置</span><strong>{{ row.next_reset_at_text }}</strong></div>
+    <div><span>最后执行</span><strong>{{ row.latest_run_at or '-' }}</strong></div>
   </div>
 
   <div class="server-actions">
@@ -68,16 +67,7 @@
     </form>
     <form method="post" action="/servers/{{ row.id }}/renew-until" class="dd-form">
       <input type="date" name="renew_until_date" value="{{ row.renew_until_date or '' }}" />
-      <button type="submit" class="secondary">{{ ('续费至' ~ row.renew_until_date[5:7]|int ~ '.' ~ row.renew_until_date[8:10]|int) if row.renew_until_date else '长期续费' }}</button>
-    </form>
-    <form method="post" action="/servers/{{ row.id }}/send-delivery-email">
-      <button type="submit" class="secondary">邮件发货</button>
-    </form>
-    <form method="post" action="/servers/{{ row.id }}/run">
-      <button type="submit">重置-部署PT</button>
-    </form>
-    <form method="post" action="/servers/{{ row.id }}/restart" onsubmit="return confirm('该操作会重启服务器，短时间内可能断开连接，确认继续？')">
-      <button type="submit" class="secondary">重启服务器</button>
+      <button type="submit" class="btn-tint-teal">{{ ('续费至' ~ row.renew_until_date[5:7]|int ~ '.' ~ row.renew_until_date[8:10]|int) if row.renew_until_date else '长期续费' }}</button>
     </form>
     <form method="post" action="/servers/{{ row.id }}/run-bin-reinstall" class="dd-form">
       <select name="reinstall_choice">
@@ -106,6 +96,15 @@
         {% endif %}
       </select>
       <button type="submit" {% if not row.api_image_options %}disabled{% endif %}>一键API重置</button>
+    </form>
+    <form method="post" action="/servers/{{ row.id }}/send-delivery-email">
+      <button type="submit" class="btn-tint-indigo">邮件发货</button>
+    </form>
+    <form method="post" action="/servers/{{ row.id }}/run">
+      <button type="submit">重置-部署PT</button>
+    </form>
+    <form method="post" action="/servers/{{ row.id }}/restart" onsubmit="return confirm('该操作会重启服务器，短时间内可能断开连接，确认继续？')">
+      <button type="submit" class="btn-tint-orange">重启服务器</button>
     </form>
     <button type="button" class="copy-btn" onclick="copySummary({{ row.id }})">一键复制结果</button>
   </div>
@@ -138,6 +137,16 @@
     {% if latest_api_image_refresh_job.finished_at %}完成时间：{{ latest_api_image_refresh_job.finished_at }}{% endif %}
   </p>
   {% endif %}
+  <nav class="details-mobile-nav" aria-label="移动端服务器快速导航">
+    <div class="details-mobile-nav-list">
+      {% for row in unrented_rows %}
+      <a href="#server-{{ row.id }}" class="mobile-nav-chip chip-unrented" data-nav-target="server-{{ row.id }}">{{ row.name }}</a>
+      {% endfor %}
+      {% for row in rented_rows %}
+      <a href="#server-{{ row.id }}" class="mobile-nav-chip chip-rented" data-nav-target="server-{{ row.id }}">{{ row.name }}</a>
+      {% endfor %}
+    </div>
+  </nav>
   <div class="details-layout">
     <div class="details-main">
       <div class="server-columns">
@@ -254,14 +263,14 @@ async function copySummary(rowId) {
 }
 
 (function initDetailsFloatingNav() {
-  const links = Array.from(document.querySelectorAll('.details-floating-nav a[data-nav-target]'));
+  const links = Array.from(document.querySelectorAll('.details-floating-nav a[data-nav-target], .details-mobile-nav a[data-nav-target]'));
   if (!links.length) return;
+  const uniqueIds = Array.from(new Set(links.map((link) => link.getAttribute('data-nav-target')).filter(Boolean)));
 
   const updateActive = () => {
     let currentId = '';
     let bestTop = Number.POSITIVE_INFINITY;
-    links.forEach((link) => {
-      const id = link.getAttribute('data-nav-target');
+    uniqueIds.forEach((id) => {
       const target = document.getElementById(id);
       if (!target) return;
       const rect = target.getBoundingClientRect();
@@ -271,8 +280,8 @@ async function copySummary(rowId) {
       }
     });
     if (!currentId) {
-      for (let i = links.length - 1; i >= 0; i -= 1) {
-        const id = links[i].getAttribute('data-nav-target');
+      for (let i = uniqueIds.length - 1; i >= 0; i -= 1) {
+        const id = uniqueIds[i];
         const target = document.getElementById(id);
         if (target && target.getBoundingClientRect().top < 0) {
           currentId = id;
@@ -281,7 +290,8 @@ async function copySummary(rowId) {
       }
     }
     links.forEach((link) => {
-      link.classList.toggle('active', link.getAttribute('data-nav-target') === currentId);
+      const isActive = link.getAttribute('data-nav-target') === currentId;
+      link.classList.toggle('active', isActive);
     });
   };
 
