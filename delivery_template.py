@@ -23,6 +23,8 @@ EXAMPLE = {"名称": "NC十九号机", "重置日": "24", "重置时间": "01:00
            "root密码": "9A••••••", "VT地址": "http://192.0.2.19:54696", "VT用户名": "admin",
            "VT密码": "0K••••••", "qB地址": "http://192.0.2.19:48812",
            "文件地址": "http://192.0.2.19:35074", "限速地址": "http://192.0.2.19:34760"}
+LINKS = {"教程地址": "#docs", "PT速查地址": "#pt", "VT教程地址": "docs/vertex", "限速教程地址": "docs/monitor"}
+EXAMPLE.update({name: "https://stock.example.com/" + anchor for name, anchor in LINKS.items()})
 TOKEN = re.compile(r"\{([^{}\n]+)\}")
 PART = re.compile(r"\[\[(.*?)\]\]", re.S)
 
@@ -54,7 +56,7 @@ def render(text, fields):
     return TOKEN.sub(lambda match: fields.get(match[1], ""), "".join(parts)).strip()
 
 
-def format_delivery(template, row, base, port):
+def format_delivery(template, row, base, port, links=None):
     if not template or not base:
         return None
     # Limit substitution to the current server's structured PT summary.
@@ -81,4 +83,5 @@ def format_delivery(template, row, base, port):
                 key = section + ("地址" if match[1] == "管理地址" else match[1])
                 if key in EXAMPLE:
                     fields[key] = match[2]
+    fields.update(links or {})
     return render(template, fields) or None

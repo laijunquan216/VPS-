@@ -1,0 +1,186 @@
+import io
+import os
+import secrets
+import sqlite3
+import tempfile
+import unittest
+from contextlib import closing
+from unittest.mock import patch
+
+from cryptography.fernet import Fernet
+from PIL import Image
+
+import tenant_portal as portal
+
+
+class TenantTests(unittest.TestCase):
+    def setUp(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, FLASK_SECRET=secrets.token_hex(32),
+                                     PANEL_CREDENTIAL_KEY=Fernet.generate_key().decode()))
+        import app
+        self.a = app
+        self.enterContext(patch.object(app, 'DB_PATH', os.path.join(tmp, 'panel.db')))
+        self.enterContext(patch.object(app, '_write_initial_admin_password'))
+        app.init_db()
+        with app.monitor.db() as db:
+            db.execute("""INSERT INTO servers(name,ip,ssh_port,ssh_user,ssh_password,reset_day,renter_email)
+                          VALUES('internal-id','192.0.2.7',22,'root',?,24,'private@example.com')""",
+                       (app.encrypt_credential('private-pass'),))
+        self.c = app.app.test_client()
+        self.pub = app.public_app.test_client()
+        token = secrets.token_hex(32)
+        with self.c.session_transaction() as s:
+            s.update(logged_in=True, _csrf=token)
+        self.headers = {'X-CSRF-Token': token}
+        self.version, self.doc = self.state()
+
+    def state(self):
+        with closing(portal.connect(self.a)) as db:
+            return portal.read(db)
+
+    def save(self, status=200):
+        r = self.c.post('/tutorials/save', headers=self.headers, json=dict(version=self.version, doc=self.doc))
+        self.assertEqual(r.status_code, status)
+        if status == 200:
+            self.version, self.doc = r.json['version'], r.json['doc']
+
+    def upload(self):
+        f = io.BytesIO()
+        Image.new('RGB', (18, 20), 'blue').save(f, 'PNG')
+        f.seek(0)
+        r = self.c.post('/tutorials/upload', headers=self.headers, data={'image': (f, 'image.png')})
+        self.assertEqual(r.status_code, 200)
+        return r.json['key']
+
+    def home(self):
+        resp = self.pub.get('/')
+        self.assertEqual(resp.status_code, 200)
+        return resp.get_data(as_text=True)
+
+    def test_admin_only_and_csrf(self):
+        anon = self.a.app.test_client()
+        for path in ('/tutorials', '/tutorials/backup', '/tutorials/media/x'):
+            self.assertEqual(self.pub.get(path).status_code, 404)
+            self.assertEqual(anon.get(path).status_code, 302)
+        for path in ('save', 'upload', 'restore', 'remove/x'):
+            route = '/tutorials/' + path
+            self.assertEqual(self.pub.post(route).status_code, 404)
+            self.assertEqual(anon.post(route).status_code, 302)
+            self.assertEqual(self.c.post(route).status_code, 403)
+        self.assertEqual(self.c.get('/tutorials').status_code, 200)
+        self.assertEqual(self.c.post('/tutorials/save', headers={**self.headers, 'Sec-Fetch-Site': 'cross-site'}).status_code, 403)
+
+    def test_public_seed_and_visibility(self):
+        self.assertEqual(len(self.doc['pages']), 18)
+        self.assertEqual(len(self.doc['sites']), 25)
+        self.assertTrue(all(len(row) == 15 for row in self.doc['sites']))
+        public = self.home()
+        self.assertEqual(self.pub.get('/inventory').status_code, 200)
+        self.assertIn('1 台现货', public)
+        self.assertIn('馒头', public)
+        self.assertNotIn('联系购买', public)
+        for item in self.doc['pages']:
+            r = self.pub.get('/docs/' + item['slug'])
+            self.assertEqual(r.status_code, 200)
+            public += r.get_data(as_text=True)
+        for secret in ('/tutorials', '教程管理', 'internal-id', '192.0.2.7', 'private-pass', 'private@example.com'):
+            self.assertNotIn(secret, public)
+
+    def test_edit_persistence_and_concurrent_writers(self):
+        self.doc.update(prices={'0': '99 元/月'}, contact='<example>', link='https://example.com/contact')
+        self.doc['sites'][0][-1] = '新站点说明'
+        self.save()
+        self.a.init_db()
+        page = self.home()
+        for text in ('99 元/月', '&lt;example&gt;', 'https://example.com/contact', '新站点说明'):
+            self.assertIn(text, page)
+        self.version -= 1
+        self.doc['contact'] = '过期修改'
+        self.save(409)
+        self.assertEqual(self.state()[1]['contact'], '<example>')
+        self.doc.update(prices={}, contact='', link='')
+        self.version += 1
+        self.save()
+        self.assertNotIn('99 元/月', self.home())
+        self.assertNotIn('联系购买', self.home())
+
+    def test_media_visibility_follows_publication(self):
+        key = self.upload()
+        src = '/docs/media/' + key
+        self.assertEqual(self.c.get('/tutorials/media/' + key).mimetype, 'image/webp')
+        self.assertEqual(self.pub.get(src).status_code, 404)
+        item = dict(self.doc['pages'][0], title='SECRET_TITLE',
+                    body=f'<p onclick="bad()">SECRET_BODY<img data-img="{key}" src="https://bad.test" onerror="bad()"></p>')
+        slug = '/docs/' + item['slug']
+        self.doc['drafts'].append(item)
+        self.save()
+        self.assertEqual(self.pub.get(src).status_code, 404)
+        self.assertNotIn('SECRET_', self.home() + self.pub.get(slug).get_data(as_text=True))
+        self.assertEqual(self.c.post('/tutorials/remove/' + key, headers=self.headers).status_code, 409)
+        self.doc['pages'][0] = self.doc['drafts'].pop()
+        self.save()
+        html = self.pub.get(slug).get_data(as_text=True)
+        self.assertIn(src, html)
+        self.assertNotIn('bad()', html)
+        self.assertNotIn('bad.test', html)
+        self.assertEqual(self.pub.get(src).mimetype, 'image/webp')
+        self.doc['drafts'].append(self.doc['pages'].pop(0))
+        self.save()
+        self.assertEqual(self.pub.get(src).status_code, 404)
+        self.assertEqual(self.pub.get(slug).status_code, 404)
+        self.doc['drafts'].clear()
+        self.save()
+        self.assertEqual(self.c.post('/tutorials/remove/' + key, headers=self.headers).status_code, 200)
+        self.assertEqual(self.c.get('/tutorials/media/' + key).status_code, 404)
+
+    def test_invalid_input_rollback(self):
+        self.assertEqual(self.c.post('/tutorials/upload', headers=self.headers,
+                                     data={'image': (io.BytesIO(b'<svg/>'), 'fake.jpg')}).status_code, 400)
+        self.doc['link'] = 'javascript:alert(1)'
+        self.save(400)
+        self.doc['link'] = ''
+        for body in ('<img src="https://example.org">', '<a href="javascript:x()">x</a>', '<![invalid]>'):
+            self.doc['pages'][0]['body'] = body
+            self.save(400)
+        self.assertEqual(self.state()[0], self.version)
+
+    def test_backup_restore(self):
+        key = self.upload()
+        self.doc['pages'][0]['body'] += f'<img data-img="{key}">'
+        self.doc['contact'] = '原联系方式'
+        self.save()
+        backup = self.c.get('/tutorials/backup')
+        archive = backup.data
+        backup.close()
+        self.doc['contact'] = '新联系方式'
+        self.save()
+        for payload, status in [(b'invalid', 400), (archive, 200)]:
+            r = self.c.post('/tutorials/restore', headers=self.headers,
+                            data={'archive': (io.BytesIO(payload), 'backup.zip'), 'version': self.version})
+            self.assertEqual(r.status_code, status)
+            self.assertIn('原联系方式' if status == 200 else '新联系方式', self.home())
+        self.assertEqual(self.pub.get('/docs/media/' + key).mimetype, 'image/webp')
+
+    def test_legacy_and_optional_delivery(self):
+        row = self.a.get_server(1)
+        base = 'title\nIP address: 192.0.2.7\nYour new root passwort is ROOT'
+        render = lambda t: self.a.monitor.format_summary(row, base, None, t)
+        template = '{名称}[[ {教程地址}]][[ {VT教程地址}]][[ {限速教程地址}]][[ {PT速查地址}]]'
+        self.assertEqual(render(template), row['name'])
+        self.doc['url'] = 'https://stock.example.com/inventory/'
+        self.save()
+        self.assertEqual(render(None), base)
+        self.assertEqual(render('{IP} {root密码}'), '192.0.2.7 ROOT')
+        text = render(template)
+        for suffix in ('inventory#docs', 'inventory#pt', 'docs/vertex', 'docs/monitor'):
+            self.assertIn('https://stock.example.com/' + suffix, text)
+        self.doc['pages'].pop(0)
+        self.save()
+        self.assertNotIn('docs/vertex', render(template))
+
+    def test_storage_failure_keeps_inventory_and_delivery(self):
+        with patch.object(portal, 'connect', side_effect=sqlite3.OperationalError('unavailable')):
+            with self.assertLogs(self.a.app.logger, level='ERROR'):
+                self.assertIn('1 台现货', self.home())
+                self.assertEqual(portal.delivery_links(self.a), {})

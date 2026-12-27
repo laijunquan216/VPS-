@@ -1,0 +1,42 @@
+{% extends "tenant_base.html" %}
+{% macro directory() %}
+{% for cat in info.cats %}
+  {% set i=loop.index0 %}
+  {% set items=info.pages|selectattr('cat','equalto',i)|list %}
+  {% if items %}
+  <details {% if article.cat==i %}open{% endif %}>
+    <summary>{{icon('book',16)}}{{cat}}</summary>
+    {% for p in items %}<a class="{{'active' if p.slug==article.slug else ''}}" href="{{url_for('guide',slug=p.slug)}}">{{p.title}}</a>{% endfor %}
+  </details>
+  {% endif %}
+{% endfor %}
+{% if info.sites %}<a href="/#pt">PT 站点速查</a>{% endif %}
+{% endmacro %}
+{% block content %}
+<div class="row bread"><a href="/#stock">库存首页</a> / <a href="/#docs">使用教程</a> / {{info.cats[article.cat]}}</div>
+<div class="reading">
+  <aside class="side card">{{directory()}}</aside>
+  <article class="paper card">
+    <h1>{{article.title}}</h1>
+    <div class="row between bymeta dim">
+      <span>{% if article.date %}更新于 {{article.date}}{% else %}租户使用指南{% endif %}</span>
+      <button class="row" data-copy="url">{{icon('copy',16)}}复制链接</button>
+    </div>
+    <div id="article" class="prose">{{body}}</div>
+    <div class="pager row between">
+      {% if prev %}<a href="{{url_for('guide',slug=prev.slug)}}"><small>上一篇</small>{{prev.title}}</a>{% else %}<span></span>{% endif %}
+      {% if following %}<a href="{{url_for('guide',slug=following.slug)}}"><small>下一篇</small>{{following.title}}</a>{% endif %}
+    </div>
+  </article>
+  <aside class="toc"></aside>
+</div>
+<button class="float btn solid" data-modal="menu">{{icon('list')}}目录</button>
+<dialog id="menu">
+  <div class="row between top"><h2>教程目录</h2><button data-close aria-label="关闭">{{icon('x')}}</button></div>
+  <div class="toc"></div><div class="side">{{directory()}}</div>
+</dialog>
+<dialog class="large" id="zoom">
+  <div class="row between top"><span></span><button data-close aria-label="关闭">{{icon('x')}}</button></div>
+  <div class="zoom"><img alt="查看大图"></div>
+</dialog>
+{% endblock %}

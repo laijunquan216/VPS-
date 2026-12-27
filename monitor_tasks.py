@@ -135,7 +135,10 @@ class Monitor:
         return "\n".join(lines)
 
     def format_summary(self, row, base, port, template):
-        custom = delivery_text.format_delivery(template, row, base, port)
+        links = None
+        if template and any('{' + field + '}' in template for field in delivery_text.LINKS):
+            links = self.panel.tenant_portal.delivery_links(self.panel)
+        custom = delivery_text.format_delivery(template, row, base, port, links)
         if custom:
             return custom
         return self.append_address(base, row["ip"], port) if port else base

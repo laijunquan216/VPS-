@@ -1,0 +1,324 @@
+{% extends "base.html" %}
+{% set title = '教程管理' %}
+{% set active = 'tutorials' %}
+{% block content %}
+<style>
+#tu .tu-row,#tu .tu-bar{display:flex;gap:9px;align-items:center;flex-wrap:wrap}
+#tu .tu-row{padding:14px 0;border-bottom:1px solid var(--border)}
+#tu .tu-bar{margin-bottom:16px}
+#tu .grow{flex:1 1 220px;overflow-wrap:anywhere}
+#tu button{min-height:36px;font-size:14px;padding:7px 12px}
+#tu small{display:block;color:var(--muted);margin-top:4px}
+#tu .tu-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(255px,100%),1fr));gap:14px;margin:16px 0}
+#tu .tu-img{border-radius:12px;background:var(--surface);padding:14px}
+#tu .tu-img img{width:100%;height:160px;object-fit:contain;cursor:zoom-in}
+#tu dialog{color:var(--text);background:var(--card);width:min(900px,95%);max-height:90dvh;border:1px solid var(--border);border-radius:16px;padding:24px}
+#tu dialog::backdrop{background:#07193166}
+#tu .tu-prose{overflow-wrap:anywhere;line-height:1.9;font-size:16px}
+#tu .tu-prose h2,#tu .tu-prose h3{margin:20px 0 8px}
+#tu .tu-prose p{margin:10px 0}
+#tu .tu-prose blockquote{background:var(--primary-soft);padding:12px 15px;border-left:3px solid var(--primary);margin:14px 0}
+#tu .tu-prose img{display:block;max-width:100%;height:auto;margin:10px auto;cursor:pointer}
+#tu img[data-size="50"]{width:50%}
+#tu img[data-size="75"]{width:75%}
+#tuBody{min-height:360px;border:1px solid var(--border);border-radius:0 0 10px 10px;padding:14px 20px}
+#tu .tu-tools{position:sticky;top:70px;z-index:4;background:var(--surface);border:1px solid var(--border);border-radius:10px 10px 0 0;margin:0;padding:6px;gap:4px}
+#tu .tu-tools button{padding:6px 9px;min-height:33px}
+#tu label{display:block;font-weight:600;min-width:0}
+#tu label input,#tu label select,#tu label textarea{margin-top:6px;width:100%;font-weight:400}
+#tu .tu-status{background:var(--card);border:1px solid var(--border);box-shadow:var(--shadow);padding:12px 22px;position:fixed;z-index:300;bottom:18px;left:50%;transform:translateX(-50%);border-radius:10px;max-width:95%;width:max-content}
+#tu .tu-danger{color:var(--bad)}
+#tu .tu-bar h1{font-size:25px;margin:0}
+@media(max-width:760px){ #tu .tu-tools{position:static}#tu dialog{padding:14px}#tuBody{padding:10px}#tu .tu-bar{gap:7px}}
+</style>
+<section id="tu">
+  <div class="tu-bar"><h1 class="grow">教程管理</h1><button id="newDoc">新建文章</button></div>
+  <div id="tuTabs" class="tu-bar"></div>
+  <div id="tuDesk" class="panel"></div>
+  <dialog id="tuBox"></dialog>
+  <div class="tu-status" role="status" hidden id="tuInfo"></div>
+</section>
+<script>
+(() => {
+  const get = id => document.getElementById(id);
+  const esc = value => String(value ?? '').replace(/[&<>"']/g,
+    x => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[x]));
+  const desk = get('tuDesk'), box = get('tuBox');
+  let doc = {{ doc|tojson }}, version = {{version|tojson}}, media = {{media|tojson}};
+  const groups = {{groups|tojson}}, columns = {{columns|tojson}};
+  const tabs = ['文章管理','分类管理','PT 站点','图片管理','页面设置','备份恢复'];
+  let current = 0, timer, saving = Promise.resolve(), editor, selection, dirty = false, uploads = 0;
+  let serial = 0, events = new Map();
+  function btn(name, fn, cls='secondary') {
+    const id = ++serial;
+    events.set(id,fn);
+    return '<button type="button" class="'+cls+'" data-action-id="'+id+'">'+esc(name)+'</button>';
+  }
+  function notify(text, bad=false) {
+    const el = get('tuInfo');
+    el.textContent = text;
+    el.hidden = false;
+    el.classList.toggle('tu-danger',bad);
+    clearTimeout(el.timer);
+    el.timer = setTimeout(()=>el.hidden=true,bad ? 6500 : 2600);
+  }
+  function error(e) {
+    if (box.open) { get('tuErr').textContent = e.message; return; }
+    notify(e.message,true);
+    if (get('tuSaved')) get('tuSaved').textContent = '保存失败，请保留本页并重试';
+  }
+  get('tu').addEventListener('click',async e=>{
+    const b = e.target.closest('button[data-action-id]');
+    if (!b || b.disabled) return;
+    try {
+      const result = events.get(+b.dataset.actionId)();
+      if (result && result.then) { b.disabled=true; await result; }
+    } catch (ex) { error(ex); } finally { b.disabled=false; }
+  });
+  function modal(title,html) {
+    box.innerHTML = '<div class="tu-bar"><h2 class="grow">'+esc(title)+'</h2>'+btn('关闭',()=>box.close())+
+      '</div><p class="tu-danger" id="tuErr"></p>'+html;
+    if (!box.open) box.showModal();
+    box.scrollTop = 0;
+  }
+  async function post(path,body) {
+    const data = body instanceof FormData;
+    const res = await panelFetch('/tutorials/'+path,{method:'POST',
+      headers:data ? {} : {'Content-Type':'application/json'}, body:data ? body : JSON.stringify(body)});
+    if (res.redirected) throw Error('登录过期，请在新标签登录后重试');
+    const json = await res.json().catch(()=>null);
+    if (!res.ok || !json) throw Error(json?.error || (res.status===413?'文件过大，请检查反代上传限制':'保存失败，请检查连接'));
+    return json;
+  }
+  // Serialize edits within a tab. The server rejects updates based on a stale revision.
+  function update(apply) {
+    const op = saving.then(async()=>{
+      const next = JSON.parse(JSON.stringify(doc));
+      apply(next);
+      const data = await post('save',{doc:next,version});
+      doc = data.doc;
+      version = data.version;
+    });
+    saving = op.catch(()=>{});
+    return op;
+  }
+  async function commit(apply) {
+    await update(apply);
+    box.close(); display(current); notify('已保存');
+  }
+  const field = (id,label,value='',max=100,area=false) => '<label>'+esc(label)+(area?
+    '<textarea rows="3" maxlength="'+max+'" id="'+id+'">'+esc(value)+'</textarea>':
+    '<input maxlength="'+max+'" id="'+id+'" value="'+esc(value)+'">')+'</label>';
+  const value = id => get(id).value.trim();
+  function display(tab) {
+    editor=null; current=tab; events.clear();
+    get('tuTabs').innerHTML=tabs.map((name,i)=>btn(name,()=>navigate(i),tab===i?'':'secondary')).join('');
+    [articles,categories,sites,images,settings,backup][tab]();
+    window.scrollTo(0,0);
+  }
+  async function navigate(i) {
+    if (uploads) throw Error('请等待图片上传完成');
+    if (editor) { await saving; if (dirty) await saveArticle(false); }
+    if (i<0) openEditor({slug:'post-'+Date.now(),title:'',cat:0,body:'',date:''});
+    else display(i);
+  }
+  get('newDoc').onclick=()=>navigate(-1).catch(error);
+  function articles() {
+    const list=[...doc.pages,...doc.drafts.filter(d=>!doc.pages.some(a=>a.slug===d.slug))];
+    desk.innerHTML='<p class="hint">草稿仅管理员可见。修改已发布文章后，点击发布才会更新租户页。</p>'+
+      list.map(p=>{
+        const draft=doc.drafts.find(d=>d.slug===p.slug), live=doc.pages.includes(p), item=draft||p;
+        return '<div class="tu-row"><div class="grow"><strong>'+esc(item.title||'未命名草稿')+
+          '</strong><small>'+esc(doc.cats[item.cat])+' · '+(live?(draft?'已发布 · 有新草稿':'已发布'):'草稿')+' '+esc(item.date)+'</small></div>'+
+          btn('预览',()=>preview(item))+btn('编辑',()=>openEditor(item),'btn-tint-indigo')+
+          (live ? btn('下架',()=>{
+            if (confirm('从租户页下架并保留最新草稿？')) return commit(d=>{
+              d.pages=d.pages.filter(x=>x.slug!==p.slug);
+              if(!draft) d.drafts.unshift(p);
+            });
+          }) : '')+(draft ? btn(live?'丢弃修改':'删除草稿',()=>{
+            if(confirm('确认删除这份草稿？')) return commit(d=>d.drafts=d.drafts.filter(x=>x.slug!==p.slug));
+          },'btn-tint-red'):'')+'</div>';
+      }).join('');
+  }
+  function categories() {
+    function rename(i) {
+      modal(i<0?'新增分类':'修改分类',field('tuName','分类名称',doc.cats[i],45)+'<br>'+btn('保存',()=>
+        commit(d=>d.cats[i<0?d.cats.length:i]=value('tuName')),''));
+    }
+    desk.innerHTML=btn('新增分类',()=>rename(-1),'')+doc.cats.map((name,i)=>{
+      const count=doc.pages.filter(p=>p.cat===i).length;
+      return '<div class="tu-row"><div class="grow">'+esc(name)+' · '+count+' 篇已发布</div>'+
+        (i?btn('上移',()=>commit(d=>{
+          [d.cats[i-1],d.cats[i]]=[d.cats[i],d.cats[i-1]];
+          [...d.pages,...d.drafts].forEach(p=>{ if(p.cat===i)p.cat--;else if(p.cat===i-1)p.cat++; });
+        })):'')+btn('改名',()=>rename(i))+btn('删除',()=>{
+          if([...doc.pages,...doc.drafts].some(p=>p.cat===i)) throw Error('请先移动分类内的文章与草稿');
+          if(confirm('确认删除空分类？'))return commit(d=>{
+            d.cats.splice(i,1);[...d.pages,...d.drafts].forEach(p=>{if(p.cat>i)p.cat--});
+          });
+        },'btn-tint-red')+'</div>';
+    }).join('');
+  }
+  function sites() {
+    function change(i) {
+      modal('站点资料','<div class="tu-grid">'+columns.map((s,j)=>field('site'+j,s,doc.sites[i]?.[j],600,j>8)).join('')+'</div>'+
+        btn('保存到速查表',()=>commit(d=>d.sites[i]=columns.map((_,j)=>value('site'+j))),''));
+    }
+    desk.innerHTML=btn('新增站点',()=>change(doc.sites.length),'')+
+      '<small>保存后立即更新公开速查表，填入前请核对现行站规。</small>'+doc.sites.map((row,i)=>
+        '<div class="tu-row"><strong class="grow">'+esc(row[0])+'</strong><span class="grow">'+esc(row[2]||'—')+'</span>'+
+        btn('编辑',()=>change(i))+btn('删除',()=>{
+          if(confirm('确认移除此站点？'))return commit(d=>d.sites.splice(i,1));
+        },'btn-tint-red')+'</div>').join('');
+  }
+  function settings() {
+    desk.innerHTML='<h2>库存与教程</h2><p class="hint">库存标题和端口沿用「面板管理 → 公开库存页面」。价格和联系方式留空时隐藏。</p>'+
+      '<div class="tu-grid">'+field('intro','库存页简介',doc.intro,200,true)+field('announcement','教程区公告',doc.note,1000,true)+'</div>'+
+      '<div class="tu-grid">'+field('contact','公开联系方式（微信、TG 或邮箱）',doc.contact,300,true)+
+      field('link','联系购买链接（完整 https 地址）',doc.link,500)+field('url','库存首页公网地址（发货模板用）',doc.url,500)+'</div>'+
+      '<h3>分组价格</h3><small>可填写如 60 元/月。仅修改展示文字，不修改租金记录或档期。</small>'+
+      '<div class="tu-grid">'+groups.map(([id,name])=>field('price'+id,name,doc.prices[id],60)).join('')+'</div>'+
+      btn('保存页面设置',()=>commit(d=>{
+        d.intro=value('intro');d.note=value('announcement');d.contact=value('contact');
+        d.link=value('link');d.url=value('url');
+        d.prices=Object.fromEntries(groups.map(([id])=>[id,value('price'+id)]));
+      }),'');
+  }
+  function backup() {
+    desk.innerHTML='<h2>教程与图片独立备份</h2><p class="hint">包含已发布文章、草稿、分类、站点、图片和本页设置。面板的原 JSON 备份不含这些内容。迁移后请核对分组对应的价格。</p>'+
+      '<div class="tu-row"><a class="button-link secondary" href="/tutorials/backup">下载教程 ZIP</a></div>'+
+      '<div class="tu-row"><input class="grow" type="file" accept=".zip" id="file">'+
+      btn('恢复备份',async()=>{
+        const f=get('file').files[0];if(!f)throw Error('请选择教程备份');
+        if(!confirm('将覆盖现有教程、配图、站点和页面设置。请确认已保存当前备份。'))return;
+        const form=new FormData();form.append('archive',f);form.append('version',version);
+        await post('restore',form);location.reload();
+      },'btn-tint-red')+'</div>';
+  }
+  function hydrate(root) {
+    root.querySelectorAll('img[data-img]').forEach(pic=>pic.src='/tutorials/media/'+pic.dataset.img);
+  }
+  function preview(p) {
+    modal(p.title||'未命名文章','<div class="tu-prose">'+p.body+'</div>');hydrate(box);
+  }
+  function gallery(insert) {
+    return '<div class="tu-grid">'+(media.map(k=>{
+      const uses=[...doc.pages,...doc.drafts].filter(p=>p.body.includes('data-img="'+k+'"')).length;
+      return '<div class="tu-img"><img src="/tutorials/media/'+k+'" alt="教程配图"><small>'+uses+' 个版本引用</small>'+
+        (insert?btn('插入',()=>{box.close();insertImage(k)}):btn('删除',async()=>{
+          if(uses)throw Error('请先移除文章或草稿中的引用');
+          if(!confirm('确认删除这张图片？'))return;
+          await post('remove/'+k,{});media=media.filter(x=>x!==k);images();
+        }))+'</div>';
+    }).join('')||'暂无配图')+'</div>';
+  }
+  const fileInput='<input id="tuFile" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden>';
+  function images() {
+    desk.innerHTML=fileInput+btn('上传图片',()=>get('tuFile').click(),'')+'<small>支持 PNG、JPG 和 WebP，单张 10 MB 以内。</small>'+gallery(false);
+    get('tuFile').onchange=e=>upload(e.target.files,false);
+    desk.querySelectorAll('.tu-img img').forEach(img=>img.onclick=()=>modal('查看图片','<img style="max-width:100%" src="'+img.src+'">'));
+  }
+  async function upload(files,insert) {
+    uploads++;
+    try {
+      for(const f of [...files]) {
+        if(f.size>10485760)throw Error('单张图片不能超过 10 MB');
+        const form=new FormData();form.append('image',f);
+        const {key}=await post('upload',form);
+        media.unshift(key);
+        if(insert)insertImage(key);
+      }
+      notify('图片已上传');
+    } catch(ex) {error(ex)} finally {
+      uploads--;if(get('tuFile'))get('tuFile').value='';
+      if(!insert&&current===3)images();
+    }
+  }
+  function insertImage(k) {
+    command('insertHTML','<img data-img="'+k+'" data-size="100" alt="教程配图" src="/tutorials/media/'+k+'"><br>');
+  }
+  function selectRange(){
+    const s=getSelection();
+    if(s.rangeCount&&get('tuBody')?.contains(s.getRangeAt(0).commonAncestorContainer))selection=s.getRangeAt(0).cloneRange();
+  }
+  document.addEventListener('selectionchange',selectRange);
+  function command(key,v='') {
+    const el=get('tuBody'),r=selection;
+    el.focus();
+    if(r&&el.contains(r.commonAncestorContainer)){
+      const s=getSelection();s.removeAllRanges();s.addRange(r);
+    }
+    document.execCommand(key,false,v);selectRange();changed();
+  }
+  function capture() {
+    const clone=get('tuBody').cloneNode(true);
+    clone.querySelectorAll('img').forEach(el=>el.removeAttribute('src'));
+    return {...editor,title:value('tuTitle'),cat:+value('tuCat'),body:clone.innerHTML};
+  }
+  let changes=0;
+  function changed() {
+    changes++;dirty=true;
+    get('tuSaved').textContent='编辑中…';clearTimeout(timer);
+    timer=setTimeout(()=>saveArticle(false).catch(error),1400);
+  }
+  async function saveArticle(live) {
+    clearTimeout(timer);
+    if(live&&uploads)throw Error('请等待图片上传完成');
+    const item=capture(),rev=changes;
+    if(live&&!item.title)throw Error('请填写文章标题');
+    if(live)get('tuBody').contentEditable='false';
+    try{
+      await update(d=>{
+        d.drafts=d.drafts.filter(p=>p.slug!==item.slug);
+        if(live){
+          const i=d.pages.findIndex(p=>p.slug===item.slug);d.pages[i<0?d.pages.length:i]=item;
+        }else d.drafts.unshift(item);
+      });
+      if(rev!==changes||editor?.slug!==item.slug)return;
+      dirty=false;
+      if(live){display(0);notify('已发布到租户页')}
+      else get('tuSaved').textContent='草稿已保存';
+    }finally{if(get('tuBody'))get('tuBody').contentEditable='true'}
+  }
+  function openEditor(p) {
+    editor=p;selection=null;dirty=false;changes++;
+    const tools=[['标题','formatBlock','h2'],['正文','formatBlock','p'],['加粗','bold'],['斜体','italic'],
+      ['下划线','underline'],['步骤','insertOrderedList'],['列表','insertUnorderedList'],['提示','formatBlock','blockquote'],
+      ['代码','formatBlock','pre'],['分隔线','insertHorizontalRule'],['撤销','undo'],['重做','redo']];
+    desk.innerHTML='<div class="tu-bar"><h2 class="grow">编辑教程</h2>'+btn('返回列表',()=>navigate(0))+
+      btn('预览',()=>preview(capture()))+btn('保存草稿',()=>saveArticle(false))+btn('发布',()=>saveArticle(true),'')+
+      '</div><div class="tu-grid">'+field('tuTitle','文章标题',p.title)+'<label>所属分类<select id="tuCat">'+
+      doc.cats.map((c,i)=>'<option value="'+i+'" '+(i===p.cat?'selected':'')+'>'+esc(c)+'</option>').join('')+
+      '</select></label></div>'+fileInput+'<div class="tu-tools tu-bar">'+tools.map(([n,k,v])=>btn(n,()=>command(k,v))).join('')+
+      btn('链接',()=>{const link=prompt('请输入完整网页地址');if(link&&/^https?:\/\//i.test(link))command('createLink',link)})+
+      btn('插入图片',()=>get('tuFile').click(),'btn-tint-indigo')+btn('图片库',()=>modal('选择配图',gallery(true)))+
+      '</div><div id="tuBody" role="textbox" aria-label="教程正文" class="tu-prose" contenteditable="true">'+p.body+'</div>'+
+      '<small>可粘贴截图、拖入图片，点击图片调整大小。上传前请遮盖密码、Cookie 和授权链接。</small><strong id="tuSaved"></strong>';
+    const body=get('tuBody');hydrate(body);
+    desk.querySelector('.tu-tools').onmousedown=e=>e.preventDefault();
+    for(const el of [body,get('tuTitle'),get('tuCat')])el.oninput=changed;
+    get('tuFile').onchange=e=>upload(e.target.files,true);
+    body.onpaste=e=>{
+      e.preventDefault();
+      if(e.clipboardData.files.length)upload(e.clipboardData.files,true);
+      else command('insertText',e.clipboardData.getData('text/plain'));
+    };
+    body.ondragover=e=>e.preventDefault();
+    body.ondrop=e=>{e.preventDefault();if(e.dataTransfer.files.length)upload(e.dataTransfer.files,true)};
+    body.onclick=e=>{
+      const img=e.target;
+      if(img.tagName!=='IMG')return;
+      modal('图片设置',field('tuAlt','图片说明',img.alt,150)+'<br><div class="tu-bar">'+
+        [50,75,100,0].map(n=>btn(n?n+'%':'移除',()=>{
+          if(n){img.dataset.size=n;img.alt=value('tuAlt')}else img.remove();
+          box.close();changed();
+        })).join('')+'</div>');
+    };
+    window.scrollTo(0,0);
+  }
+  window.addEventListener('beforeunload',e=>{if(dirty||uploads){e.preventDefault();e.returnValue=''}});
+  display(0);
+})();
+</script>
+{% endblock %}

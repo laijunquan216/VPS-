@@ -52,13 +52,17 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
         <span>流量统计</span>
       </a>
-      <div class="nav-dropdown {% if active in ['throttle_keys', 'snapshots'] %}active{% endif %}" data-nav-dropdown>
-        <button type="button" class="nav-link nav-dropdown-trigger {% if active in ['throttle_keys', 'snapshots'] %}active{% endif %}" aria-expanded="false" aria-haspopup="true">
+      <div class="nav-dropdown {% if active in ['throttle_keys', 'snapshots', 'tutorials'] %}active{% endif %}" data-nav-dropdown>
+        <button type="button" class="nav-link nav-dropdown-trigger {% if active in ['throttle_keys', 'snapshots', 'tutorials'] %}active{% endif %}" aria-expanded="false" aria-haspopup="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
           <span>工具</span>
           <svg class="nav-caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
         </button>
         <div class="nav-dropdown-menu" hidden>
+          <a class="nav-dropdown-item {% if active == 'tutorials' %}active{% endif %}" href="{{ url_for('tutorials') }}">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 6Q8 2 2 4v15q6-2 10 1 4-3 10-1V4q-6-2-10 2v14"/></svg>
+            <span>教程管理</span>
+          </a>
           <a class="nav-dropdown-item {% if active == 'throttle_keys' %}active{% endif %}" href="{{ url_for('throttle_keys_page') }}" title="限速密钥">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>
             <span>限速密钥</span>

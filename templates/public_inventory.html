@@ -1,62 +1,119 @@
-<!doctype html>
-<html lang="zh-CN">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta name="color-scheme" content="light dark" />
-  <title>{{ title }}</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
-</head>
-<body>
-  <main class="container">
-    <section class="panel public-hero">
-      <h1>{{ title }}</h1>
-      <p class="hint">面向所有客户实时展示可用库存与档期。更新时间：{{ generated_at }}</p>
-    </section>
-
-    <section class="panel">
-      <div class="section-head">
-        <h2>现货服务器</h2>
-      </div>
-      <div class="public-stock-grid">
-        {% for g in in_stock_groups %}
-        <article class="public-stock-card public-stock-group-card">
-          <span class="public-stock-badge in-stock">现货可用</span>
-          <h3>{{ g.group_name }}</h3>
-          <p><strong>服务器说明：</strong>{{ g.group_description_html }}</p>
-          {% for bucket in g.timeline %}
-          <p><strong>现货：</strong>{{ bucket.day_label }}，库存 {{ bucket.count }} 台</p>
-          {% else %}
-          <p class="hint">暂无可用现货</p>
-          {% endfor %}
-        </article>
-        {% else %}
-        <p class="hint">暂无现货服务器</p>
+{% extends "tenant_base.html" %}
+{% macro machine(group) %}
+  <div class="machine">
+    <div class="feature">{{icon('server',23)}}</div>
+    <div><h3><button aria-haspopup="dialog" title="查看全部档期" class="schedule">{{group.group_name}} <span aria-hidden="true">›</span></button></h3>
+    {% if info.prices.get(group.group_id|string) %}<strong class="price">{{info.prices[group.group_id|string]}}</strong>{% endif %}
+    </div>
+  </div>
+{% endmacro %}
+{% macro desc(group) %}
+  {% if group.group_description and group.group_description != '无' %}
+  <div class="description">{{group.group_description_html}}</div>
+  {% endif %}
+{% endmacro %}
+{% block content %}
+<dialog id="schedule">
+  <div class="row between top"><h2>机型与档期</h2><button data-close aria-label="关闭">{{icon('x')}}</button></div>
+  <div id="scheduleBody"></div>
+  <p class="dim spacer">以上均为北京时间，具体重置时间以交付信息为准。</p>
+  {% if info.contact or info.link %}<button class="btn solid" data-modal="contact">联系购买</button>{% endif %}
+</dialog>
+<section id="stock" class="hero">
+  {% include 'tenant_art.html' %}
+  <h1>{{title}}</h1>
+  <p>{{info.intro}}</p>
+  <div class="row wrap">{{icon('clock',16)}} 更新于 {{generated_at}}</div>
+</section>
+<section class="section">
+  <div class="stitle row between">
+    <h2 class="row">{{icon('box',24)}}现货服务器 <span class="count" id="available">共 {{ in_stock_groups|sum(attribute='count') }} 台</span></h2>
+    <select aria-label="按机型筛选库存与档期" class="filter" id="filter">
+      <option value="">全部机型</option>
+      {% for g in (in_stock_groups+reservable_groups)|unique(attribute='group_id') %}
+        <option value="{{g.group_id}}">{{g.group_name}}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="grid" id="units">
+    {% for g in in_stock_groups %}
+    <article class="card unit" data-group="{{g.group_id}}" data-count="{{g.count}}">
+      <div class="row between">{{machine(g)}}<span class="pill green">{{g.count}} 台现货</span></div>
+      {{desc(g)}}
+      <div class="slots">
+        {% for b in g.timeline %}
+          <div class="row between"><span>可用至 <b>{{b.day_label|replace('今天-', '')}}</b></span><b>{{b.count}} 台</b></div>
         {% endfor %}
       </div>
-    </section>
-
-    <section class="panel">
-      <div class="section-head">
-        <h2>可预订服务器</h2>
-      </div>
-      <div class="public-stock-grid">
-        {% for g in reservable_groups %}
-        <article class="public-stock-card public-stock-reserve public-stock-group-card">
-          <span class="public-stock-badge reservable">开放预订</span>
-          <h3>{{ g.group_name }}</h3>
-          <p><strong>服务器说明：</strong>{{ g.group_description_html }}</p>
-          {% for bucket in g.timeline %}
-          <p><strong>可预订：</strong>{{ bucket.start_label }}-{{ bucket.end_label }}，库存 {{ bucket.count }} 台</p>
-          {% else %}
-          <p class="hint">暂无可预订库存</p>
-          {% endfor %}
-        </article>
-        {% else %}
-        <p class="hint">暂无可预订服务器</p>
+    </article>
+    {% endfor %}
+    <p class="card empty" {% if in_stock_groups %}hidden{% endif %}>暂无现货服务器</p>
+  </div>
+</section>
+<section class="section">
+  <div class="stitle row between">
+    <h2 class="row">{{icon('cal',24)}}可预订服务器 <span class="count" id="reservable">共 {{reservable_groups|sum(attribute='count')}} 台</span></h2>
+    <span class="dim row">{{icon('clock',15)}}北京时间</span>
+  </div>
+  <div class="card table" id="table">
+    <div class="tr"><span>服务器型号</span><span>服务器说明</span><span>可预订档期</span><span>可预订数量</span></div>
+    {% for g in reservable_groups %}
+      {% for b in g.timeline %}
+        <div class="tr" data-group="{{g.group_id}}" data-count="{{b.count}}">
+          {{machine(g)}}<div>{{desc(g)}}</div>
+          <span>{{b.start_label}} 至 {{b.end_label}}</span><span class="soft pill">{{b.count}} 台</span>
+        </div>
+      {% endfor %}
+    {% endfor %}
+    <p class="empty" {% if reservable_groups %}hidden{% endif %}>暂无可预订库存</p>
+  </div>
+</section>
+<section id="docs">
+  <div class="stitle row between">
+    <h2 class="row">{{icon('book',24)}}使用教程</h2>
+    <label class="search">{{icon('search')}}<input id="query" type="search" placeholder="搜索教程、问题或关键词" aria-label="搜索教程"></label>
+  </div>
+  {% if info.note %}<div class="soft row announce">{{icon('meg',20)}}<span>{{info.note}}</span></div>{% endif %}
+  {% set symbols=['layers','qb','cpu','folder','monitor','help'] %}
+  {% if info.sites %}<a class="btn soft ptlink" href="#pt">PT 站点速查 · {{info.sites|length}} 站</a>{% endif %}
+  <div class="grid" id="guides">
+    {% for c in info.cats %}
+      {% set cat=loop.index0 %}
+      {% set items=info.pages|selectattr('cat','equalto', cat)|list %}
+      {% if items %}
+      <section class="card guide">
+        <div class="row"><div class="feature">{{ icon(symbols[cat%6],21) }}</div><h3>{{c}}</h3><small>{{items|length}} 篇</small></div>
+        {% for p in items %}
+          <a id="guide-{{p.slug}}" href="{{url_for('guide',slug=p.slug)}}" data-search="{{c}} {{p.title}} {{p.body|striptags}}">{{p.title}}</a>
         {% endfor %}
-      </div>
-    </section>
-  </main>
-</body>
-</html>
+      </section>
+      {% endif %}
+    {% endfor %}
+    <p class="empty" {% if info.pages %}hidden{% endif %}>没有匹配的文章</p>
+  </div>
+</section>
+{% if info.sites %}
+<section id="pt" class="section">
+  <div class="row between stitle">
+    <h2 class="row">{{icon('list',23)}}PT 站点速查 <span class="count" id="siteCount">{{info.sites|length}} 站</span></h2>
+    <div class="row wrap">
+      <select class="filter" id="siteFilter" aria-label="筛选站点">
+        <option value="">全部站点</option><option>黑盒</option><option>白盒</option><option>有 HR 记录</option><option>登记或备案</option>
+      </select>
+      <label class="search">{{icon('search')}}<input type="search" id="siteQuery" placeholder="站点、别名或规则" aria-label="搜索站点"></label>
+    </div>
+  </div>
+  <p class="dim">历史资料，未逐站核验。数值仅供对照，空白或 / 代表资料未注明。操作前请查看当前站规和账号权益。点击站名展开完整记录。</p>
+  <div class="card sites">
+    <div class="ptrow"><span>站点</span><span>黑白盒</span><span>单种参考 MB/s</span><span>RSS 分钟</span><span>HR 要求</span><span>盒子上传限制</span></div>
+    {% for r in info.sites %}
+    <details data-box="{{r[1][:1]}}" data-hr="{{1 if r[13] not in ('','/') else 0}}" data-key="{{r|join(' ')}} {{ {'MT':'馒头 M-Team MTeam','PTER':'猫站'}.get(r[0]|upper,'') }}">
+      <summary class="ptrow">{% for i in [0,1,3,6,13,2] %}<span>{{ r[i] or '—' }}</span>{% endfor %}</summary>
+      <dl>{% for v in r %}<div><dt>{{columns[loop.index0]}}</dt><dd>{{v if v and v!='/' else '未注明'}}</dd></div>{% endfor %}</dl>
+    </details>
+    {% endfor %}
+    <p class="empty" hidden>未找到匹配站点</p>
+  </div>
+</section>
+{% endif %}
+{% endblock %}

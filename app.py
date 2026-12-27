@@ -1,6 +1,7 @@
 import sys
 from monitor_tasks import Monitor
 import delivery_template
+import tenant_portal
 import json
 import logging
 import os
@@ -5873,6 +5874,9 @@ def check_scheduled_jobs():
     check_scheduled_reset_jobs(now)
 
 
+tenant_portal.install(sys.modules[__name__])
+
+
 @public_app.route("/")
 def public_stock_page_root():
     return public_stock_page()
@@ -5884,7 +5888,9 @@ def public_stock_page():
     in_stock_groups, reservable_groups = build_public_inventory_group_cards()
     return render_template(
         "public_inventory.html",
-        title=title,
+        title="Netcup库存展示" if title == "库存展示" else title,
+        info=tenant_portal.public_data(sys.modules[__name__]),
+        columns=tenant_portal.COLUMNS,
         in_stock_groups=in_stock_groups,
         reservable_groups=reservable_groups,
         generated_at=datetime.now(TIMEZONE).strftime("%Y-%m-%d %H:%M:%S"),
