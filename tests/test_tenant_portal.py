@@ -299,6 +299,41 @@ class TenantTests(unittest.TestCase):
         with closing(portal.connect(self.a)) as db:
             self.assertEqual(set(portal.media_keys(db)), portal.references(doc['pages']))
 
+    def test_monitor_shortcut_and_v4_update(self):
+        import hashlib
+        import tenant_guides
+        monitor = next(p for p in self.doc['pages'] if p['slug'] == 'monitor')
+        target = monitor.copy()
+        new_images = portal.references([monitor]) - portal.references(
+            [p for p in self.doc['pages'] if p != monitor])
+        monitor['body'] = '<p>老版巡检教程</p>'
+        digest = hashlib.sha256((monitor['title'] + '\n' + monitor['body']).encode()).hexdigest()
+        self.doc.update(contact='保留原联系方式', prices={'0': '现价'})
+        self.doc['pages'][0]['title'] = '我的教程'
+        self.doc['drafts'] = [dict(self.doc['pages'][0], body='<p>保留草稿</p>')]
+        with closing(portal.connect(self.a)) as db, db:
+            db.executemany('DELETE FROM media WHERE key=?', [(k,) for k in new_images])
+            db.execute('UPDATE content SET doc=?', (portal.pack(self.doc),))
+            db.execute('PRAGMA user_version=4')
+        with patch.dict(tenant_guides.ILLUSTRATED_V4, monitor=digest):
+            v, doc = self.state()
+        monitor.update(target)
+        self.assertEqual((v, doc), (self.version + 1, self.doc))
+        self.assertEqual(self.state(), (v, doc))
+        self.assertIn('限速面板 · 监控 RSS 任务', self.home())
+        html = self.pub.get('/docs/monitor').get_data(as_text=True)
+        for phrase in ('VPS1000 G12', '过去 24 小时', 'RS1000 G9.5', '仅监控', '修改选择',
+                       '保存选择', '未受保护的种子和文件会被删除', '不托管', '恢复正常'):
+            self.assertIn(phrase, html)
+        self.assertGreaterEqual(len(new_images), 6)
+        for key in new_images:
+            self.assertEqual(self.pub.get('/docs/media/' + key).mimetype, 'image/webp')
+        self.version = v
+        self.doc['pages'].remove(monitor)
+        self.save()
+        self.assertNotIn('限速面板 · 监控 RSS 任务', self.home())
+        self.assertEqual(self.pub.get('/docs/monitor').status_code, 404)
+
     def test_upgrade_preserves_user_work(self):
         import hashlib
         import tenant_guides

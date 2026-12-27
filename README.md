@@ -44,6 +44,8 @@ sudo bash install_panel.sh
 
 租户第一次使用可直接打开库存域名下的 `/docs/vertex`，按发货信息完成 RSS 练习。练习只操作页面里的虚构示例，不读取剪贴板，也不连接 PT 站或服务器。后台编辑该文章时，单独一段 `[[VT演练]]` 是练习的位置，可移动或删除。
 
+限速面板图文教程沿用 `/docs/monitor`。实例配置中的「仅监控」会禁止面板写入 qB 和 VT。清空并保存「监控 RSS 任务」只会停止 RSS 联动，托管模式仍可能删除未受保护的 qB 任务及文件。本次教程更新不会改动实例、订阅或托管设置。
+
 若需在发货内容中添加链接，可在页面设置填写库存公网首页地址，在发货模板使用 `[[租户教程 {教程地址}]]`、`[[PT 速查 {PT速查地址}]]`、`[[Vertex {VT教程地址}]]` 或 `[[限速面板说明 {限速教程地址}]]`。未配置网址时可选段自动隐藏，现有模板无需修改。
 
 新版操作流程参考了[云飞 VT 设置](https://yunfeipt.flowus.cn/share/f738e97f-84c0-48a2-9aaf-9ba5c5146981)、[云飞公开问答](https://yunfeipt.flowus.cn/yunfeipt/share/22545df0-e113-424a-84fc-aed655d957a9)、Vertex 文档中的 [RSS 任务](https://wiki.vertex-app.top/zhu-yao-mo-kuai/rss-ren-wu) 和[删种规则](https://wiki.vertex-app.top/zhu-yao-mo-kuai/shan-zhong-gui-ze)，结合本面板的交付、巡检与流量统计流程编写。

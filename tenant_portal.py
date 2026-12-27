@@ -231,17 +231,18 @@ def connect(panel):
     path = os.fspath(panel.DB_PATH) + '.guides'
     db = sqlite3.connect(path, timeout=5)
     try:
-        if db.execute('PRAGMA user_version').fetchone()[0] < 4:
+        if db.execute('PRAGMA user_version').fetchone()[0] < 5:
             os.chmod(path, 0o600)
             with db:
                 db.execute('BEGIN IMMEDIATE')
                 db.execute('CREATE TABLE IF NOT EXISTS media(key TEXT PRIMARY KEY, body BLOB NOT NULL)')
                 db.execute('CREATE TABLE IF NOT EXISTS content(id INTEGER PRIMARY KEY, version INTEGER, doc TEXT)')
                 # Another request may already have migrated this DB while we waited.
-                if db.execute('PRAGMA user_version').fetchone()[0] < 4:
+                version = db.execute('PRAGMA user_version').fetchone()[0]
+                if version < 5:
                     if db.execute('SELECT 1 FROM content WHERE id=1').fetchone():
                         _, doc = read(db)
-                        if upgrade_articles(doc):
+                        if upgrade_articles(doc, version):
                             # An existing custom collection may already be near the editor limit.
                             updated = json.dumps(doc, ensure_ascii=False)
                             if len(updated.encode()) <= MAX_TEXT:
@@ -253,7 +254,7 @@ def connect(panel):
                         doc = seed()
                         add_pictures(db, doc)
                         db.execute('INSERT INTO content VALUES(1,1,?)', (pack(validate(doc, set(media_keys(db)))),))
-                    db.execute('PRAGMA user_version=4')
+                    db.execute('PRAGMA user_version=5')
         return db
     except Exception:
         db.close()
