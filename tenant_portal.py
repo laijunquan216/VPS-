@@ -20,6 +20,7 @@ from tenant_guides import guide_pictures, seed, upgrade_articles
 
 IMAGE = re.compile(r'[a-f0-9]{32}')
 SLUG = re.compile(r'[a-z0-9][a-z0-9-]{0,63}')
+GUIDE_VERSION = 6
 MAX_IMAGE = 10 * 1024 ** 2
 MAX_TEXT = 4 * 1024 ** 2
 COLUMNS = ['站点', '黑白盒', '盒子上传限制', '单种参考 MB/s', '上传下载量关系', '超速处理',
@@ -231,7 +232,7 @@ def connect(panel):
     path = os.fspath(panel.DB_PATH) + '.guides'
     db = sqlite3.connect(path, timeout=5)
     try:
-        if db.execute('PRAGMA user_version').fetchone()[0] < 5:
+        if db.execute('PRAGMA user_version').fetchone()[0] < GUIDE_VERSION:
             os.chmod(path, 0o600)
             with db:
                 db.execute('BEGIN IMMEDIATE')
@@ -239,7 +240,7 @@ def connect(panel):
                 db.execute('CREATE TABLE IF NOT EXISTS content(id INTEGER PRIMARY KEY, version INTEGER, doc TEXT)')
                 # Another request may already have migrated this DB while we waited.
                 version = db.execute('PRAGMA user_version').fetchone()[0]
-                if version < 5:
+                if version < GUIDE_VERSION:
                     if db.execute('SELECT 1 FROM content WHERE id=1').fetchone():
                         _, doc = read(db)
                         if upgrade_articles(doc, version):
@@ -254,7 +255,7 @@ def connect(panel):
                         doc = seed()
                         add_pictures(db, doc)
                         db.execute('INSERT INTO content VALUES(1,1,?)', (pack(validate(doc, set(media_keys(db)))),))
-                    db.execute('PRAGMA user_version=5')
+                    db.execute(f'PRAGMA user_version={GUIDE_VERSION}')
         return db
     except Exception:
         db.close()

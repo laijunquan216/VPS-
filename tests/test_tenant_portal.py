@@ -334,6 +334,38 @@ class TenantTests(unittest.TestCase):
         self.assertNotIn('限速面板 · 监控 RSS 任务', self.home())
         self.assertEqual(self.pub.get('/docs/monitor').status_code, 404)
 
+    def test_monitor_v5_real_screenshots(self):
+        import hashlib
+        import tenant_guides
+        monitor = next(p for p in self.doc['pages'] if p['slug'] == 'monitor')
+        expected = monitor.copy()
+        keys = {tenant_guides.picture_key(name) for name in
+                ('rsschoose', 'rsschosen', 'categoryguard', 'observe')}
+        old_key = tenant_guides.picture_key('rsslist')
+        monitor['body'] = f'<img data-img="{old_key}" data-size="100" alt="旧版">'
+        digest = hashlib.sha256((monitor['title'] + '\n' + monitor['body']).encode()).hexdigest()
+        with closing(portal.connect(self.a)) as db, db:
+            db.executemany('DELETE FROM media WHERE key=?', [(key,) for key in keys])
+            db.execute('INSERT INTO media VALUES(?,?)', (old_key, b'legacy'))
+            db.execute('UPDATE content SET doc=?', (portal.pack(self.doc),))
+            db.execute('PRAGMA user_version=5')
+        with patch.dict(tenant_guides.ILLUSTRATED_V5, monitor=digest):
+            self.doc['drafts'] = [dict(monitor, body='<p>编辑中</p>')]
+            self.assertFalse(tenant_guides.upgrade_articles(self.doc, 5))
+            self.doc['drafts'] = []
+            v, doc = self.state()
+        monitor.update(expected)
+        self.assertEqual((v, doc), (self.version + 1, self.doc))
+        self.assertEqual(self.state(), (v, doc))
+        html = self.pub.get('/docs/monitor').get_data(as_text=True)
+        for phrase in ('43.海胆', '01.馒头(需开V)', '只是输入提示', '10 KB/s'):
+            self.assertIn(phrase, html)
+        self.assertNotIn(old_key, html)
+        self.assertNotIn('电影 · 自动订阅', html)
+        for key in keys:
+            self.assertIn(key, html)
+            self.assertEqual(self.pub.get('/docs/media/' + key).mimetype, 'image/webp')
+
     def test_upgrade_preserves_user_work(self):
         import hashlib
         import tenant_guides
