@@ -62,7 +62,7 @@
       const active = ['queued','running','retrying'].includes(data.job.status);
       const summary = document.getElementById('summary-' + id);
       if (summary && !active) summary.textContent = data.summary || '暂无摘要，先执行一次任务。';
-      const badge = document.querySelector('[data-monitor="' + id + '"]');
+      const badge = document.querySelector('[data-monitor="' + id + '"] [data-monitor-label]');
       if (badge) badge.textContent = '限速面板' + (active ? ' · ' + labels[data.job.status] :
         data.job.status === 'failed' ? ' · 异常' : data.deployment.port ? ' · 已安装' : '');
       if (active) setTimeout(() => refresh(id), 2500);

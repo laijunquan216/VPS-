@@ -2,6 +2,21 @@
 {% set active = 'details' %}
 {% set title = '服务器详情' %}
 
+{% set action_icons = {
+  'renew': 'M4 11a8 8 0 1 1 2 6M4 4v7h6m2-3v5l3 1',
+  'drive': 'M3 14l3-10h12l3 10v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-5Zm0 0h18M7 17h.1m3 0h.1',
+  'api': 'M7 6l-6 6 6 6M17 6l6 6-6 6M14 3l-4 18',
+  'mail': 'M3 5h18v14H3zM3 6l9 7 9-7',
+  'deploy': 'M12 3l10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5',
+  'power': 'M12 2v10M6.5 5a9 9 0 1 0 11 0',
+  'gauge': 'M3 18a10 10 0 1 1 18 0H3zm9-4 5-6M7 11l1 1',
+  'copy': 'M9 9h12v12H9zM5 15H3V3h12v2',
+} %}
+{% macro icon(name) -%}
+<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75"
+     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ action_icons[name] }}"/></svg>
+{%- endmacro %}
+
 {% macro render_server_card(row) %}
 <article id="server-{{ row.id }}" tabindex="-1" class="server-card {% if row.is_rented %}rented{% else %}not-rented{% endif %}" data-server-anchor="{{ row.id }}">
   <div class="server-head">
@@ -66,7 +81,7 @@
     <form method="post" action="/servers/{{ row.id }}/toggle-renew">
       {{ csrf_input() }}
       {% if row.is_renewed %}
-      <button type="submit" class="warn">续租中</button>
+      <button type="submit" class="is-renewed">续租中</button>
       {% else %}
       <button type="submit">未续租</button>
       {% endif %}
@@ -74,7 +89,7 @@
     <form method="post" action="/servers/{{ row.id }}/renew-until" class="dd-form">
       {{ csrf_input() }}
       <input type="date" name="renew_until_date" value="{{ row.renew_until_date or '' }}" />
-      <button type="submit" class="btn-tint-teal">{{ ('续费至' ~ row.renew_until_date[5:7]|int ~ '.' ~ row.renew_until_date[8:10]|int) if row.renew_until_date else '长期续费' }}</button>
+      <button type="submit" class="action-accent">{{ icon('renew') }}{{ ('续费至' ~ row.renew_until_date[5:7]|int ~ '.' ~ row.renew_until_date[8:10]|int) if row.renew_until_date else '长期续费' }}</button>
     </form>
     <form method="post" action="/servers/{{ row.id }}/run-bin-reinstall" class="dd-form">
       {{ csrf_input() }}
@@ -91,7 +106,7 @@
         <option value="ubuntu-24.04">Ubuntu 24.04</option>
         <option value="ubuntu-25.1">Ubuntu 25.1</option>
       </select>
-      <button type="submit" class="warn">一键DD重置</button>
+      <button type="submit" class="action-system">{{ icon('drive') }}一键DD重置</button>
     </form>
     <form method="post" action="/servers/{{ row.id }}/run-api-reinstall" class="dd-form">
       {{ csrf_input() }}
@@ -104,22 +119,22 @@
         <option value="">请先点击顶部按钮更新镜像</option>
         {% endif %}
       </select>
-      <button type="submit" {% if not row.api_image_options %}disabled{% endif %}>一键API重置</button>
+      <button type="submit" {% if not row.api_image_options %}disabled{% endif %}>{{ icon('api') }}一键API重置</button>
     </form>
     <form method="post" action="/servers/{{ row.id }}/send-delivery-email">
       {{ csrf_input() }}
-      <button type="submit" class="btn-tint-indigo">邮件发货</button>
+      <button type="submit">{{ icon('mail') }}邮件发货</button>
     </form>
     <form method="post" action="/servers/{{ row.id }}/run">
       {{ csrf_input() }}
-      <button type="submit">重置-部署PT</button>
+      <button type="submit" class="action-accent">{{ icon('deploy') }}重置-部署PT</button>
     </form>
     <form method="post" action="/servers/{{ row.id }}/restart" onsubmit="return confirm('该操作会重启服务器，短时间内可能断开连接，确认继续？')">
       {{ csrf_input() }}
-      <button type="submit" class="btn-tint-orange">重启服务器</button>
+      <button type="submit" class="action-system">{{ icon('power') }}重启服务器</button>
     </form>
-    <button type="button" class="copy-btn nc-open btn-tint-teal" data-monitor="{{ row.id }}" data-busy="{{ 1 if row.monitor_active else 0 }}">限速面板{{ row.monitor_label }}</button>
-    <button type="button" class="copy-btn" onclick="copySummary({{ row.id }})">一键复制结果</button>
+    <button type="button" class="nc-open action-accent" data-monitor="{{ row.id }}" data-busy="{{ 1 if row.monitor_active else 0 }}">{{ icon('gauge') }}<span data-monitor-label>限速面板{{ row.monitor_label }}</span></button>
+    <button type="button" class="copy-btn" onclick="copySummary({{ row.id }})">{{ icon('copy') }}一键复制结果</button>
   </div>
 
   <pre id="summary-{{ row.id }}">{{ row.summary or '暂无摘要，先执行一次任务。' }}</pre>

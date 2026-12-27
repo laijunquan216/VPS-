@@ -1323,68 +1323,101 @@ details > :not(summary) {
   word-break: break-all;
 }
 
+/* Cloud blue — scoped to the controls inside each server card. */
 .server-actions {
+  --action-bg: #fff;
+  --action-ink: #223e63;
+  --action-line: #dbe4f0;
+  --action-field: #f7f9fc;
+  --action-system: #edf2f8;
+  --action-tint: #eaf1ff;
+  --action-blue: #245aca;
+  --action-green: #11734e;
+  --action-mint: #e0f4eb;
+  --action-hover: brightness(.96);
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 6px;
+  gap: 8px;
   margin-bottom: 8px;
-  align-items: stretch;
 }
-.server-actions > form {
-  margin: 0;
-  min-width: 0;
+@media (prefers-color-scheme: dark) {
+  .server-actions {
+    --action-bg: #202c3d;
+    --action-ink: #dce7f9;
+    --action-line: #3b4c64;
+    --action-field: #1a2638;
+    --action-system: #2c394d;
+    --action-tint: #223e68;
+    --action-blue: #a8cbff;
+    --action-green: #8be0b9;
+    --action-mint: #173f39;
+    --action-hover: brightness(1.15);
+  }
 }
-.server-actions > form:not(.dd-form) {
-  display: flex;
-}
-.server-actions > form:not(.dd-form) > button,
-.server-actions > .copy-btn {
-  width: 100%;
-  min-width: 0;
-  height: 34px;
-  min-height: 34px;
-  padding: 0 6px;
-  font-size: 12px;
-  border-radius: 9px;
-  justify-content: center;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.server-actions > .dd-form {
+.server-actions > form { margin: 0; min-width: 0; }
+.server-actions .dd-form {
   grid-column: span 2;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px;
-  align-items: stretch;
-  min-width: 0;
+  gap: inherit;
 }
-.server-actions > .dd-form > select,
-.server-actions > .dd-form > input[type="date"] {
+.server-actions button,
+.server-actions select,
+.server-actions input[type="date"] {
   width: 100%;
   min-width: 0;
-  height: 34px;
-  min-height: 34px;
-  padding: 0 8px;
-  font-size: 12px;
+  min-height: 41px;
+  border: 1px solid var(--action-line);
   border-radius: 9px;
+  background-color: var(--action-field);
+  color: var(--action-ink);
+  padding: 0 9px;
+  font-size: 13px;
+  font-weight: 500;
 }
-.server-actions > .dd-form > select {
-  padding-right: 24px;
-  background-position: right 7px center;
+.server-actions select { padding-right: 26px; background-position: right 8px center; }
+.server-actions button {
+  background-color: var(--action-bg);
+  font-size: 13.5px;
+  font-weight: 600;
+  white-space: normal;
+  padding: 4px;
+  line-height: 1.25;
 }
-.server-actions > .dd-form > button {
-  width: 100%;
-  min-width: 0;
-  height: 34px;
-  min-height: 34px;
-  padding: 0 6px;
-  font-size: 12px;
-  border-radius: 9px;
-  justify-content: center;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.server-actions button svg { flex-shrink: 0; pointer-events: none; }
+.server-actions .nc-open { word-break: keep-all; }
+.server-actions .action-system { background-color: var(--action-system); }
+.server-actions .action-accent, .server-actions .rent-btn-on {
+  background-color: var(--action-tint);
+  color: var(--action-blue);
+  border-color: transparent;
+}
+.server-actions .rent-btn-off, .server-actions .is-renewed {
+  background-color: var(--action-mint);
+  color: var(--action-green);
+  border-color: transparent;
+}
+.server-actions .rent-btn::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.server-actions .copy-btn {
+  grid-column: 1 / -1;
+  color: #fff;
+  background: #245aca;
+  border-color: transparent;
+  margin-top: 2px;
+}
+.server-actions button:enabled:hover {
+  filter: var(--action-hover);
+  box-shadow: 0 2px 5px #17264214;
+}
+.server-actions button:focus-visible {
+  outline: 2px solid var(--action-blue);
+  outline-offset: 2px;
 }
 .server-card pre {
   margin: 6px 0 0;
@@ -1392,36 +1425,6 @@ details > :not(summary) {
   border-radius: 9px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-.dd-form {
-  display: inline-flex;
-  gap: 8px;
-  align-items: center;
-  flex-wrap: wrap;
-}
-.dd-form select,
-.dd-form input[type="date"] {
-  min-width: 132px;
-  min-height: 40px;
-  padding: 8px 10px;
-}
-
-.rent-btn {
-  font-weight: 650;
-}
-.rent-btn-on {
-  background: var(--bad);
-  color: #ffffff;
-}
-.rent-btn-on:hover {
-  background: #d92d20;
-}
-.rent-btn-off {
-  background: var(--ok);
-  color: #ffffff;
-}
-.rent-btn-off:hover {
-  background: #28a745;
 }
 
 /* ==========================================================================
@@ -2294,31 +2297,6 @@ details > :not(summary) {
   .server-meta {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .server-actions {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 6px;
-  }
-  .server-actions > form:not(.dd-form) > button,
-  .server-actions > .copy-btn,
-  .server-actions > .dd-form > button {
-    height: 40px;
-    min-height: 40px;
-    font-size: 12.5px;
-    padding: 0 8px;
-  }
-  .server-actions > .dd-form {
-    grid-column: span 2;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 6px;
-  }
-  .server-actions > .dd-form > select,
-  .server-actions > .dd-form > input[type="date"] {
-    height: 40px;
-    min-height: 40px;
-    width: 100%;
-    min-width: 0;
-    font-size: 12.5px;
-  }
   .renter-inline-form {
     width: 100%;
   }
@@ -2336,6 +2314,22 @@ details > :not(summary) {
   }
 }
 
+/* A small desktop card and a phone both need room for the status label. */
+@media (max-width: 680px), (min-width: 961px) and (max-width: 1240px) {
+  .server-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .server-actions button { gap: 4px; font-size: 12.5px; }
+  .server-actions select, .server-actions input[type="date"] { font-size: 12.5px; padding-left: 6px; }
+}
+@media (min-width: 681px) and (max-width: 760px), (min-width: 1241px) and (max-width: 1360px) {
+  .server-actions .nc-open { font-size: 12.5px; gap: 3px; padding-inline: 2px; }
+  .server-actions .nc-open svg { width: 14px; height: 14px; }
+}
+@media (max-width: 359px) {
+  .server-actions .nc-open svg { display: none; }
+  .server-actions button { font-size: 12px; gap: 3px; padding: 3px; }
+  .server-actions button svg { width: 14px; height: 14px; }
+}
+
 /* Respect reduced motion */
 @media (prefers-reduced-motion: reduce) {
   *,
@@ -2349,8 +2343,6 @@ details > :not(summary) {
 }
 
 /* Netcup Monitor */
-.server-actions > .nc-open { grid-column: span 1; }
-.server-actions > .nc-open + .copy-btn { grid-column: 1 / -1; }
 #nc-dialog {
   width: min(480px, 94vw); max-height: 90dvh; border: 1px solid var(--border);
   color: var(--text); background: var(--card); border-radius: 20px; padding: 22px;
