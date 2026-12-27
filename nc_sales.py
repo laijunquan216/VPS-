@@ -1,4 +1,4 @@
-"""Read-only sales desk. No order processing, delivery or customer messaging."""
+"""Read-only inventory and support lookups. No order processing, delivery or customer messaging."""
 from contextlib import closing
 from datetime import datetime, timedelta
 from html import unescape
@@ -7,7 +7,8 @@ from pathlib import Path
 import re
 import sqlite3
 
-from flask import abort, render_template, request
+from flask import Blueprint, abort, jsonify, render_template, request
+import nc_support as support
 from tenant_guides import seed
 
 
@@ -47,23 +48,30 @@ def inventory(panel, now, prices):
     totals = dict(stock=0, future=0, held=0)
     for row in rows:
         gid = row['gid']
-        group = groups.setdefault(gid, dict(model=row['model'], price=prices.get(str(gid), ''),
+        group = groups.setdefault(gid, dict(group_id=gid, model=row['model'], price=prices.get(str(gid), ''),
                                              stock={}, future={}))
         if row['held'] or row['is_renewed'] or panel.is_before_renew_until(row, now):
             totals['held'] += 1
             continue
         reset = panel.build_effective_reset_datetime(row, now)
         if row['is_rented']:
-            end = panel.build_server_reset_datetime(row, reset + timedelta(minutes=1))
-            kind, label = 'future', f'{reset:%Y-%m-%d %H:%M} 至 {end:%Y-%m-%d %H:%M}'
+            kind = 'future'
+            period = (reset, panel.build_server_reset_datetime(row, reset + timedelta(minutes=1)))
         else:
-            kind, label = 'stock', f'可用至 {reset:%Y-%m-%d %H:%M}'
+            kind, period = 'stock', (None, reset)
         slots = group[kind]
-        slots[label] = slots.get(label, 0) + 1
+        slots[period] = slots.get(period, 0) + 1
         totals[kind] += 1
     for group in groups.values():
+        group['slots'] = []
         for kind in ('stock', 'future'):
-            group[kind] = sorted(group[kind].items())
+            labels = []
+            for (start, end), count in sorted(group[kind].items()):
+                label = f'{start:%Y-%m-%d %H:%M} 至 ' if start else '可用至 '
+                labels.append((label + f'{end:%Y-%m-%d %H:%M}', count))
+                group['slots'].append(dict(kind=kind, count=count,
+                                           start=start.isoformat() if start else None, end=end.isoformat()))
+            group[kind] = labels
     return list(groups.values()), totals
 
 
@@ -111,22 +119,46 @@ def stock_answer(question, groups, now):
 
 
 TOPICS = {
-    'schedule': '休眠', 'monitor': '限速面板|仅监控|监控\\s*rss|自动恢复|g12.*限速',
+    'schedule': '休眠', 'monitor': '限速面板|仅监控|监控\\s*rss|自动恢复|恢复高速|g12.*限速',
     'balance': '双机|(?:两台|多台).*(?:管理|分配|设置|配置|怎么配|分工|vt|qb)', 'limits': '单种限速', 'traffic': '双轨|入账',
     'rss-faq': '没进种|不进种|不下种', 'rules': '被拒|拒绝规则',
     'io': '没速度|0 b/s', 'rss': 'rss.*(复制|链接|地址|获取|生成)|怎么.*(获取|生成).*rss',
     'glossary': '分享率|什么是hr|free', 'handover': '登录不上|找不到下载器',
-    'vertex': 'vertex|\\bvt\\b|刷流教程|设置\\s*rss',
+    'vertex': 'vertex|(?<![a-z0-9])vt(?![a-z0-9])|刷流教程|设置\\s*rss',
 }
 
 
-def reply(text, groups, doc, names, now):
-    q = text.lower().strip()
-    manual = ('人工核对', '请通过原订单联系我核对，聊天里不用发密码、验证码或密钥。')
-    if re.search(r'订单|发货|付款|支付|退款|续租|续费|密码|密钥|邮箱|@|cookie|https?://|我的|我租|我买|我这台|我那台|到期提醒', q):
-        return manual
-    if re.search(r'到期|几号重置|租期', q) and not re.search(r'现货|在售|现在租|现在买|现在的服务器', q):
-        return manual
+PRIVATE = re.compile(
+    r'订单|发货|付款|支付|退款|售后|续租|续费|密码|密钥|邮箱|验证码|账号|账户|口令|密碼|账单|凭证|手机|电话|微信|身份证|'
+    r'@|cookie|token|passkey|api[-_ ]?key|root|https?://|我的|我租|我买|我这台|我那台|到期提醒|'
+    r'\d{7,}|(?:\d{1,3}\.){3}\d{1,3}|[a-z0-9_-]{16,}', re.I)
+STOCK = re.compile(
+    r'现货|现在的服务器|库存|有货|没货|还有吗|有机|有空|有两台|档期|预[订定]|多少钱|价格|报价|'
+    r'能租|可用到|现在租|现在买|几号有|啥时候有|什么时候有|几台|多少台|怎么卖|有无货|租金|啥价|怎么收费|想租')
+MANUAL = '人工核对'
+
+
+def private(q):
+    return PRIVATE.search(q) or (re.search(r'到期|几号重置|租期', q)
+                                 and not re.search(r'现货|在售|现在租|现在买|现在的服务器', q))
+
+
+def plain(value):
+    return ' '.join(unescape(re.sub('<[^>]+>', '', value)).split())
+
+
+def guide_answer(page, doc, section=0):
+    blocks = re.split(r'<h2\b[^>]*>', page['body'], flags=re.I)
+    block = blocks[section].split('</h2>', 1)[-1] if section else page['body']
+    parts = re.findall(r'<(?:p|li|blockquote)\b[^>]*>(.*?)</(?:p|li|blockquote)>', block, re.S)
+    excerpt = '\n'.join(plain(p) for p in parts[:2]) or plain(block)
+    if len(excerpt) > 300:
+        excerpt = excerpt[:300] + '…'
+    link = doc['url'].removesuffix('/inventory') + '/docs/' + page['slug'] if doc['url'] else ''
+    return '已发布教程', '\n'.join(filter(None, [excerpt, '详见《' + page['title'] + '》', link]))
+
+
+def site_answer(q, doc, names):
     for row in doc['sites']:
         code = row[0]
         cn, aliases = names.get(code.upper(), ('', ''))
@@ -138,42 +170,187 @@ def reply(text, groups, doc, names, now):
                   (6, 'RSS 间隔（分钟）'), (13, 'HR 要求')] if row[i].strip() not in ('', '/', '—')]
         return 'PT 站点速查 · 历史资料', (f'{label} 的历史参考记录如下。\n' + ('\n'.join(fields) or '暂无具体数值。') +
                 '\n能否使用盒子还需核对站内最新规则、账号等级和备案要求。')
+
+
+def norm(s):
+    return re.sub(r'[\W_]+', '', s.casefold())
+
+
+def catalog_for(q, faqs, pages):
+    """Published FAQ and guide headings only. Answers and article bodies stay local."""
+    query = norm(q)
+    candidates = []
+    for f in faqs:
+        terms = [f['title'], *re.split(r'[,，、;\n；]', f['keywords'])]
+        score = max((len(t) for t in map(norm, terms) if len(t) >= 2 and t in query), default=0)
+        candidates.append((score, 'f' + str(f['id']), f['title'], f, None))
+    for i, page in enumerate(pages):
+        sections = re.findall(r'<h2\b[^>]*>(.*?)</h2>', page['body'], re.S | re.I)
+        for section, heading in enumerate([page['title'], *sections]):
+            topic = plain(heading)[:100]
+            t = norm(topic)
+            score = min(len(t), len(query)) if min(len(t), len(query)) >= 3 and (
+                t in query or query in t) else 0
+            label = page['title'] + ' / ' + topic if section else topic
+            candidates.append((score, f'g{i}.{section}', label, page, section))
+    # Stable ranking also gives the model relevant titles on large customized sites.
+    pairs = {query[i:i+2] for i in range(len(query)-1)}
+
+    def rank(entry):
+        title = norm(entry[2])
+        return entry[0], sum(1 for i in range(len(title)-1) if title[i:i+2] in pairs)
+    return sorted(candidates, key=rank, reverse=True)
+
+
+def answer(panel, text, groups, doc, names, now, cfg, allow_ai=True, knowledge_only=False):
+    def result(source, message, engine='local'):
+        return dict(source=source, answer=message, engine=engine, needs_human=source == MANUAL)
+
+    def quote(engine='local'):
+        draft = result(*stock_answer(q, groups, now), engine=engine)
+        if '价格待确认' in draft['answer']:
+            draft['needs_human'] = True
+        return draft
+
+    q = text.casefold().strip()
+    if private(q):
+        return result(MANUAL, '请通过原订单联系我核对，聊天里不用发密码、验证码或密钥。')
+    site = site_answer(q, doc, names)
+    if site:
+        draft = result(*site)
+        draft['needs_human'] = True  # Historical data is not an assurance of current permission.
+        return draft
+    if not knowledge_only and (STOCK.search(q) or re.fullmatch(
+            r'(?:rs|vps)(?:\s*\d+)?(?:\s*g[\d.]+)?|g\d+(?:\.\d+)?', q.rstrip('？?！!。'))):
+        return quote()
+
+    def selected(entry, engine):
+        _, _, _, record, section = entry
+        if section is None:
+            return result('客服知识库 · ' + record['title'], record['answer'], engine)
+        return result(*guide_answer(record, doc, section), engine=engine)
+
+    candidates = catalog_for(q, cfg['faqs'], doc['pages'])
+    if candidates and candidates[0][0]:
+        return selected(candidates[0], 'local')
     for slug, pattern in TOPICS.items():
-        if not re.search(pattern, q):
-            continue
-        page = next((p for p in doc['pages'] if p['slug'] == slug), None)
-        if page:
-            parts = re.findall(r'<(?:p|li|blockquote)\b[^>]*>(.*?)</(?:p|li|blockquote)>', page['body'], re.S)
-            excerpt = unescape(re.sub('<[^>]+>', '', '\n'.join(parts[:2]))).strip()
-            if len(excerpt) > 260:
-                excerpt = excerpt[:260] + '…'
-            link = doc['url'].removesuffix('/inventory') + '/docs/' + slug if doc['url'] else ''
-            return '已发布教程', '\n'.join(filter(None, [excerpt, '详见《' + page['title'] + '》', link]))
-        break
-    if re.search(r'现货|现在的服务器|库存|有货|没货|还有吗|有机|有空|有两台|档期|预[订定]|多少钱|价格|报价|能租|可用到|现在租|现在买|几号有|啥时候有|什么时候有|rs\d+|vps\d+|g12|g9\.5', q):
-        return stock_answer(q, groups, now)
-    return '人工核对', '这条信息我需要再核实一下，确认后回复你。'
+        if re.search(pattern, q):
+            page = next((p for p in doc['pages'] if p['slug'] == slug), None)
+            if page:
+                return result(*guide_answer(page, doc))
+    generic = '这条信息我需要再核实一下，确认后回复你。'
+    engine = 'local'
+    if cfg['enabled'] and allow_ai and not knowledge_only:
+        options = {'manual': '人工核对', 'stock': '实时库存、价格及预订档期'}
+        options.update({item[1]: item[2] for item in candidates[:60]})
+        chosen = support.classify(panel, text, options)
+        if chosen == 'stock':
+            return quote('ai')
+        if chosen == 'manual':
+            return result(MANUAL, generic, 'ai')
+        if chosen:
+            return selected(next(c for c in candidates if c[1] == chosen), 'ai')
+        engine = 'fallback'
+    if not knowledge_only and re.search(r'rs\d+|vps\d+|g12|g9\.5', q):
+        return quote(engine)
+    return result(MANUAL, generic, engine)
+
+
+def context(panel, include_inventory=True):
+    now = datetime.now(panel.TIMEZONE)
+    warnings = []
+    try:
+        doc = knowledge(panel)
+    except (sqlite3.Error, OSError, ValueError, KeyError, TypeError, AttributeError):
+        doc = dict(prices={}, sites=[], pages=[], url='')
+        warnings.append('教程库暂时不可用，价格、站点和教程需人工核对。')
+    groups, totals = [], None
+    if include_inventory:
+        try:
+            groups, totals = inventory(panel, now, doc['prices'])
+        except (sqlite3.Error, OSError, ValueError, TypeError, OverflowError):
+            warnings.append('库存读取失败，请稍后重试。')
+    return now, doc, groups, totals, warnings
 
 
 def install(panel, names):
+    support.install(panel)
+    api = Blueprint('sales_api', __name__, url_prefix='/api/v1/sales')
+    quota = support.Quota()
+
     @panel.app.route('/sales', methods=['GET', 'POST'])
     def sales_desk():
         question = request.form.get('question', '').strip()
         if request.method == 'POST' and not 0 < len(question) <= 300:
             abort(400)
-        now = datetime.now(panel.TIMEZONE)
-        warnings = []
+        now, doc, groups, totals, warnings = context(panel)
         try:
-            doc = knowledge(panel)
-        except (sqlite3.Error, OSError, ValueError, KeyError, TypeError):
-            doc = dict(prices={}, sites=[], pages=[], url='')
-            warnings.append('教程库暂时不可用，价格、站点和教程需人工核对。')
-        try:
-            groups, totals = inventory(panel, now, doc['prices'])
-        except (sqlite3.Error, OSError, ValueError, TypeError, OverflowError):
-            groups, totals = [], None
-            warnings.append('库存读取失败，请稍后重试。')
-        source, answer = reply(question, groups, doc, names, now) if question else ('', '')
+            cfg = support.settings(panel)
+        except support.DB_ERRORS:
+            cfg = dict(faqs=[], enabled=False)
+            warnings.append('客服库暂不可用，已退回本地教程和库存。')
+        draft = answer(panel, question, groups, doc, names, now, cfg,
+                       allow_ai=request.form.get('local') != '1') if question else {}
         return render_template('sales.html', groups=groups, totals=totals, warnings=warnings,
                                stamp=now.strftime('%Y-%m-%d %H:%M:%S'), question=question,
-                               source=source, answer=answer)
+                               ai_enabled=cfg['enabled'], faq_count=len(cfg['faqs']),
+                               site_count=len(doc['sites']), guide_count=len(doc['pages']), **draft)
+
+    @api.before_request
+    def guard():
+        match = re.fullmatch('Bearer ([^ ]+)', request.headers.get('Authorization', ''), re.I)
+        try:
+            client = support.authorize(panel, match[1]) if match else None
+        except support.DB_ERRORS:
+            return jsonify(ok=False, error='service_unavailable'), 503
+        if not client:
+            return jsonify(ok=False, error='unauthorized'), 401, {'WWW-Authenticate': 'Bearer'}
+        required = 'inventory' if request.endpoint == 'sales_api.stock' else 'support'
+        if client['scope'] not in ('all', required):
+            return jsonify(ok=False, error='forbidden'), 403
+        if not quota.allow((str(panel.DB_PATH), client['id'])):
+            return jsonify(ok=False, error='rate_limit'), 429, {'Retry-After': '60'}
+        if request.query_string:
+            return jsonify(ok=False, error='unexpected_query'), 400
+
+    @api.after_request
+    def no_cache(response):
+        response.headers['Cache-Control'] = 'private, no-store'
+        return response
+
+    @api.get('/inventory')
+    def stock():
+        now, doc, groups, totals, warnings = context(panel)
+        if totals is None:
+            return jsonify(ok=False, error='inventory_unavailable'), 503
+        items = [{k: g[k] for k in ('group_id', 'model', 'price', 'slots')} for g in groups if g['slots']]
+        return jsonify(ok=True, as_of=now.isoformat(), groups=items, prices_available=not warnings,
+                       stock=totals['stock'], future=totals['future'])
+
+    @api.post('/knowledge')
+    @api.post('/reply')
+    def consult():
+        if request.mimetype != 'application/json':
+            return jsonify(ok=False, error='json_required'), 415
+        if request.content_length is None or request.content_length > 4096:
+            return jsonify(ok=False, error='invalid_size'), 413
+        try:
+            data = request.get_json(silent=True)
+        except RecursionError:
+            data = None
+        q = data.get('question') if isinstance(data, dict) else None
+        if (not isinstance(q, str) or not 0 < len(q.strip()) <= 300 or set(data) != {'question'}
+                or re.search(r'[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff]', q)):
+            return jsonify(ok=False, error='invalid_question'), 400
+        local = request.path.endswith('/knowledge')
+        now, doc, groups, totals, warnings = context(panel, not local)
+        try:
+            cfg = support.settings(panel)
+        except support.DB_ERRORS:
+            return jsonify(ok=False, error='knowledge_unavailable'), 503
+        if warnings:
+            return jsonify(ok=False, error='source_unavailable'), 503
+        draft = answer(panel, q.strip(), groups, doc, names, now, cfg, knowledge_only=local)
+        return jsonify(ok=True, as_of=now.isoformat(), **draft)
+
+    panel.app.register_blueprint(api)

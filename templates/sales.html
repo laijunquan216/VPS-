@@ -21,6 +21,7 @@
 #sales .slot b{margin-left:auto;white-space:nowrap}
 #sales .tag,#sales .chips button{padding:4px 10px;font-size:13px;font-weight:500;color:var(--primary);background:var(--primary-soft);border-radius:8px;white-space:nowrap}
 #sales .stock{color:var(--ok-text);background:var(--ok-soft)}
+#sales label.inline{display:flex}
 #sales .chips{margin:14px 0;gap:6px}
 #sales .chips button{min-height:32px}
 #sales .chips button:hover{border-color:var(--primary)}
@@ -39,7 +40,10 @@
 <div id="sales">
   <div class="bar">
     <div><h1>销售与客服</h1><small>北京时间 {{ stamp }} · 每次查询重新读取</small></div>
-    <a class="button-link secondary" href="{{ url_for('sales_desk') }}">刷新库存</a>
+    <div class="bar">
+      <a class="button-link secondary" href="{{ url_for('sales_desk') }}">刷新库存</a>
+      <a class="button-link" href="{{ url_for('sales_settings') }}">知识库与接入设置</a>
+    </div>
   </div>
   {% for warning in warnings %}<p role="alert" class="warning">{{ warning }}</p>{% endfor %}
   {% if totals %}
@@ -67,16 +71,21 @@
     </section>
     <form class="panel" method="post" action="{{ url_for('sales_desk') }}" autocomplete="off">
       {{ csrf_input() }}
-      <div class="bar"><h2><label for="question">客服回复预览</label></h2><span class="tag">本地匹配</span></div>
+      <div class="bar"><h2><label for="question">客服回复预览</label></h2><span class="tag">{{ 'AI 辅助已开启' if ai_enabled else '本地匹配' }}</span></div>
+      <small>已启用 {{ faq_count }} 条问答 · {{ guide_count }} 篇教程 · {{ site_count }} 个站点</small>
       <div class="chips">
         {% for sample in ['现在有货吗？','G12 多少钱？','RS1000 有哪些档期？','馒头能刷吗？','最长休眠时间怎么办？','我的机器什么时候到期？'] %}
         <button type="button">{{ sample }}</button>
         {% endfor %}
       </div>
       <textarea id="question" name="question" required maxlength="300" rows="3" placeholder="输入客户问题，请去掉个人信息">{{ question }}</textarea>
+      {% if ai_enabled %}
+      <label class="inline"><input type="checkbox" name="local" value="1" {% if request.form.get('local') %}checked{% endif %}> 仅本地查询</label>
+      <small>未勾选时，未匹配的问题可能发送给已配置的模型。请先去掉隐私信息。</small>
+      {% endif %}
       <div class="bar"><small>仅生成草稿，不会发送或锁库存</small><button type="submit">生成回复</button></div>
       <div class="model">
-        <div class="bar"><h3><label for="answer">回复草稿</label></h3><small>{{ source }}</small></div>
+        <div class="bar"><h3><label for="answer">回复草稿</label></h3><small>{{ source }}{% if needs_human and source != "人工核对" %} · 需人工核对{% endif %}{% if engine == 'ai' %} · AI 匹配{% elif engine == 'fallback' %} · AI 不可用，已回退{% endif %}</small></div>
         <textarea id="answer" rows="8" placeholder="可以在这里编辑回复，确认后复制。">{{ answer }}</textarea>
         <div class="bar"><small id="copy-result" role="status">发送前请核对档期和价格</small><button type="button" class="secondary" id="copy">复制回复</button></div>
       </div>

@@ -14,7 +14,8 @@ import nc_sales
 import tenant_portal
 
 
-class SalesTests(unittest.TestCase):
+class SalesFixture:
+
     def setUp(self):
         stack = ExitStack()
         self.addCleanup(stack.close)
@@ -49,6 +50,8 @@ class SalesTests(unittest.TestCase):
         self.assertEqual(r.status_code, 200)
         return r.get_data(as_text=True).split('<textarea id="answer"')[1].split('>', 1)[1].split('</textarea>')[0]
 
+
+class SalesTests(SalesFixture, unittest.TestCase):
     def test_admin_only(self):
         self.assertEqual(self.a.public_app.test_client().get('/sales').status_code, 404)
         self.assertEqual(self.a.app.test_client().get('/sales').status_code, 302)

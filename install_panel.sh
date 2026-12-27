@@ -136,7 +136,7 @@ PYTHON
 
 mkdir -p "$APP_DIR/guide_images"
 cp -f guide_images/*.webp "$APP_DIR/guide_images/"
-cp -f app.py tenant_portal.py tenant_guides.py pt_sites.json delivery_template.py monitor_tasks.py monitor_deploy.py monitor_remote.py nc_sales.py requirements.txt "$APP_DIR"/
+cp -f app.py tenant_portal.py tenant_guides.py pt_sites.json delivery_template.py monitor_tasks.py monitor_deploy.py monitor_remote.py nc_sales.py nc_support.py requirements.txt "$APP_DIR"/
 mkdir -p "$APP_DIR/templates" "$APP_DIR/static"
 cp -f templates/*.html "$APP_DIR/templates/"
 cp -f static/style.css static/monitor.js static/tenant.css static/tenant.js "$APP_DIR/static/"
@@ -164,7 +164,7 @@ EOF
 chmod 600 "$APP_DIR/.env"
 mkdir -p "$APP_DIR/uploaded_data"
 chmod 700 "$APP_DIR/uploaded_data"
-for sensitive_file in "$APP_DIR/panel.db" "$APP_DIR/panel.db.guides" "$APP_DIR/panel.db-wal" "$APP_DIR/panel.db-shm" "$APP_DIR/initial_admin_password"; do
+for sensitive_file in "$APP_DIR/panel.db" "$APP_DIR/panel.db.guides" "$APP_DIR/panel.db.sales" "$APP_DIR/panel.db-wal" "$APP_DIR/panel.db-shm" "$APP_DIR/initial_admin_password"; do
   if [ -f "$sensitive_file" ]; then
     chmod 600 "$sensitive_file"
   fi

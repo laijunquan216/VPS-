@@ -5917,6 +5917,9 @@ def require_login():
                 if request.accept_mimetypes.best == "text/html":
                     return render_template("csrf_error.html", message=message), 403
                 return jsonify(error="csrf_origin_check_failed", message=message), 403
+    # This blueprint authenticates every request with its own scoped Bearer token.
+    if request.blueprint == "sales_api":
+        return None
     if request.endpoint in public_endpoints:
         return None
     if request.endpoint is None:
@@ -5943,7 +5946,7 @@ def detailed_request_log(response):
         "http_request",
         method=request.method,
         path=request.path,
-        query=request.query_string.decode("utf-8", errors="ignore"),
+        query="" if request.blueprint == "sales_api" else request.query_string.decode("utf-8", errors="ignore"),
         endpoint=request.endpoint,
         status=response.status_code,
         duration_ms=duration_ms,

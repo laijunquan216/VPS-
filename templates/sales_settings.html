@@ -1,0 +1,142 @@
+{% extends "base.html" %}
+{% set title = '知识库与接入设置' %}
+{% set active = 'sales' %}
+{% macro entry(item=none) %}
+<form method="post" class="edit">
+  {{ csrf_input() }}
+  {% if item %}
+  <input type="hidden" name="id" value="{{ item.id }}">
+  <input type="hidden" name="revision" value="{{ item.revision }}">
+  {% endif %}
+  <label>常见问题<input name="title" required maxlength="100" value="{{ item.title if item else '' }}" placeholder="开通后会预装哪些软件？"></label>
+  <label>匹配词 <small>多个说法用逗号分隔，每个至少两个字</small>
+    <input name="keywords" maxlength="200" value="{{ item.keywords if item else '' }}" placeholder="预装软件，装了哪些，带哪些工具"></label>
+  <label>标准回复<textarea rows="5" required name="answer" maxlength="1500" placeholder="写下可以直接发给买家的回复。">{{ item.answer if item else '' }}</textarea></label>
+  <label class="inline"><input type="checkbox" name="published" value="1" {% if item and item.published %}checked{% endif %}>用于客服回复和知识查询</label>
+  <div class="row">
+    <button name="action" value="{{ 'edit' if item else 'add' }}">{{ '保存修改' if item else '保存问答' }}</button>
+    {% if item %}
+    <button class="secondary danger" name="action" value="delete" formnovalidate onclick="return confirm('确认删除这条问答？')">删除问答</button>
+    {% endif %}
+  </div>
+</form>
+{% endmacro %}
+{% block content %}
+<style>
+#support{max-width:1050px;margin:auto;line-height:1.6;overflow-wrap:anywhere}
+#support .row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+#support .split{justify-content:space-between}
+#support .grid{display:grid;grid-template-columns:1fr 1.25fr;gap:16px;align-items:start}
+#support .grid>*{min-width:0}
+#support h1{font-size:24px;margin:0}
+#support h2{font-size:18px;margin:0 0 8px}
+#support small,#support p{color:var(--muted);font-size:14px;margin:5px 0 14px}
+#support nav{margin:16px 0 20px;display:flex;gap:6px;flex-wrap:wrap}
+#support nav a{padding:8px 15px;border-radius:10px;color:var(--muted);font-weight:600;text-decoration:none}
+#support nav a[aria-current],#support nav a:hover{background:var(--primary-soft);color:var(--primary)}
+#support label:not(.inline){display:block;font-weight:550}
+#support .edit{display:grid;gap:14px;margin-top:14px}
+#support label.inline{display:flex}
+#support input:not([type=checkbox]),#support textarea,#support select{width:100%;margin-top:5px;font-size:15px;font-weight:400;display:block}
+#support .item{padding:12px 0;border-top:1px solid var(--border)}
+#support summary{cursor:pointer}
+#support .live{color:var(--ok-text);background:var(--ok-soft)}
+#support .tag{display:inline-block;background:var(--surface);padding:3px 8px;border-radius:7px;font-size:12px;margin-right:8px}
+#support .danger{color:var(--bad-text)}
+#support .hint{background:var(--surface);border-radius:10px;padding:12px;font-size:14px;margin-top:14px}
+#support code{display:block;margin:6px 0;white-space:pre-wrap}
+@media (max-width:780px){ #support .grid{grid-template-columns:100%;gap:0}#support nav a{padding:7px 10px}}
+</style>
+<div id="support">
+  <div class="row split"><h1>知识库与接入设置</h1><a class="button-link secondary" href="{{ url_for('sales_desk') }}">返回客服预览</a></div>
+  <nav aria-label="客服设置">
+    {% for key, label in [('faq','知识库'),('ai','AI 客服'),('api','对外 API')] %}
+      <a href="{{ url_for('sales_settings', tab=key) }}" {% if key==tab %}aria-current="page"{% endif %}>{{ label }}</a>
+    {% endfor %}
+  </nav>
+  {% if tab == 'ai' %}
+    <div class="grid">
+      <section class="panel">
+        <h2>模型连接</h2>
+        <small>{{ '已启用' if cfg.enabled else '未启用' }} · {{ '已保存密钥' if cfg.configured else '未配置密钥' }}</small>
+        <div class="hint">服务地址由服务器的 NC_SALES_AI_URL 指定<code>{{ cfg.target or '地址格式错误，已停止调用' }}</code></div>
+        {% if cfg.changed %}<p>服务地址已变更，原密钥不会发送至新地址。请重新填写。</p>{% endif %}
+        <form class="edit" method="post" autocomplete="off">
+          {{ csrf_input() }}
+          <label>模型名称<input name="model" value="{{ cfg.model }}" maxlength="120" required placeholder="填写服务商提供的模型 ID"></label>
+          <label>模型 API Key<input type="password" name="secret" autocomplete="new-password" maxlength="1024" placeholder="{{ '留空保留原密钥' if cfg.configured else '填写模型服务密钥' }}"></label>
+          <label class="inline"><input type="checkbox" name="enabled" value="1" {% if cfg.enabled %}checked{% endif %}>启用 AI 辅助匹配</label>
+          <div class="row">
+            <button name="action" value="model">保存设置</button>
+            {% if cfg.configured %}<button class="secondary" name="action" value="test" formnovalidate>测试已保存配置</button>{% endif %}
+            {% if cfg.configured or cfg.changed %}<button class="secondary danger" name="action" value="clear" formnovalidate onclick="return confirm('确认停用并清除模型密钥？')">清除配置</button>{% endif %}
+          </div>
+        </form>
+      </section>
+      <section class="panel">
+        <h2>客服如何回答</h2>
+        <p>库存、价格、站点和已匹配的问答优先在面板查询。个人订单、租期和密码等问题交给人工核对。</p>
+        <p>开启后，无法直接匹配的问题会连同候选标题发给模型。模型只选资料，回复使用对应的标准答案、教程原文或即时库存。请勿在问题或标题中填写隐私和凭据。</p>
+        <p>先保存配置，再测试连接。即使开关关闭，点击测试也会向模型发送一次固定的库存问题，可能产生费用。</p>
+        <a href="{{ url_for('sales_desk') }}">试一条客户咨询 →</a>
+      </section>
+    </div>
+  {% elif tab == 'api' %}
+    <div class="grid">
+      <section class="panel">
+        <h2>创建访问密钥</h2>
+        <p>每个接入程序单独创建。只读查询，不会锁库存、发消息或发货。</p>
+        <form method="post" class="edit">
+          {{ csrf_input() }}
+          <label>用途名称<input name="name" required maxlength="50" placeholder="例如 闲鱼库存同步"></label>
+          <label>访问范围<select name="scope">{% for key,label in scopes.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></label>
+          <div><button name="action" value="issue">创建密钥</button></div>
+        </form>
+        <div class="hint">在管理面板域名下通过 HTTPS 调用，使用请求头<code>Authorization: Bearer &lt;销售密钥&gt;</code></div>
+      </section>
+      <div>
+        <section class="panel">
+          <h2>有效密钥 · {{ cfg.clients|length }}</h2>
+          {% for c in cfg.clients %}
+          <form class="item row split" method="post">
+            {{ csrf_input() }}<input type="hidden" name="id" value="{{ c.id }}">
+            <div><b>{{ c.name }}</b> · {{ scopes[c.scope] }}<br><small>{{ c.prefix }}… · {{ c.created }}</small></div>
+            <button class="secondary danger" name="action" value="revoke" onclick="return confirm('撤销后该程序将无法继续调用，确认撤销？')">撤销</button>
+          </form>
+          {% else %}<p>还没有程序获得访问权限。</p>{% endfor %}
+        </section>
+        <section class="panel">
+          <h2>接口速查</h2>
+          <div class="item"><b>查询库存与档期</b><code>GET /api/v1/sales/inventory</code></div>
+          <div class="item"><b>查询本地知识库</b><code>POST /api/v1/sales/knowledge</code></div>
+          <div class="item"><b>生成客服草稿</b><code>POST /api/v1/sales/reply</code></div>
+          <small>POST 请求使用 application/json</small>
+          <code>{"question":"馒头能刷吗？"}</code>
+          <small>每个密钥每分钟最多 30 次。needs_human 为 true 时请转人工。</small>
+        </section>
+      </div>
+    </div>
+  {% else %}
+    <div class="grid">
+      <section class="panel"><h2>新增问答</h2><p>默认保存为草稿。勾选启用后，接入程序即可读取回复。不要写入密码或客户资料。</p>{{ entry() }}</section>
+      <section class="panel">
+        <div class="row split"><h2>客服问答 · {{ cfg.faqs|length }}</h2><a href="{{ url_for('tutorials') }}">管理教程与站点</a></div>
+        <p>公开教程和 PT 站点自动读取。请在这里补充店铺政策、交付说明等常见问题。点击问题可修改或停用。</p>
+        {% if cfg.faqs %}<input id="filter" type="search" aria-label="搜索问答" placeholder="搜索问题、匹配词或回复">{% endif %}
+        {% for f in cfg.faqs %}
+          <details class="item"><summary><span class="tag {{ 'live' if f.published else '' }}">{{ '启用' if f.published else '草稿' }}</span>{{ f.title }}</summary>{{ entry(f) }}</details>
+        {% else %}<div class="hint">还没有自定义问答。可以先添加一条客户经常问的问题。</div>{% endfor %}
+      </section>
+    </div>
+    <script>
+    document.querySelector('#support #filter')?.addEventListener('input', event => {
+      const term = event.target.value.trim().toLowerCase();
+      document.querySelectorAll('#support details').forEach(row => {
+        const values = Array.from(row.querySelectorAll('[name=title],[name=keywords],[name=answer]'), el => el.value);
+        row.hidden = !values.join(' ').toLowerCase().includes(term);
+      });
+    });
+    </script>
+  {% endif %}
+</div>
+{% endblock %}
