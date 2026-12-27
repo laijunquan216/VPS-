@@ -1,0 +1,98 @@
+<section id="vt-practice" class="vt-lab" aria-label="第一次配置 RSS 的模拟练习" hidden>
+  <div class="row between"><strong>跟着点一次</strong><button data-act="reset">重新练习 ↻</button></div>
+  <small>模拟界面 · 只用虚构数据，不接收私人链接，也不会连接服务器</small>
+  <ol>{% for name in ['选链接','找模板','填表单','看历史','核对 qB'] %}<li>{{loop.index}} {{name}}</li>{% endfor %}</ol>
+  <div class="lab-screen">
+    <div data-stage="0">
+      <strong>示例 PT 站　/　RSS 订阅</strong>
+      <div class="lab-row"><span>RSS 阅读器使用的链接<small>只能阅读发布信息</small></span><button data-act="reader">复制</button></div>
+      <div class="lab-row"><span>BT 客户端使用的链接<small>包含种子下载地址</small></span><button data-act="copy">复制</button></div>
+    </div>
+    <div data-stage="1" hidden>
+      <strong>Vertex　/　任务配置　/　RSS 任务</strong>
+      <div class="lab-row"><span>01 · 其他站 <small>未启用</small></span><button data-act="other">编辑</button></div>
+      <div class="lab-row"><span>02 · MT 馒头 <small>未启用</small></span><button data-act="edit">编辑</button></div>
+    </div>
+    <div data-stage="2" hidden>
+      <strong>新增 / 编辑 RSS 任务</strong>
+      <div class="lab-row"><span>别名</span><b>02 · MT 馒头</b></div>
+      <label class="lab-row">启用<input type="checkbox" id="lab-on"></label>
+      <label class="lab-row">下载器<span><input type="checkbox" id="lab-client" checked> 01-NC-1</span></label>
+      <div class="lab-row"><span>RssUrl 列表<small id="lab-url">请填写自己的 RSS 地址</small></span><button data-act="paste">粘贴示例</button></div>
+      <div class="lab-row"><small>其余项保留站点预设</small><button data-act="apply">应用</button></div>
+    </div>
+    <div data-stage="3" hidden>
+      <strong>Vertex　/　任务历史　/　RSS 历史</strong>
+      <div class="lab-row"><span>20:06　旧种 A<small>拒绝原因 · 最长休眠时间</small></span></div>
+      <div class="lab-row" id="lab-next" hidden><span>20:12　示例影片 C<small>添加成功 · 01-NC-1</small></span></div>
+      <div class="lab-row"><button data-act="wait">模拟下一轮有新种</button><button data-act="qb" hidden>去 qB 核对</button></div>
+    </div>
+    <div data-stage="4" hidden>
+      <strong>qBittorrent　/　全部</strong>
+      <div class="lab-row"><span>示例影片 C<small id="lab-progress">下载中 · 进度 36% · 已上传 18 MiB</small></span><button data-act="finish">查看完成后</button></div>
+    </div>
+  </div>
+  <div class="lab-tip" role="status" tabindex="-1"></div>
+</section>
+<script>
+(() => {
+  const lab=document.getElementById('vt-practice');
+  const find=s=>lab.querySelector(s);
+  const tip=find('.lab-tip');
+  const show=msg=>{tip.textContent=msg};
+  function stage(n,msg) {
+    lab.querySelectorAll('[data-stage]').forEach((el,i)=>el.hidden=i!==n);
+    lab.querySelectorAll('li').forEach((el,i)=>i===n ? el.setAttribute('aria-current','step') : el.removeAttribute('aria-current'));
+    show(msg);
+  }
+  let pasted=false;
+  function reset(){
+    find('#lab-on').checked=false;
+    find('#lab-client').checked=true;
+    pasted=false;
+    find('#lab-url').textContent='请填写自己的 RSS 地址';
+    find('#lab-next').hidden=true;
+    find('[data-act=wait]').hidden=false;
+    find('[data-act=qb]').hidden=true;
+    find('[data-act=finish]').hidden=false;
+    find('#lab-progress').textContent='下载中 · 进度 36% · 已上传 18 MiB';
+    stage(0,'假设你想开通 MT 馒头。站点生成了两条链接，点一下你要复制的那一行。');
+  }
+  const actions={
+    reset,
+    reader:()=>show('这条适合看更新，可能只有详情页。请选写着「BT 客户端」的那一行。'),
+    copy:()=>stage(1,'已选好示例链接。回到 VT，找「MT 馒头」所在行，点右边的编辑。'),
+    other:()=>show('这个模板属于其他站。找到 MT 馒头那一行再点编辑。'),
+    edit:()=>stage(2,'真实页面要往下滚到表单。勾选「启用」，保留本机下载器，点「粘贴示例」，最后点「应用」。'),
+    paste:()=>{pasted=true;find('#lab-url').textContent='https://mt.example.invalid/rss/…';show('已填入演示链接。确认启用和下载器都已勾选，再点应用。')},
+    apply:()=>{
+      if(!find('#lab-on').checked)return show('还没勾选「启用」。保存后，关闭的任务也不会自动运行。');
+      if(!find('#lab-client').checked)return show('需要一个下载器来接收任务。勾回 01-NC-1。');
+      if(!pasted)return show('还缺订阅链接。点击「粘贴示例」。');
+      stage(3,'已模拟启用。首次跳过旧种很常见。点「模拟下一轮有新种」，观察哪一行发生变化。');
+    },
+    wait:()=>{
+      find('#lab-next').hidden=false;find('[data-act=wait]').hidden=true;find('[data-act=qb]').hidden=false;
+      show('旧记录仍然是拒绝。新出现的「示例影片 C」才是成功记录。记住标题，去 qB 核对。');
+    },
+    qb:()=>stage(4,'标题一致，进度正在增加。点「查看完成后」看看做种时应该看哪一列。'),
+    finish:()=>{
+      find('#lab-progress').textContent='做种中 · 进度 100% · 已上传 180 MiB';
+      find('[data-act=finish]').hidden=true;
+      show('练习完成。已上传从 18 MiB 增至 180 MiB，说明传出了数据。真实站点要等汇报后再看入账。现在可以回自己的 VT 操作。');
+    }
+  };
+  lab.addEventListener('click',e=>{
+    const btn=e.target.closest('button[data-act]');
+    if (!btn) return;
+    actions[btn.dataset.act]();
+    if (btn.closest('[hidden]')) {
+      const next=find('[data-stage]:not([hidden]) :is(button,input):not([hidden])');
+      (next||tip).focus({preventScroll:true});
+    }
+    if (lab.getBoundingClientRect().top<70) lab.scrollIntoView({block:'start'});
+  });
+  reset();
+  lab.hidden=false;
+})();
+</script>

@@ -75,7 +75,12 @@
   </div>
   {% if info.note %}<div class="soft row announce">{{icon('meg',20)}}<span>{{info.note}}</span></div>{% endif %}
   {% set symbols=['layers','qb','cpu','folder','monitor','help'] %}
+  <div class="row wrap">
+  {% for p in info.pages if p.slug=='vertex' and '[[VT演练]]' in p.body %}
+    <a class="btn solid ptlink" href="{{url_for('guide',slug=p.slug)}}">新手从这里开始 · VT 操作练习 →</a>
+  {% endfor %}
   {% if info.sites %}<a class="btn soft ptlink" href="#pt">PT 站点速查 · {{info.sites|length}} 站</a>{% endif %}
+  </div>
   <div class="grid" id="guides">
     {% for c in info.cats %}
       {% set cat=loop.index0 %}

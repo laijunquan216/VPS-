@@ -201,6 +201,9 @@
   }
   function preview(p) {
     modal(p.title||'未命名文章','<div class="tu-prose">'+p.body+'</div>');hydrate(box);
+    if (p.slug==='vertex') box.querySelectorAll('p').forEach(el=>{
+      if(el.textContent==='[[VT演练]]') el.textContent='此处将在租户页显示可点击的 VT 模拟练习。';
+    });
   }
   function gallery(insert) {
     return '<div class="tu-grid">'+(media.map(k=>{
@@ -296,6 +299,7 @@
       '</div><div id="tuBody" role="textbox" aria-label="教程正文" class="tu-prose" contenteditable="true">'+p.body+'</div>'+
       '<small>可粘贴截图、拖入图片，点击图片调整大小。上传前请遮盖密码、Cookie 和授权链接。</small><strong id="tuSaved"></strong>';
     const body=get('tuBody');hydrate(body);
+    if(p.slug==='vertex') body.insertAdjacentHTML('beforebegin','<small>单独一段 [[VT演练]] 会在租户页插入交互练习。删除这段即可移除练习。</small>');
     desk.querySelector('.tu-tools').onmousedown=e=>e.preventDefault();
     for(const el of [body,get('tuTitle'),get('tuCat')])el.oninput=changed;
     get('tuFile').onchange=e=>upload(e.target.files,true);

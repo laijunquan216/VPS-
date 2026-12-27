@@ -20,9 +20,10 @@
     <h1>{{article.title}}</h1>
     <div class="row between bymeta dim">
       <span>{% if article.date %}更新于 {{article.date}}{% else %}租户使用指南{% endif %}</span>
+      {% if practice %}<a class="try-lab" href="#vt-practice">试一遍 RSS 设置 ↓</a>{% endif %}
       <button class="row" data-copy="url">{{icon('copy',16)}}复制链接</button>
     </div>
-    <div id="article" class="prose">{{body}}</div>
+    <div id="article" class="prose">{{body}}{% if practice %}{% include 'vertex_practice.html' %}{{after_practice}}{% endif %}</div>
     <div class="pager row between">
       {% if prev %}<a href="{{url_for('guide',slug=prev.slug)}}"><small>上一篇</small>{{prev.title}}</a>{% else %}<span></span>{% endif %}
       {% if following %}<a href="{{url_for('guide',slug=following.slug)}}"><small>下一篇</small>{{following.title}}</a>{% endif %}

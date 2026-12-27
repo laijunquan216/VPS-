@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 from flask import abort, jsonify, render_template, request, send_file, url_for
 from markupsafe import Markup
 
-from tenant_guides import seed
+from tenant_guides import seed, upgrade_articles
 
 IMAGE = re.compile(r'[a-f0-9]{32}')
 SLUG = re.compile(r'[a-z0-9][a-z0-9-]{0,63}')
@@ -195,13 +195,26 @@ def connect(panel):
     path = os.fspath(panel.DB_PATH) + '.guides'
     db = sqlite3.connect(path, timeout=5)
     try:
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='content'").fetchone():
+        if db.execute('PRAGMA user_version').fetchone()[0] == 0:
             os.chmod(path, 0o600)
             with db:
                 db.execute('BEGIN IMMEDIATE')
                 db.execute('CREATE TABLE IF NOT EXISTS media(key TEXT PRIMARY KEY, body BLOB NOT NULL)')
                 db.execute('CREATE TABLE IF NOT EXISTS content(id INTEGER PRIMARY KEY, version INTEGER, doc TEXT)')
-                db.execute('INSERT OR IGNORE INTO content VALUES(1,1,?)', (pack(validate(seed(), set())),))
+                # Another request may already have migrated this DB while we waited.
+                if db.execute('PRAGMA user_version').fetchone()[0] == 0:
+                    if db.execute('SELECT 1 FROM content WHERE id=1').fetchone():
+                        _, doc = read(db)
+                        if upgrade_articles(doc):
+                            # An existing custom collection may already be near the editor limit.
+                            updated = json.dumps(doc, ensure_ascii=False)
+                            if len(updated.encode()) <= MAX_TEXT:
+                                db.execute('UPDATE content SET version=version+1, doc=? WHERE id=1', (updated,))
+                            else:
+                                panel.app.logger.warning('教程库容量不足，保留原有文章')
+                    else:
+                        db.execute('INSERT INTO content VALUES(1,1,?)', (pack(validate(seed(), set())),))
+                    db.execute('PRAGMA user_version=1')
         return db
     except Exception:
         db.close()
@@ -351,7 +364,11 @@ def install(panel):
         for index, item in enumerate(items):
             if item['slug'] == slug:
                 html = ArticleHTML(references([item]), 'guide_image').clean(item['body'])
+                marker, after = '', ''
+                if slug == 'vertex':
+                    html, marker, after = html.partition('<p>[[VT演练]]</p>')
                 return render_template('guide.html', title=item['title'], info=data,
+                                       practice=bool(marker), after_practice=Markup(after),
                                        article=item, body=Markup(html), columns=COLUMNS,
                                        prev=items[index-1] if index else None,
                                        following=items[index+1] if index+1 < len(items) else None)

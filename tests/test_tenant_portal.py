@@ -201,3 +201,49 @@ class TenantTests(unittest.TestCase):
             with self.assertLogs(self.a.app.logger, level='ERROR'):
                 self.assertIn('1 台现货', self.home())
                 self.assertEqual(portal.delivery_links(self.a), {})
+
+    def test_tutorial_practice_is_optional_and_scoped(self):
+        html = self.pub.get('/docs/vertex').get_data(as_text=True)
+        self.assertIn('新手从这里开始', self.home())
+        for text in ('任务配置 → RSS 任务', '任务历史 → RSS 历史', 'RssUrl 列表',
+                     '去 qB 核对', '最长休眠时间', '已上传', 'id="vt-practice"'):
+            self.assertIn(text, html)
+        self.assertNotIn('[[VT演练]]', html)
+        self.doc['pages'][0]['body'] = '<p>我自己的教程</p>'
+        self.doc['pages'][1]['body'] = '<p>[[VT演练]]</p>'
+        self.save()
+        self.assertNotIn('新手从这里开始', self.home())
+        for slug in ('vertex', 'rules'):
+            self.assertNotIn('id="vt-practice"', self.pub.get('/docs/' + slug).get_data(as_text=True))
+
+    def test_upgrade_preserves_user_work(self):
+        import hashlib
+        import tenant_guides
+        pages = self.doc['pages']
+        for item in pages:
+            item.update(title='旧版', body='<p>初版</p>')
+        old = hashlib.sha256('旧版\n<p>初版</p>'.encode()).hexdigest()
+        pages[0]['cat'] = 2
+        pages[1]['title'] = '管理员改名'
+        pages[2]['body'] = '<p>自编内容</p>'
+        pages[3]['date'] = '2026-12-20'
+        self.doc['drafts'] = [dict(pages[4], body='<p>未发布</p>')]
+        self.doc.update(contact='contact', prices={'0': '月租'}, sites=self.doc['sites'][:1])
+        wanted = [p['slug'] for p in pages[:5]]
+        del pages[5:]
+        key = self.upload()
+        with closing(portal.connect(self.a)) as db, db:
+            db.execute('UPDATE content SET doc=? WHERE id=1', (portal.pack(self.doc),))
+            db.execute('PRAGMA user_version=0')
+        with patch.dict(tenant_guides.ORIGINAL, {s: old for s in wanted}):
+            version, updated = self.state()
+            self.assertEqual(version, self.version + 1)
+            self.assertEqual(self.state(), (version, updated))
+            self.assertEqual([p['slug'] for p in updated['pages']], wanted)
+            self.assertIn('[[VT演练]]', updated['pages'][0]['body'])
+            self.assertEqual(updated['pages'][0]['cat'], 2)
+            self.assertEqual(updated['pages'][1:], pages[1:])
+            for k in ('drafts', 'contact', 'prices', 'sites', 'cats'):
+                self.assertEqual(updated[k], self.doc[k])
+            self.assertEqual(self.c.get('/tutorials/media/' + key).status_code, 200)
+            self.save(409)
