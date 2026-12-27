@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% set title = '订单管理' %}
 {% set active = 'sales' %}
+{% import "order_mail.html" as mail with context %}
 {% block content %}
 <style>
 #orders{line-height:1.6;overflow-wrap:anywhere}
@@ -24,6 +25,10 @@
 #orders .item label{font-size:14px;display:flex;gap:6px;align-items:center}
 #orders input[type=checkbox]{width:16px;height:16px;margin:0;flex-shrink:0}
 #orders details summary{cursor:pointer;color:var(--primary);font-size:14px}
+#orders .item label.address{display:block}
+#orders .item form{grid-template-columns:minmax(0,1fr)}
+#orders .item details{margin:6px 0}
+#orders .item details form{margin-top:8px}
 #orders .item button{padding:7px 12px}
 #orders .results{margin:16px 0}
 @media(max-width:850px){ #orders .fields{grid-template-columns:repeat(2,minmax(0,1fr))}#orders .item{grid-template-columns:1fr;gap:12px}}
@@ -53,7 +58,7 @@
         </select></label>
         <div style="align-self:end"><button type="submit" name="action" value="create">创建并锁定库存</button></div>
       </div>
-      <small>按渠道、店铺 ID 和买家 ID 绑定客户。最多锁定 15 分钟，遇到重置提前释放。请在平台核实付款，本页不会收款或发送邮件。</small>
+      <small>按渠道、店铺 ID 和买家 ID 绑定客户。最多锁定 15 分钟，遇到重置提前释放。请在平台核实付款，确认时可绑定邮箱自动发货。</small>
     </form>
     {% else %}<p>暂无可锁定档期。请核对已有订单、出租记录和进行中的任务。</p>{% endif %}
   </section>
@@ -65,6 +70,9 @@
       <input name="q" aria-label="搜索订单" value="{{ filters.q }}" maxlength="100" placeholder="订单号、买家 ID、备注名、店铺或服务器">
       <select name="state" aria-label="订单状态"><option value="">全部状态</option>
         {% for k,v in states.items() %}<option value="{{ k }}" {% if filters.state==k %}selected{% endif %}>{{ v }}</option>{% endfor %}
+      </select>
+      <select name="mail" aria-label="发货状态"><option value="">全部发货状态</option>
+        {% for k,v in mail_states.items() %}<option value="{{ k }}" {% if filters.mail==k %}selected{% endif %}>{{ v }}</option>{% endfor %}
       </select>
       <button class="secondary">查询</button>
     </form>
@@ -81,12 +89,24 @@
         <span class="tag">{{ '现货' if o.kind=='stock' else '预订' }}</span>{{ o.model }}
         <strong>{{ o.machine }} #{{ o.server_id }}</strong>
         <small>起　{{ stamp(o.starts) }}</small><small>止　{{ stamp(o.ends) }}</small>
+        {% if o.delivery %}
+          <strong>{{ mail_states[o.delivery] }} · {{ o.masked }}</strong>
+          <small>已尝试 {{ o.attempts }} 次{% if o.sent %} · {{ stamp(o.sent) }}{% endif %}</small>
+          {% if o.delivery in ('queued','retry') %}<small>最早发送时间 {{ stamp(o.due) }}</small>{% endif %}
+          {% if o.delivery=='waiting' %}<small>重置成功后按面板设置延迟发送。</small>{% endif %}
+          {% if o.reason %}<small>{{ o.reason }}</small>{% endif %}
+          {% if o.attempts %}<details><summary>查看邮件编号</summary><small>Message-ID {{ o.message_id }}</small></details>{% endif %}
+        {% endif %}
       </div>
       <div>
         {% if o.effective=='held' %}
           <strong>锁定至 {{ stamp(o.expires)[5:] }}</strong>
           <form method="post" action="{{ url_for('sales_orders') }}">
             {{ csrf_input() }}<input type="hidden" name="id" value="{{ o.id }}">
+            <details><summary>绑定邮箱并自动发货（可选）</summary>
+              <small>现货确认后排队，预订等待重置交接。不填写则沿用原发货流程。</small>
+              {{ mail.mailbox(true) }}
+            </details>
             <label><input name="paid" type="checkbox" value="1" required>已核对买家、档期和付款</label>
             <div class="tools"><button name="action" value="confirm">确认订单</button>
               <button name="action" value="cancel" class="secondary" formnovalidate>取消锁定</button></div>
@@ -96,7 +116,7 @@
           {% if o.closed_at %}<small>操作于 {{ stamp(o.closed_at) }}</small>{% endif %}
           {% if o.effective=='expired' %}<small>释放于 {{ stamp(o.expires) }}</small>{% endif %}
           {% if o.effective=='confirmed' %}
-            <small>已同步{{ '当前租户' if o.kind=='stock' else '预订租户' }}，交付请到出租管理核对。</small>
+            {{ mail.actions(o) }}
             <details><summary>提前结束订单保护</summary>
               <form method="post" action="{{ url_for('sales_orders') }}">
                 {{ csrf_input() }}<input type="hidden" name="id" value="{{ o.id }}">

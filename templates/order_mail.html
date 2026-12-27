@@ -1,0 +1,44 @@
+{% macro mailbox(optional=false) %}
+  <label class="address">发货邮箱{{ '（选填）' if optional else '' }}<input type="email" maxlength="254" name="email" autocomplete="off" {% if not optional %}required{% endif %}></label>
+  <label class="address">再次输入邮箱<input type="email" maxlength="254" name="repeat_email" autocomplete="off" {% if not optional %}required{% endif %}></label>
+  <label><input name="verified" type="checkbox" value="1" {% if not optional %}required{% endif %}>已核对买家邮箱及服务器交接安排</label>
+{% endmacro %}
+
+{% macro fields(o) %}
+  {{ csrf_input() }}<input type="hidden" name="id" value="{{ o.id }}">
+  <input type="hidden" name="revision" value="{{ o.revision }}">
+{% endmacro %}
+
+{% macro actions(o) %}
+  {% if not o.delivery %}<small>未开启订单自动发货，原发货流程可用。</small>{% endif %}
+  {% if not o.delivery or o.delivery in ('queued','waiting','retry','failed') %}
+    <details><summary>{{ '更正发货邮箱' if o.delivery else '绑定邮箱并自动发货' }}</summary>
+      <form method="post" action="{{ url_for('sales_orders') }}">
+        {{ fields(o) }}{{ mailbox() }}
+        {% if o.delivery %}
+          <button name="action" value="correct" class="secondary">保存邮箱</button>
+        {% else %}
+          <button name="action" value="bind">绑定并安排发货</button>
+        {% endif %}
+      </form>
+    </details>
+  {% endif %}
+  {% if o.delivery=='failed' %}
+    <form method="post" action="{{ url_for('sales_orders') }}">
+      {{ fields(o) }}
+      <label><input type="checkbox" name="checked" value="1" required>已核对最新安装记录和邮箱，确认未发货</label>
+      <button name="action" value="retry">重新排队</button>
+    </form>
+  {% elif o.delivery=='uncertain' %}
+    <form method="post" action="{{ url_for('sales_orders') }}">
+      {{ fields(o) }}
+      <small>请通过邮件编号核对 SMTP 服务记录。不确定时不要补发。</small>
+      <select name="result" aria-label="邮件核实结果" required>
+        <option value="">选择核实结果</option><option value="accepted">已接收，登记成功</option>
+        <option value="rejected">确认未接收，转人工重试</option>
+      </select>
+      <label><input type="checkbox" name="checked" value="1" required>已核实发送结果</label>
+      <button name="action" value="resolve">保存核实结果</button>
+    </form>
+  {% endif %}
+{% endmacro %}

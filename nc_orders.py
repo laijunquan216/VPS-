@@ -6,6 +6,8 @@ from datetime import datetime, timedelta
 import re
 import sqlite3
 
+import nc_delivery as delivery
+
 from flask import flash, redirect, render_template, request, url_for
 
 STATES = dict(held='待确认', confirmed='已确认', cancelled='已取消', expired='超时释放', closed='已结束', ended='租期已到')
@@ -188,10 +190,16 @@ def change(panel, data):
             raise Conflict('未找到订单。')
         current = order['state']
         if action == 'confirm' and current == 'held' and data.get('paid') == '1':
-            return confirm(panel, db, now, order)
+            message = confirm(panel, db, now, order)
+            if data.get('email') or data.get('repeat_email') or data.get('verified'):
+                message = '订单已确认。' + delivery.bind(panel, db, order, ts, data)
+            return message
+        if action in ('bind', 'correct', 'resolve', 'retry'):
+            return delivery.manage(panel, db, order, ts, data)
         if action == 'cancel' and current == 'held':
             new, message = 'cancelled', '已取消，库存锁已释放。'
         elif action == 'close' and current == 'confirmed' and data.get('ack') == '1':
+            delivery.stop(db, oid, ts)
             new, message = 'closed', '已结束订单保护。出租或预订记录仍保留，请核对后在出租管理处理。'
         else:
             raise Conflict('订单状态已变化或操作不适用，请刷新核对。')
@@ -201,6 +209,8 @@ def change(panel, data):
 
 def conflicts(db, now, sid=None, *, scope='all', name=None, email=None, edits=None, group=None, address=None):
     """Called inside the legacy writer's IMMEDIATE transaction."""
+    if delivery.protects(db, sid, now, scope, email):
+        return True
     active = locks(db, now)
     if not active:
         return False
@@ -284,13 +294,14 @@ def install(panel):
         if request.method == 'POST':
             try:
                 flash(change(panel, request.form), 'success')
-            except Conflict as exc:
+            except (Conflict, delivery.Invalid) as exc:
                 flash(str(exc), 'error')
             except sqlite3.Error:
                 flash('订单写入失败，请刷新核对库存和订单状态。', 'error')
             return redirect(url_for('sales_orders'), code=303)
         q = request.args.get('q', '').strip()[:100]
         status = request.args.get('state', '')
+        mail = request.args.get('mail', '')
         customer = request.args.get('customer', '')[:18]
         page = min(1000000, max(1, request.args.get('page', 1, type=int)))
         size = 30
@@ -300,10 +311,12 @@ def install(panel):
             db.execute('BEGIN')
             choices = options(panel, db, now)
             query = """WITH ledger AS (
-                SELECT o.*,c.buyer,
+                SELECT o.*,c.buyer,d.status AS delivery,d.masked,d.attempts,d.revision,d.reason,
+                       d.due,d.sent,d.message_id,
                     CASE WHEN state='held' AND expires<=? THEN 'expired'
                          WHEN state='confirmed' AND ends<=? THEN 'ended' ELSE state END AS effective
-                FROM nc_orders o JOIN nc_customers c ON o.customer_id=c.id)
+                FROM nc_orders o JOIN nc_customers c ON o.customer_id=c.id
+                LEFT JOIN nc_delivery d ON d.order_id=o.id)
                 SELECT * FROM ledger WHERE 1=1"""
             params = [ts, ts]
             if q:
@@ -316,6 +329,9 @@ def install(panel):
             if status in STATES:
                 query += " AND effective=?"
                 params.append(status)
+            if mail in delivery.LABELS:
+                query += " AND delivery=?"
+                params.append(mail)
             orders = db.execute(query + " ORDER BY id DESC LIMIT ? OFFSET ?",
                                 params + [size + 1, (page-1)*size]).fetchall()
 
@@ -323,4 +339,5 @@ def install(panel):
             return datetime.fromtimestamp(epoch, panel.TIMEZONE).strftime('%Y-%m-%d %H:%M:%S')
         return render_template('sales_orders.html', orders=orders[:size], more=len(orders)>size,
                                choices=choices, states=STATES, channels=CHANNELS, stamp=stamp, now=ts,
-                               page=page, filters=dict(q=q, state=status, customer=customer))
+                               page=page, mail_states=delivery.LABELS,
+                               filters=dict(q=q, state=status, customer=customer, mail=mail))

@@ -3,6 +3,7 @@ from monitor_tasks import Monitor
 import delivery_template
 import tenant_portal
 import nc_orders
+import nc_delivery
 import json
 import logging
 import os
@@ -895,6 +896,7 @@ def init_db():
                 conn.execute(f"UPDATE global_config SET {column} = ? WHERE id = 1", (new_url,))
         monitor.schema(conn)
         nc_orders.schema(conn)
+        nc_delivery.schema(conn)
         migrate_plaintext_credentials(conn)
         conn.commit()
 
@@ -2672,6 +2674,7 @@ def export_backup_payload():
     with closing(get_conn()) as conn:
         conn.execute("BEGIN")
         sales_backup = nc_orders.backup(conn)
+        delivery_backup = nc_delivery.backup(conn)
         monitor_backup = monitor.backup(conn)
         servers = [dict(row) for row in conn.execute("SELECT * FROM servers ORDER BY sort_order ASC, id ASC").fetchall()]
         logs = [dict(row) for row in conn.execute("SELECT * FROM job_logs ORDER BY id").fetchall()]
@@ -2702,6 +2705,7 @@ def export_backup_payload():
         "job_logs": logs,
         "monitor": monitor_backup,
         "sales_orders": sales_backup,
+        "sales_delivery": delivery_backup,
         "task_queue": queued_tasks,
         "notification_batches": notification_batches,
         "notification_batch_items": notification_batch_items,
@@ -2989,6 +2993,7 @@ def restore_backup_payload(payload):
             )
         monitor.restore(conn, payload.get("monitor") or {})
         nc_orders.restore(conn, payload.get("sales_orders"), nc_orders.clock(sys.modules[__name__]))
+        nc_delivery.restore(conn, payload.get("sales_delivery", []))
         conn.commit()
     configure_detailed_logging(
         bool(int(global_cfg.get("detailed_log_enabled", 0) or 0)),
@@ -5191,7 +5196,9 @@ def task_worker_loop():
                             auto_delay_hours = int((cfg["auto_delivery_delay_hours"] if (cfg and "auto_delivery_delay_hours" in cfg.keys()) else 6) or 6)
                             auto_delay_minutes = max(0, auto_delay_hours) * 60
                         current_cycle_key = _server_rental_cycle_key(row, datetime.now(TIMEZONE))
-                        pending_delivery_at = (datetime.now(TIMEZONE) + timedelta(minutes=auto_delay_minutes)).strftime("%Y-%m-%d %H:%M:%S")
+                        handover_time = datetime.now(TIMEZONE)
+                        delivery_due = handover_time + timedelta(minutes=auto_delay_minutes)
+                        pending_delivery_at = delivery_due.strftime("%Y-%m-%d %H:%M:%S")
                         conn.execute(
                             """
                             UPDATE servers
@@ -5214,6 +5221,7 @@ def task_worker_loop():
                             """,
                             (pending_delivery_at, task["batch_key"] or "", current_cycle_key, row["id"]),
                         )
+                        nc_delivery.handover(conn, row["id"], task["log_id"], handover_time, delivery_due)
                     conn.commit()
                 if not dd_choice and not api_reinstall:
                     monitor.after_pt(row["id"], task["log_id"], output)
@@ -5529,6 +5537,9 @@ def run_scheduled_auto_delivery(now_dt=None):
     touched_batch_keys = set()
 
     for row in due_rows:
+        with closing(get_conn()) as conn:
+            if nc_delivery.owner(conn, row["id"], now_dt.timestamp()):
+                continue
         if monitor.delivery_pending(row["id"]):
             continue
         recipient_name = (row["renter_name"] or "").strip() or "未填写"
@@ -6731,7 +6742,7 @@ def update_rental_reservation(server_id):
     reserved_email = (request.form.get("reserved_renter_email") or "").strip()
     with closing(get_conn()) as conn:
         conn.execute("BEGIN IMMEDIATE")
-        if _order_conflict(conn, server_id, scope="next", name=reserved_name):
+        if _order_conflict(conn, server_id, scope="next", name=reserved_name, email=reserved_email):
             return redirect(url_for("sales_orders"))
         row = conn.execute("SELECT id, name FROM servers WHERE id = ?", (server_id,)).fetchone()
         if not row:
@@ -7518,7 +7529,10 @@ def update_renter(server_id):
     now_dt = datetime.now(TIMEZONE)
     with closing(get_conn()) as conn:
         conn.execute("BEGIN IMMEDIATE")
-        if _order_conflict(conn, server_id, scope="current", name=renter_name):
+        if _order_conflict(conn, server_id, scope="current", name=renter_name, email=renter_email):
+            return redirect(url_for("sales_orders"))
+        if nc_delivery.owner(conn, server_id, nc_orders.clock(sys.modules[__name__]).timestamp()):
+            flash("订单已绑定发货邮箱，请在订单管理核对。", "error")
             return redirect(url_for("sales_orders"))
         row = conn.execute("SELECT id, reset_day, reset_hour, reset_minute FROM servers WHERE id = ?", (server_id,)).fetchone()
         if not row:
@@ -7539,7 +7553,16 @@ def update_renter(server_id):
 @app.route("/servers/<int:server_id>/send-delivery-email", methods=["POST"])
 @login_required
 def send_delivery_email(server_id):
-    row = get_server(server_id)
+    with closing(get_conn()) as conn:
+        conn.execute("BEGIN")
+        if nc_delivery.owner(conn, server_id, nc_orders.clock(sys.modules[__name__]).timestamp()):
+            flash("该订单已绑定发货邮箱，请在订单管理核对发货状态。", "error")
+            return redirect(url_for("sales_orders"))
+        row = conn.execute("SELECT * FROM servers WHERE id=?", (server_id,)).fetchone()
+        latest_log = conn.execute(
+            "SELECT summary FROM job_logs WHERE server_id = ? ORDER BY id DESC LIMIT 1", (server_id,)
+        ).fetchone()
+        latest = (latest_log["summary"] if latest_log else "") or "暂无输出详情"
     if not row:
         flash("服务器不存在", "error")
         return redirect(url_for("details_page"))
@@ -7552,14 +7575,6 @@ def send_delivery_email(server_id):
     if monitor.delivery_pending(server_id):
         flash("请等待限速面板任务完成后再发货", "error")
         return redirect(url_for("details_page"))
-    latest = ""
-    with closing(get_conn()) as conn:
-        latest_log = conn.execute(
-            "SELECT summary FROM job_logs WHERE server_id = ? ORDER BY id DESC LIMIT 1",
-            (server_id,),
-        ).fetchone()
-        latest = (latest_log["summary"] if latest_log else "") or "暂无输出详情"
-
     subject = f"[服务器发货] {row['name']}"
     body = monitor.summary(row, latest, delivery=True)
 
@@ -7875,9 +7890,12 @@ def start_scheduler():
         executors={
             "default": ThreadPoolExecutor(1),  # 核心重任务串行，避免资源竞争
             "light": ThreadPoolExecutor(2),    # 轻量定时任务
+            "orders": ThreadPoolExecutor(1),  # 独立发货，不占用重置和巡检线程
             "sampling": ThreadPoolExecutor(1), # SCP流量采样独立线程池，不占用重置/轻任务线程
         },
     )
+    scheduler.add_job(nc_delivery.run, "cron", args=[sys.modules[__name__]], minute="*",
+                      max_instances=1, coalesce=True, executor="orders")
     scheduler.add_job(check_scheduled_reset_jobs, "cron", minute="*", max_instances=1, coalesce=True, executor="default")
     scheduler.add_job(check_lightweight_scheduled_jobs, "cron", minute="*", max_instances=1, coalesce=True, executor="light")
     scheduler.add_job(
