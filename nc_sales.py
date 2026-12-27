@@ -1,6 +1,6 @@
 """Read-only inventory and support lookups. No order processing, delivery or customer messaging."""
 from contextlib import closing
-from datetime import datetime, timedelta
+from datetime import datetime
 from html import unescape
 import json
 from pathlib import Path
@@ -8,6 +8,7 @@ import re
 import sqlite3
 
 from flask import Blueprint, abort, jsonify, render_template, request
+import nc_orders
 import nc_support as support
 from tenant_guides import seed
 
@@ -32,33 +33,21 @@ def knowledge(panel):
 def inventory(panel, now, prices):
     # No SELECT * or credential decryption. Held rows only contribute to a count.
     with readonly(panel.DB_PATH) as db:
-        rows = db.execute("""
-            SELECT coalesce(g.id,0) AS gid, coalesce(nullif(trim(g.name),''),'未分组') AS model,
-                   s.reset_day,s.reset_hour,s.reset_minute,s.is_rented,s.is_renewed,s.renew_until_date,
-                   (s.next_rent_status IN ('reserved','confirmed') OR trim(s.reserved_renter_name)<>'' OR trim(s.reserved_renter_email)<>''
-                    OR (s.pending_delivery_at<>'' AND s.pending_delivery_done=0)
-                    OR EXISTS (SELECT 1 FROM task_queue q WHERE q.server_id=s.id
-                               AND q.status IN ('queued','running','retrying'))
-                    OR EXISTS (SELECT 1 FROM monitor_tasks m WHERE m.server_id=s.id
-                               AND m.status IN ('queued','running','retrying'))) AS held
-              FROM servers s LEFT JOIN server_groups g ON g.id=s.server_group_id
-              ORDER BY g.sort_order, g.id
-        """).fetchall()
+        db.execute('BEGIN')
+        rows = nc_orders.rows(db)
+        active = nc_orders.locks(db, now)
     groups = {}
     totals = dict(stock=0, future=0, held=0)
     for row in rows:
         gid = row['gid']
         group = groups.setdefault(gid, dict(group_id=gid, model=row['model'], price=prices.get(str(gid), ''),
                                              stock={}, future={}))
-        if row['held'] or row['is_renewed'] or panel.is_before_renew_until(row, now):
+        start, end = period = nc_orders.period(panel, row, now)
+        if nc_orders.unavailable(panel, row, now) or nc_orders.blocked(
+                active, row['id'], (start or now).timestamp(), end.timestamp()):
             totals['held'] += 1
             continue
-        reset = panel.build_effective_reset_datetime(row, now)
-        if row['is_rented']:
-            kind = 'future'
-            period = (reset, panel.build_server_reset_datetime(row, reset + timedelta(minutes=1)))
-        else:
-            kind, period = 'stock', (None, reset)
+        kind = 'future' if start else 'stock'
         slots = group[kind]
         slots[period] = slots.get(period, 0) + 1
         totals[kind] += 1
@@ -275,6 +264,7 @@ def context(panel, include_inventory=True):
 
 def install(panel, names):
     support.install(panel)
+    nc_orders.install(panel)
     api = Blueprint('sales_api', __name__, url_prefix='/api/v1/sales')
     quota = support.Quota()
 

@@ -1,0 +1,119 @@
+{% extends "base.html" %}
+{% set title = '订单管理' %}
+{% set active = 'sales' %}
+{% block content %}
+<style>
+#orders{line-height:1.6;overflow-wrap:anywhere}
+#orders .bar,#orders .tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+#orders .bar{justify-content:space-between}
+#orders h1,#orders h2{margin:0}
+#orders h1{font-size:25px}
+#orders h2{font-size:18px}
+#orders small,#orders .sub{font-size:13px;color:var(--muted);display:block}
+#orders .panel{margin:16px 0}
+#orders .fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:14px 0}
+#orders label{display:block;margin:0;min-width:0}
+#orders label input:not([type=checkbox]),#orders label select{width:100%;margin-top:4px}
+#orders label.slot{grid-column:span 2}
+#orders .filter input{flex:1;min-width:150px}
+#orders .filter select{width:auto}
+#orders .item{padding:18px 0;border-top:1px solid var(--border);display:grid;grid-template-columns:1fr 1.2fr 1fr;gap:18px}
+#orders .tag{display:inline-block;padding:2px 10px;background:var(--primary-soft);color:var(--primary);border-radius:8px;font-size:13px;margin-right:6px}
+#orders .item strong{display:block;margin:6px 0}
+#orders .item form{display:grid;gap:8px;align-content:start}
+#orders .item label{font-size:14px;display:flex;gap:6px;align-items:center}
+#orders input[type=checkbox]{width:16px;height:16px;margin:0;flex-shrink:0}
+#orders details summary{cursor:pointer;color:var(--primary);font-size:14px}
+#orders .item button{padding:7px 12px}
+#orders .results{margin:16px 0}
+@media(max-width:850px){ #orders .fields{grid-template-columns:repeat(2,minmax(0,1fr))}#orders .item{grid-template-columns:1fr;gap:12px}}
+@media(max-width:520px){ #orders .fields{grid-template-columns:100%}#orders label.slot{grid-column:auto}#orders .filter input{flex-basis:100%}}
+</style>
+<div id="orders">
+  <header class="bar">
+    <div><h1>订单管理</h1><small>北京时间 {{ stamp(now) }} · 每单一台</small></div>
+    <div class="tools"><a class="button-link secondary" href="{{ url_for('sales_desk') }}">销售与客服</a>
+      <a class="button-link secondary" href="{{ url_for('rentals_page') }}">出租管理</a></div>
+  </header>
+  <section class="panel">
+    <div class="bar"><h2>新建订单</h2><small>可选 {{ choices|length }} 个档期</small></div>
+    {% if choices %}
+    <form action="{{ url_for('sales_orders') }}" method="post" autocomplete="off">
+      {{ csrf_input() }}
+      <div class="fields">
+        <label>销售渠道<select name="channel">{% for channel in channels %}<option>{{ channel }}</option>{% endfor %}</select></label>
+        <label>店铺 ID<input name="shop" required maxlength="80" placeholder="固定使用同一店铺编号"></label>
+        <label>订单号<input name="number" required maxlength="80" placeholder="平台原始订单号"></label>
+        <label>买家 ID<input name="buyer" required maxlength="80" placeholder="平台用户 ID，勿填昵称"></label>
+        <label>客户备注名（选填）<input name="alias" maxlength="36" placeholder="仅供识别"></label>
+        <label>成交金额（元，选填）<input name="amount" type="number" min="0" step=".01" max="99999999.99" placeholder="按实际订单填写"></label>
+        <label class="slot">服务器与档期<select name="slot" required>
+          <option value="">选择现货或预订档期</option>
+          {% for key,o in choices.items() %}<option value="{{ key }}">{{ o.title }}</option>{% endfor %}
+        </select></label>
+        <div style="align-self:end"><button type="submit" name="action" value="create">创建并锁定库存</button></div>
+      </div>
+      <small>按渠道、店铺 ID 和买家 ID 绑定客户。最多锁定 15 分钟，遇到重置提前释放。请在平台核实付款，本页不会收款或发送邮件。</small>
+    </form>
+    {% else %}<p>暂无可锁定档期。请核对已有订单、出租记录和进行中的任务。</p>{% endif %}
+  </section>
+  <section class="panel">
+    <div class="bar"><h2>订单记录{% if filters.customer %} · 客户 #{{ filters.customer }}{% endif %}</h2>
+      <a href="{{ url_for('sales_orders') }}">查看全部</a></div>
+    <form class="tools filter results" method="get" action="{{ url_for('sales_orders') }}">
+      {% if filters.customer %}<input type="hidden" name="customer" value="{{ filters.customer }}">{% endif %}
+      <input name="q" aria-label="搜索订单" value="{{ filters.q }}" maxlength="100" placeholder="订单号、买家 ID、备注名、店铺或服务器">
+      <select name="state" aria-label="订单状态"><option value="">全部状态</option>
+        {% for k,v in states.items() %}<option value="{{ k }}" {% if filters.state==k %}selected{% endif %}>{{ v }}</option>{% endfor %}
+      </select>
+      <button class="secondary">查询</button>
+    </form>
+    {% for o in orders %}
+    <article class="item">
+      <div>
+        <span class="tag">{{ states[o.effective] }}</span>#{{ o.id }} · {{ o.channel }} / {{ o.shop }}
+        <strong>{{ o.number }}{% if o.cents is not none %} · ¥{{ o.cents//100 }}.{{ '%02d'|format(o.cents%100) }}{% endif %}</strong>
+        <a href="{{ url_for('sales_orders',customer=o.customer_id) }}">{{ o.label }}</a>
+        <small>买家 ID　{{ o.buyer }}</small>
+        <small>创建于 {{ stamp(o.created) }}</small>
+      </div>
+      <div>
+        <span class="tag">{{ '现货' if o.kind=='stock' else '预订' }}</span>{{ o.model }}
+        <strong>{{ o.machine }} #{{ o.server_id }}</strong>
+        <small>起　{{ stamp(o.starts) }}</small><small>止　{{ stamp(o.ends) }}</small>
+      </div>
+      <div>
+        {% if o.effective=='held' %}
+          <strong>锁定至 {{ stamp(o.expires)[5:] }}</strong>
+          <form method="post" action="{{ url_for('sales_orders') }}">
+            {{ csrf_input() }}<input type="hidden" name="id" value="{{ o.id }}">
+            <label><input name="paid" type="checkbox" value="1" required>已核对买家、档期和付款</label>
+            <div class="tools"><button name="action" value="confirm">确认订单</button>
+              <button name="action" value="cancel" class="secondary" formnovalidate>取消锁定</button></div>
+          </form>
+        {% else %}
+          {% if o.confirmed_at %}<small>确认于 {{ stamp(o.confirmed_at) }}</small>{% endif %}
+          {% if o.closed_at %}<small>操作于 {{ stamp(o.closed_at) }}</small>{% endif %}
+          {% if o.effective=='expired' %}<small>释放于 {{ stamp(o.expires) }}</small>{% endif %}
+          {% if o.effective=='confirmed' %}
+            <small>已同步{{ '当前租户' if o.kind=='stock' else '预订租户' }}，交付请到出租管理核对。</small>
+            <details><summary>提前结束订单保护</summary>
+              <form method="post" action="{{ url_for('sales_orders') }}">
+                {{ csrf_input() }}<input type="hidden" name="id" value="{{ o.id }}">
+                <label><input type="checkbox" name="ack" value="1" required>已核对退租。出租或预订记录将保留，需另行处理。</label>
+                <button class="secondary" name="action" value="close">结束保护</button>
+              </form>
+            </details>
+          {% endif %}
+        {% endif %}
+      </div>
+    </article>
+    {% else %}<p class="sub">暂无符合条件的订单。</p>{% endfor %}
+    <div class="bar">
+      {% if page>1 %}<a href="{{ url_for('sales_orders',page=page-1,**filters) }}">上一页</a>{% endif %}
+      <small>第 {{ page }} 页</small>
+      {% if more %}<a href="{{ url_for('sales_orders',page=page+1,**filters) }}">下一页</a>{% endif %}
+    </div>
+  </section>
+</div>
+{% endblock %}

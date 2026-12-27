@@ -2,6 +2,7 @@ import sys
 from monitor_tasks import Monitor
 import delivery_template
 import tenant_portal
+import nc_orders
 import json
 import logging
 import os
@@ -893,6 +894,7 @@ def init_db():
             if new_url and new_url != old_url:
                 conn.execute(f"UPDATE global_config SET {column} = ? WHERE id = 1", (new_url,))
         monitor.schema(conn)
+        nc_orders.schema(conn)
         migrate_plaintext_credentials(conn)
         conn.commit()
 
@@ -2668,6 +2670,8 @@ def list_detail_rows():
 
 def export_backup_payload():
     with closing(get_conn()) as conn:
+        conn.execute("BEGIN")
+        sales_backup = nc_orders.backup(conn)
         monitor_backup = monitor.backup(conn)
         servers = [dict(row) for row in conn.execute("SELECT * FROM servers ORDER BY sort_order ASC, id ASC").fetchall()]
         logs = [dict(row) for row in conn.execute("SELECT * FROM job_logs ORDER BY id").fetchall()]
@@ -2697,6 +2701,7 @@ def export_backup_payload():
         "servers": servers,
         "job_logs": logs,
         "monitor": monitor_backup,
+        "sales_orders": sales_backup,
         "task_queue": queued_tasks,
         "notification_batches": notification_batches,
         "notification_batch_items": notification_batch_items,
@@ -2735,6 +2740,7 @@ def restore_backup_payload(payload):
     ]
 
     with closing(get_conn()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
         if conn.execute("SELECT 1 FROM monitor_tasks WHERE status IN ('queued','running','retrying')").fetchone():
             raise ValueError("请等待限速任务完成后恢复备份")
         conn.execute("DELETE FROM monitor_tasks")
@@ -2982,6 +2988,7 @@ def restore_backup_payload(payload):
                 ),
             )
         monitor.restore(conn, payload.get("monitor") or {})
+        nc_orders.restore(conn, payload.get("sales_orders"), nc_orders.clock(sys.modules[__name__]))
         conn.commit()
     configure_detailed_logging(
         bool(int(global_cfg.get("detailed_log_enabled", 0) or 0)),
@@ -3139,7 +3146,16 @@ def format_public_stock_day_label(target_dt, now_dt, section="in_stock"):
 
 def _build_public_inventory_server_rows(now_dt=None):
     now_dt = now_dt or datetime.now(TIMEZONE)
-    rows = list_servers()
+    with closing(get_conn()) as conn:
+        conn.execute("BEGIN")
+        rows = conn.execute("""
+            SELECT s.id,s.name,s.ip,s.server_group_id,s.reset_day,s.reset_hour,s.reset_minute,
+                   s.is_rented,s.is_renewed,s.renew_until_date,s.reserved_renter_name,
+                   g.name AS group_name,g.description AS group_description
+            FROM servers s LEFT JOIN server_groups g ON g.id=s.server_group_id
+            ORDER BY s.sort_order,s.id
+        """).fetchall()
+        active = nc_orders.locks(conn, now_dt)
     in_stock = []
     reservable = []
     for row in rows:
@@ -3149,7 +3165,10 @@ def _build_public_inventory_server_rows(now_dt=None):
         item["group_id"] = int(item.get("server_group_id") or 0)
         item["group_name"] = (item.get("group_name") or "未分组").strip() or "未分组"
         item["group_description"] = (item.get("group_description") or "").strip() or "无"
-        next_reset = build_effective_reset_datetime(item, now_dt)
+        start, end = nc_orders.period(sys.modules[__name__], row, now_dt)
+        if nc_orders.blocked(active, row["id"], (start or now_dt).timestamp(), end.timestamp()):
+            continue
+        next_reset = start or end
         item["next_reset_text"] = format_reset_datetime_text(next_reset)
         item["usable_until_text"] = f"现在租用，可用到 {item['next_reset_text']}（北京时间）"
 
@@ -3160,7 +3179,7 @@ def _build_public_inventory_server_rows(now_dt=None):
         has_reserved = bool(str(item.get("reserved_renter_name") or "").strip())
         if int(item.get("is_renewed") or 0) == 0 and not has_reserved:
             start_dt = next_reset
-            end_dt = build_effective_reset_datetime(item, start_dt + timedelta(minutes=1))
+            end_dt = end
             item["book_window_text"] = f"可预订档期：{format_reset_datetime_text(start_dt)} ~ {format_reset_datetime_text(end_dt)}（北京时间）"
             reservable.append(item)
 
@@ -5946,7 +5965,7 @@ def detailed_request_log(response):
         "http_request",
         method=request.method,
         path=request.path,
-        query="" if request.blueprint == "sales_api" else request.query_string.decode("utf-8", errors="ignore"),
+        query="" if request.blueprint == "sales_api" or request.endpoint == "sales_orders" else request.query_string.decode("utf-8", errors="ignore"),
         endpoint=request.endpoint,
         status=response.status_code,
         duration_ms=duration_ms,
@@ -6648,12 +6667,21 @@ def send_manual_renew_notice_email(server_id):
     return redirect(url_for("rentals_page"))
 
 
+def _order_conflict(conn, server_id=None, **kwargs):
+    if nc_orders.conflicts(conn, nc_orders.clock(sys.modules[__name__]), server_id, **kwargs):
+        flash("服务器或档期已有销售订单保护，请先在订单管理核对。", "error")
+        return True
+    return False
+
+
 @app.post("/rentals/<int:server_id>/next-status")
 @login_required
 def update_rental_next_status(server_id):
     status = _normalize_next_rent_status(request.form.get("next_rent_status"))
     with closing(get_conn()) as conn:
         conn.execute("BEGIN IMMEDIATE")
+        if _order_conflict(conn, server_id, scope="next"):
+            return redirect(url_for("sales_orders"))
         row = conn.execute(
             "SELECT id, name, renter_name, reserved_renter_name, renew_until_date FROM servers WHERE id = ?",
             (server_id,),
@@ -6702,6 +6730,9 @@ def update_rental_reservation(server_id):
     reserved_name = (request.form.get("reserved_renter_name") or "").strip()
     reserved_email = (request.form.get("reserved_renter_email") or "").strip()
     with closing(get_conn()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if _order_conflict(conn, server_id, scope="next", name=reserved_name):
+            return redirect(url_for("sales_orders"))
         row = conn.execute("SELECT id, name FROM servers WHERE id = ?", (server_id,)).fetchone()
         if not row:
             flash("服务器不存在", "error")
@@ -7181,6 +7212,9 @@ def update_server_group(group_id):
 @login_required
 def delete_server_group(group_id):
     with closing(get_conn()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if _order_conflict(conn, group=group_id):
+            return redirect(url_for("sales_orders"))
         conn.execute("UPDATE servers SET server_group_id = NULL WHERE server_group_id = ?", (group_id,))
         conn.execute("DELETE FROM server_groups WHERE id = ?", (group_id,))
         conn.commit()
@@ -7210,6 +7244,9 @@ def add_server():
         return redirect(url_for("settings_page"))
 
     with closing(get_conn()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if _order_conflict(conn, address=form["ip"].strip()):
+            return redirect(url_for("sales_orders"))
         sort_order_input = (form.get("sort_order") or "").strip()
         try:
             sort_order = int(sort_order_input) if sort_order_input else get_next_sort_order(conn)
@@ -7282,6 +7319,14 @@ def update_server(server_id):
         flash("请等待限速面板任务结束后再修改服务器", "error")
         return redirect(url_for("settings_page"))
     with closing(get_conn()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if _order_conflict(conn,
+                server_id, address=form["ip"].strip(), name=(form.get("renter_name") or "").strip(),
+                email=(form.get("renter_email") or "").strip(),
+                edits=dict(ip=form["ip"].strip(), name=form["name"].strip(), reset_day=reset_day,
+                           reset_hour=reset_hour, reset_minute=reset_minute, server_group_id=server_group_id or 0,
+                           auto_reset=int(form.get("auto_reset") == "on"))):
+            return redirect(url_for("sales_orders"))
         original = conn.execute("SELECT ip,traffic_sample_interval_minutes FROM servers WHERE id=?", (server_id,)).fetchone()
         if original and original["ip"] != form["ip"].strip():
             monitor.reset(conn, server_id)
@@ -7339,6 +7384,9 @@ def delete_server(server_id):
         flash("请等待限速面板任务结束后再删除服务器", "error")
         return redirect(url_for("settings_page"))
     with closing(get_conn()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if _order_conflict(conn, server_id):
+            return redirect(url_for("sales_orders"))
         monitor.reset(conn, server_id)
         conn.execute("DELETE FROM servers WHERE id = ?", (server_id,))
         conn.execute("DELETE FROM job_logs WHERE server_id = ?", (server_id,))
@@ -7353,6 +7401,8 @@ def delete_server(server_id):
 def toggle_renew(server_id):
     with closing(get_conn()) as conn:
         conn.execute("BEGIN IMMEDIATE")
+        if _order_conflict(conn, server_id, scope="next"):
+            return redirect(url_for("sales_orders"))
         row = conn.execute(
             "SELECT is_renewed, name, next_rent_status, renew_until_date FROM servers WHERE id = ?",
             (server_id,),
@@ -7401,6 +7451,8 @@ def set_renew_until(server_id):
         return redirect(url_for("details_page"))
     with closing(get_conn()) as conn:
         conn.execute("BEGIN IMMEDIATE")
+        if _order_conflict(conn, server_id, scope="next"):
+            return redirect(url_for("sales_orders"))
         row = conn.execute("SELECT id, name, next_rent_status FROM servers WHERE id = ?", (server_id,)).fetchone()
         if not row:
             flash("服务器不存在", "error")
@@ -7465,6 +7517,9 @@ def update_renter(server_id):
     renter_email = (request.form.get("renter_email") or "").strip()
     now_dt = datetime.now(TIMEZONE)
     with closing(get_conn()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if _order_conflict(conn, server_id, scope="current", name=renter_name):
+            return redirect(url_for("sales_orders"))
         row = conn.execute("SELECT id, reset_day, reset_hour, reset_minute FROM servers WHERE id = ?", (server_id,)).fetchone()
         if not row:
             flash("服务器不存在", "error")
@@ -7524,6 +7579,9 @@ def send_delivery_email(server_id):
 @login_required
 def toggle_rent(server_id):
     with closing(get_conn()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if _order_conflict(conn, server_id):
+            return redirect(url_for("sales_orders"))
         row = conn.execute("SELECT is_rented FROM servers WHERE id = ?", (server_id,)).fetchone()
         if not row:
             flash("服务器不存在", "error")
