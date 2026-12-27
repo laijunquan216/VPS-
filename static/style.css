@@ -2372,3 +2372,20 @@ details > :not(summary) {
 
   #nc-dialog { padding: 15px; }
 }
+
+.server-column { display: grid; gap: 14px; min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.server-column > h3 { margin: 0; font-size: 14px; color: var(--text-secondary); }
+#delivery-template { scroll-margin-top: 140px; }
+.delivery-fields { display: flex; flex-wrap: wrap; gap: 6px; margin: 16px 0; }
+.delivery-fields button { font-size: 12px; min-height: 32px; padding: 6px 10px; }
+.delivery-layout { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.delivery-layout > * { display: flex; flex-direction: column; gap: 8px; min-width: 0; font-size: 13px; font-weight: 600; }
+.delivery-layout textarea, #delivery-preview {
+  flex: 1; width: 100%; margin: 0; padding: 14px; font: 13px/1.6 ui-monospace, monospace;
+  overflow-wrap: anywhere; white-space: pre-wrap; max-height: 540px; overflow: auto;
+}
+#delivery-feedback { font-size: 13px; color: var(--text-secondary); }
+@media (max-width: 800px) {
+  .delivery-layout { grid-template-columns: minmax(0, 1fr); }
+  .delivery-layout textarea { flex: auto; }
+}

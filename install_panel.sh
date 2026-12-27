@@ -97,7 +97,7 @@ fi
 install_python_venv_deps
 
 mkdir -p "$APP_DIR"
-cp -f app.py monitor_tasks.py monitor_deploy.py monitor_remote.py requirements.txt "$APP_DIR"/
+cp -f app.py delivery_template.py monitor_tasks.py monitor_deploy.py monitor_remote.py requirements.txt "$APP_DIR"/
 mkdir -p "$APP_DIR/templates" "$APP_DIR/static"
 cp -f templates/*.html "$APP_DIR/templates/"
 cp -f static/style.css static/monitor.js "$APP_DIR/static/"

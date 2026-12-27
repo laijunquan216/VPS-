@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 from flask import flash, jsonify, redirect, request, url_for
 
 import monitor_deploy as remote
+import delivery_template as delivery_text
 
 ACTIONS = {"deploy", "install", "inject", "sync", "check", "restart", "update", "uninstall"}
 ACTIVE = "('queued','running','retrying')"
@@ -61,10 +62,16 @@ class Monitor:
         db.execute("""CREATE TABLE IF NOT EXISTS monitor_settings(
             id INTEGER PRIMARY KEY, url TEXT DEFAULT '', auto INTEGER DEFAULT 0,
             delivery INTEGER DEFAULT 0, port INTEGER DEFAULT 0, retries INTEGER DEFAULT 2)""")
+        self.panel.ensure_column(db, "monitor_settings", "delivery_template TEXT DEFAULT ''")
         db.execute("INSERT OR IGNORE INTO monitor_settings(id) VALUES(1)")
         db.execute("""CREATE TABLE IF NOT EXISTS monitor_deployments(
             server_id INTEGER PRIMARY KEY, ip TEXT, port INTEGER, password TEXT,
             key_id INTEGER, report TEXT, checked TEXT, fingerprint TEXT)""")
+        self.panel.ensure_column(db, "monitor_deployments", "previous_interval INTEGER")
+        # One-time migration for existing installations; never reapply on restart.
+        for dep in db.execute("""SELECT m.server_id FROM monitor_deployments m JOIN servers s
+                                  ON s.id=m.server_id AND s.ip=m.ip WHERE m.previous_interval IS NULL""").fetchall():
+            self.enable_sampling(db, dep[0])
         db.execute("""CREATE TABLE IF NOT EXISTS monitor_tasks(
             id INTEGER PRIMARY KEY AUTOINCREMENT, server_id INTEGER, ip TEXT, action TEXT,
             status TEXT, message TEXT, attempt INTEGER DEFAULT 0, port INTEGER,
@@ -90,7 +97,22 @@ class Monitor:
         db.execute("""UPDATE controlled_api_keys SET revoked_at=? WHERE id=?
                    AND monitor_server_id=? AND revoked_at IS NULL""", (self.now(), key, sid))
 
+    @staticmethod
+    def enable_sampling(db, sid):
+        db.execute("""UPDATE monitor_deployments SET previous_interval=(
+                      SELECT traffic_sample_interval_minutes FROM servers WHERE id=?)
+                      WHERE server_id=? AND previous_interval IS NULL""", (sid, sid))
+        db.execute("UPDATE servers SET traffic_sample_interval_minutes=10 WHERE id=?", (sid,))
+
+    @staticmethod
+    def restore_sampling(db, sid):
+        db.execute("""UPDATE servers SET traffic_sample_interval_minutes=COALESCE((
+                      SELECT previous_interval FROM monitor_deployments
+                      WHERE server_id=servers.id AND ip=servers.ip),traffic_sample_interval_minutes)
+                      WHERE id=? AND traffic_sample_interval_minutes=10""", (sid,))
+
     def reset(self, db, sid):
+        self.restore_sampling(db, sid)
         db.execute("""UPDATE controlled_api_keys SET revoked_at=? WHERE monitor_server_id=?
                    AND revoked_at IS NULL""", (self.now(), sid))
         db.execute("DELETE FROM monitor_deployments WHERE server_id=?", (sid,))
@@ -112,14 +134,20 @@ class Monitor:
         lines.extend(["📊 Netcup 限速面板", f"管理地址: http://{ip}:{port}", "--------"])
         return "\n".join(lines)
 
+    def format_summary(self, row, base, port, template):
+        custom = delivery_text.format_delivery(template, row, base, port)
+        if custom:
+            return custom
+        return self.append_address(base, row["ip"], port) if port else base
+
     def summary(self, row, base, delivery=False):
         # Never decrypt a monitor credential to format the PT result or delivery email.
         with self.db() as db:
-            item = one(db, """SELECT port FROM monitor_deployments
-                       WHERE server_id=? AND ip=? AND
-                       (?=0 OR (SELECT delivery FROM monitor_settings WHERE id=1)=1)""",
-                       row["id"], row["ip"], int(delivery))
-        return self.append_address(base, row["ip"], item["port"]) if item else base
+            item = one(db, """SELECT m.port, c.delivery, c.delivery_template FROM monitor_settings c
+                       LEFT JOIN monitor_deployments m ON m.server_id=? AND m.ip=? WHERE c.id=1""",
+                       row["id"], row["ip"])
+        port = item.get("port") if not delivery or item.get("delivery") else None
+        return self.format_summary(row, base, port, item.get("delivery_template"))
 
     def delivery_pending(self, sid):
         with self.db() as db:
@@ -256,14 +284,19 @@ class Monitor:
                 key = job["pending_key"]
             if action == "uninstall":
                 self.revoke(db, sid, key)
+                self.restore_sampling(db, sid)
                 db.execute("DELETE FROM monitor_deployments WHERE server_id=?", (sid,))
                 message = "已卸载，保留配置和历史数据"
             else:
                 saved = self.panel.encrypt_credential(password) if report["password_ok"] else ""
                 fingerprint = report.pop("fingerprint")
                 db.execute("""INSERT OR REPLACE INTO monitor_deployments
-                    (server_id,ip,port,password,key_id,report,checked,fingerprint) VALUES(?,?,?,?,?,?,?,?)""",
-                    (sid, row["ip"], report["port"], saved, key, json.dumps(report), self.now(), fingerprint))
+                    (server_id,ip,port,password,key_id,report,checked,fingerprint,previous_interval)
+                    VALUES(?,?,?,?,?,?,?,?,?)""",
+                    (sid, row["ip"], report["port"], saved, key, json.dumps(report), self.now(),
+                     fingerprint, old.get("previous_interval")))
+                if not old or action in ("install", "deploy"):
+                    self.enable_sampling(db, sid)
                 message = "运行正常"
                 if not report["bound"]:
                     message = "已安装，待验证主控连接"
@@ -308,6 +341,22 @@ class Monitor:
 
     def routes(self):
         panel = self.panel
+
+        @panel.app.post("/delivery-template")
+        @panel.login_required
+        def delivery_template_settings():
+            value = request.form.get("template", "").replace("\r\n", "\n").strip()
+            preview = request.form.get("action") == "preview"
+            try:
+                delivery_text.validate(value)
+            except ValueError as exc:
+                return jsonify(error=str(exc)), 400
+            sample = delivery_text.render(value, delivery_text.EXAMPLE)
+            if not preview:
+                with self.db() as db:
+                    db.execute("UPDATE monitor_settings SET delivery_template=? WHERE id=1",
+                               ("" if value == delivery_text.DEFAULT else value,))
+            return jsonify(preview=sample, saved=not preview)
 
         @panel.app.post("/monitor/settings")
         @panel.login_required
@@ -373,6 +422,10 @@ class Monitor:
             db.execute("UPDATE monitor_settings SET url=?,auto=?,delivery=?,port=?,retries=? WHERE id=1",
                        (url, int(bool(cfg["auto"])), int(bool(cfg["delivery"])), parse_port(cfg["port"]),
                         min(5, max(0, int(cfg["retries"])))))
+            template = cfg.get("delivery_template")
+            if isinstance(template, str) and template:
+                db.execute("UPDATE monitor_settings SET delivery_template=? WHERE id=1",
+                           (delivery_text.validate(template),))
         for d in data.get("deployments", []):
             sid = int(d["server_id"])
             ip = str(ipaddress.IPv4Address(d["ip"]))
@@ -388,6 +441,11 @@ class Monitor:
                 (server_id,ip,port,password,key_id,report,checked,fingerprint) VALUES(?,?,?,?,?,?,?,?)""",
                 (sid, ip, parse_port(d["port"]), secret, key.get("id"), json.dumps(report),
                  d["checked"], d.get("fingerprint")))
+            if d.get("previous_interval") is None:
+                self.enable_sampling(db, sid)
+            else:
+                db.execute("UPDATE monitor_deployments SET previous_interval=? WHERE server_id=?",
+                           (max(0, min(1440, int(d["previous_interval"]))), sid))
         db.execute("""UPDATE controlled_api_keys SET revoked_at=? WHERE monitor_server_id IS NOT NULL
             AND revoked_at IS NULL AND NOT EXISTS (
               SELECT 1 FROM monitor_deployments m WHERE m.key_id=controlled_api_keys.id

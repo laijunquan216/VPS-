@@ -1,5 +1,6 @@
 import sys
 from monitor_tasks import Monitor
+import delivery_template
 import json
 import logging
 import os
@@ -6304,6 +6305,7 @@ def details_page():
     with monitor.db() as db:
         states = {m["server_id"]: m["status"] for m in db.execute(
             "SELECT server_id,status FROM monitor_tasks WHERE id IN (SELECT MAX(id) FROM monitor_tasks GROUP BY server_id)")}
+        template = db.execute("SELECT delivery_template FROM monitor_settings WHERE id=1").fetchone()[0]
         installed = {(m["server_id"], m["ip"]): m["port"]
                      for m in db.execute("SELECT server_id,ip,port FROM monitor_deployments")}
     now_dt = datetime.now(TIMEZONE)
@@ -6339,8 +6341,7 @@ def details_page():
         item["monitor_active"] = state in ("queued", "running", "retrying")
         item["monitor_label"] = (" · 执行中" if item["monitor_active"] else " · 异常" if state == "failed"
                                  else " · 已安装" if monitor_port else "")
-        if monitor_port:
-            item["summary"] = monitor.append_address(item.get("summary"), item["ip"], monitor_port)
+        item["summary"] = monitor.format_summary(item, item.get("summary"), monitor_port, template)
         normalized_rows.append(item)
 
     rented_rows = [r for r in normalized_rows if r["is_rented"]]
@@ -6537,6 +6538,8 @@ def settings_page():
     return render_template(
         "settings.html",
         monitor_cfg=monitor.settings(),
+        delivery_default=delivery_template.DEFAULT,
+        delivery_fields=list(delivery_template.EXAMPLE),
         servers=list_servers(),
         logs_grouped=list_logs_grouped_by_server(),
         global_cfg=global_cfg,
@@ -7270,9 +7273,13 @@ def update_server(server_id):
         flash("请等待限速面板任务结束后再修改服务器", "error")
         return redirect(url_for("settings_page"))
     with closing(get_conn()) as conn:
-        original = conn.execute("SELECT ip FROM servers WHERE id=?", (server_id,)).fetchone()
+        original = conn.execute("SELECT ip,traffic_sample_interval_minutes FROM servers WHERE id=?", (server_id,)).fetchone()
         if original and original["ip"] != form["ip"].strip():
             monitor.reset(conn, server_id)
+            if traffic_sample_interval_minutes == original["traffic_sample_interval_minutes"] == 10:
+                traffic_sample_interval_minutes = conn.execute(
+                    "SELECT traffic_sample_interval_minutes FROM servers WHERE id=?", (server_id,)
+                ).fetchone()[0]
         raw_ssh_password = form.get("ssh_password") or ""
         if raw_ssh_password:
             stored_ssh_password = encrypt_credential(raw_ssh_password)

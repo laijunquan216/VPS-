@@ -1,0 +1,78 @@
+<section class="panel" id="delivery-template">
+  <div class="section-head">
+    <h2>发货模板</h2>
+    <button type="button" class="secondary" id="delivery-reset">恢复默认模板</button>
+  </div>
+  <p class="hint">保存后用于服务器详情、一键复制及手动和自动发货。限速地址是否随邮件发送，仍由上方开关控制。</p>
+  <form method="post" action="/delivery-template" id="delivery-editor">
+    {{ csrf_input() }}
+    <div class="delivery-fields">
+      {% for key in delivery_fields %}
+        <button class="secondary" type="button" data-insert="{{ key }}">{{ key }}</button>
+      {% endfor %}
+    </div>
+    <div class="delivery-layout">
+      <label>编辑内容
+        <textarea name="template" maxlength="5000" required spellcheck="false" rows="17">{{ monitor_cfg.delivery_template or delivery_default }}</textarea>
+      </label>
+      <div>发货预览 · 示例数据
+        <pre id="delivery-preview"></pre>
+      </div>
+    </div>
+    <p class="hint">点击变量插入到光标位置。[[ 和 ]] 之间为可选段，缺少任一变量时整段隐藏。请用变量代替真实密码。</p>
+    <div class="button-row">
+      <button type="submit">保存发货模板</button>
+      <span role="status" aria-live="polite" id="delivery-feedback"></span>
+    </div>
+  </form>
+</section>
+<script>
+(() => {
+  const form = document.getElementById('delivery-editor');
+  const input = form.elements.template;
+  const preview = document.getElementById('delivery-preview');
+  const feedback = document.getElementById('delivery-feedback');
+  const save = form.querySelector('[type=submit]');
+  let timer, version = 0;
+  async function render(commit) {
+    clearTimeout(timer);
+    const id = ++version;
+    const body = new FormData(form);
+    body.set('action', commit ? 'save' : 'preview');
+    if (commit) save.disabled = true;
+    try {
+      const response = await panelFetch(form.action, {method:'POST', body});
+      if (response.redirected) throw Error('请重新登录');
+      const data = await response.json();
+      if (!response.ok) throw Error(data.error || '模板校验失败');
+      if (id !== version) return;
+      preview.textContent = data.preview;
+      if (data.saved) feedback.textContent = '发货模板已保存';
+    } catch (error) {
+      if (id !== version) return;
+      preview.textContent = '请检查模板或网络连接';
+      feedback.textContent = error.message;
+    } finally {
+      if (commit) save.disabled = false;
+    }
+  }
+  function edit() {
+    version++;
+    feedback.textContent = '尚未保存';
+    clearTimeout(timer);
+    timer = setTimeout(() => render(false), 300);
+  }
+  form.querySelectorAll('[data-insert]').forEach(btn => btn.onclick = () => {
+    input.setRangeText('{' + btn.dataset.insert + '}', input.selectionStart, input.selectionEnd, 'end');
+    input.focus();
+    edit();
+  });
+  document.getElementById('delivery-reset').onclick = () => {
+    input.value = {{ delivery_default|tojson }};
+    edit();
+  };
+  input.addEventListener('input', edit);
+  form.addEventListener('submit', event => { event.preventDefault(); render(true); });
+  render(false);
+})();
+</script>

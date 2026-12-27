@@ -13,10 +13,11 @@
     <label>失败重试次数<input type="number" name="retries" value="{{ monitor_cfg.retries }}" min="0" max="5"></label>
     <label class="full inline"><input type="checkbox" name="auto" {% if monitor_cfg.auto %}checked{% endif %}> PT 部署成功后自动安装并注入本机专属密钥</label>
     <label class="full inline"><input type="checkbox" name="delivery" {% if monitor_cfg.delivery %}checked{% endif %}> 手动和自动发货邮件附带限速面板地址</label>
-    <p class="hint full">首次安装默认使用本次 Vertex 密码，仅监控，不执行删种或 RSS 修改。单独 DD 和 API 重装不触发安装。</p>
+    <p class="hint full">安装成功后仅将本机的 SCP 流量采样间隔设为 10 分钟。首次安装默认使用本次 Vertex 密码，仅监控，不执行删种或 RSS 修改。单独 DD 和 API 重装不触发安装。</p>
     <div><button type="submit">保存限速设置</button></div>
   </form>
 </section>
+{% include 'delivery_template.html' %}
 <section class="panel">
   <h2>服务器设置：全局任务（所有服务器共用）</h2>
   <form id="global-task-form" method="post" action="/global-tasks" class="settings-form-stack">

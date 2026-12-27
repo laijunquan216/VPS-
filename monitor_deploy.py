@@ -81,8 +81,9 @@ def execute(row, payload, fingerprint, progress):
                 port = int(result["port"])
                 if result.get("protocol") != 1 or not 1024 <= port <= 65535:
                     raise DeployError("protocol")
+                version = monitor_remote.PREVIOUS_VERSION if result.get("previous") else monitor_remote.VERSION
                 return dict({k: result.get(k) is True for k in FLAGS}, port=port,
-                            fingerprint=pin.fingerprint, version=monitor_remote.VERSION[:8])
+                            fingerprint=pin.fingerprint, version=version[:8])
             raise DeployError("protocol")
     except DeployError:
         raise

@@ -152,10 +152,15 @@
   </p>
   {% endif %}
   <div class="server-columns">
-    {% for row in unrented_rows + rented_rows %}
-      {{ render_server_card(row) }}
-    {% else %}
-      <p class="hint">暂无服务器</p>
+    {% for title, rows in [('未出租', unrented_rows), ('已出租', rented_rows)] %}
+      <section class="server-column">
+        <h3>{{ title }}（{{ rows|length }}）</h3>
+        {% for row in rows %}
+          {{ render_server_card(row) }}
+        {% else %}
+          <p class="hint">暂无{{ title }}服务器</p>
+        {% endfor %}
+      </section>
     {% endfor %}
   </div>
 </section>
@@ -330,14 +335,16 @@ async function copySummary(rowId) {
     pending = false;
     const offset = topbar.offsetHeight + 12;
     const rects = cards.map(card => card.getBoundingClientRect());
-    let i = rects.findIndex(rect => rect.bottom > offset);
-    if (i < 0) return;
     const selected = rects[links.indexOf(current)];
-    // Keep the clicked column highlighted when two cards share a row.
-    if (selected && selected.bottom > offset &&
-        (Math.abs(selected.top - rects[i].top) < 4 ||
-         (selected.top < innerHeight && innerHeight + scrollY >= document.documentElement.scrollHeight - 1))) return;
-    select(links[i]);
+    if (selected && selected.bottom > offset && (selected.top <= offset + 4 ||
+        (selected.top < innerHeight && innerHeight + scrollY >= document.documentElement.scrollHeight - 1))) return;
+    // Columns have independent lengths and card heights.
+    let nearest = -1;
+    rects.forEach((rect, i) => {
+      if (rect.bottom <= offset || rect.top >= innerHeight) return;
+      if (nearest < 0 || Math.abs(rect.top - offset) < Math.abs(rects[nearest].top - offset)) nearest = i;
+    });
+    if (nearest >= 0) select(links[nearest]);
   }
   function resize() {
     document.documentElement.style.setProperty('--server-offset', (topbar.offsetHeight + 12) + 'px');

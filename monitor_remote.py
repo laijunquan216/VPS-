@@ -13,16 +13,18 @@ import tempfile
 import time
 import urllib.request
 
-VERSION = "29451851129a6831e8301f3a4133bde5df47126d"
+PREVIOUS_VERSION = "29451851129a6831e8301f3a4133bde5df47126d"
+VERSION = "d2e1cfc8c83ecd3425076d22f06030a6fd048069"
 REPO = "laijunquan216/netcup-monitor-2"
 IMAGE = "ghcr.io/" + REPO + ":sha-" + VERSION
-DIGEST = "ghcr.io/" + REPO + "@sha256:d486b609842dcfa333cca2a3062f100b42baf913863cef31badc98413a629ea0"
+PREVIOUS_IMAGE = "ghcr.io/" + REPO + ":sha-" + PREVIOUS_VERSION
+DIGEST = "ghcr.io/" + REPO + "@sha256:a1ccf445b072aceb8781fcc3fd72e2e704015ec9696a5777c1a9f9a6102402b3"
 SOURCES = {
-    "app.py": "47ac7d0f9850ec35d32a6e969f2644eaeb3aa001067fffff78e99779d47610f2",
+    "app.py": "d2d0fe62e9a8fa5d06db5f6ba0fcf829937cba5c9fc9f6d759a99d50f1647520",
     "bootstrap.py": "b59c0e5a4089acee49bbd18b74aa015cc4fa2fafcf3d2241a184ebd3bcaf8a04",
     "Dockerfile": "1f12b56008e4094ee623a0cfe49365b2bd17e51c8454f0995edf538dd6f23373",
     "requirements.txt": "8da4f24266f29a25c90a382809b347cc44675aba96b73ec87b5966dc179cd6ef",
-    "templates/index.html": "ee10cdd2a5ea2b2b047ce6920e0dde10f9fefd8186d4000bd9055ed70838558b",
+    "templates/index.html": "07f4ff931ab9807b5543d12ce717fb15ba3b42f4b6ecbd9f2f83d4c8d1af668d",
 }
 NAME = "netcup-monitor"
 ROOT = Path("/root/netcup-monitor")
@@ -133,9 +135,9 @@ def existing():
     return actual, int(mapping[0]["HostPort"]), obj["State"]["Running"]
 
 
-def bootstrap(payload, live=False):
+def bootstrap(payload, live=False, image_name=IMAGE):
     cmd = (["docker", "exec", "-i", NAME] if live else
-           ["docker", "run", "--rm", "-i", "-v", str(DATA) + ":/app/data", IMAGE])
+           ["docker", "run", "--rm", "-i", "-v", str(DATA) + ":/app/data", image_name])
     try:
         result = subprocess.run(cmd + ["python", "app.py", "bootstrap"], text=True,
                                 input=json.dumps(payload), stdout=subprocess.PIPE,
@@ -168,12 +170,15 @@ def apply(payload):
     stage("inspect")
     manage = action in ("deploy", "install", "update", "sync", "inject")
     compose = dependencies() if manage else None
+    use_previous = False
     old = existing()
     if not old and action not in ("deploy", "install"):
         raise Failure("missing")
     if old:
         prior_image, port, running = old
-        if prior_image != IMAGE and action != "update":
+        # Keep checks, restarts and key/config changes usable on the previous release.
+        use_previous = prior_image == PREVIOUS_IMAGE and action not in ("deploy", "install", "update")
+        if prior_image not in (IMAGE, PREVIOUS_IMAGE) and action != "update":
             raise Failure("legacy")
         if action == "uninstall":
             run("docker", "rm", "-f", NAME)
@@ -182,11 +187,12 @@ def apply(payload):
             if action == "restart":
                 run("docker", "restart", NAME)
             healthy()
-            return dict(bootstrap(dict(payload, action="check"), live=True), port=port)
+            return dict(bootstrap(dict(payload, action="check"), live=True), port=port, previous=use_previous)
     else:
         port = choose_port(payload["port"])
     stage("image")
-    image()
+    if not use_previous:
+        image()
     DATA.mkdir(mode=0o700, parents=True, exist_ok=True)
     if action == "update" and not CONFIG.is_file():
         raise Failure("config")
@@ -211,9 +217,9 @@ def apply(payload):
         if action == "update":
             # Explicit upgrade of an existing install must preserve its login and history.
             payload = dict(payload, action="install")
-        report = bootstrap(payload)
+        report = bootstrap(payload, image_name=PREVIOUS_IMAGE) if use_previous else bootstrap(payload)
         stage("start")
-        service = {"image": IMAGE, "container_name": NAME, "restart": "unless-stopped",
+        service = {"image": PREVIOUS_IMAGE if use_previous else IMAGE, "container_name": NAME, "restart": "unless-stopped",
                    "network_mode": "bridge",
                    "ports": [f"{port}:5000"], "volumes": [str(DATA) + ":/app/data"],
                    "environment": {"TZ": "Asia/Shanghai"}}
@@ -234,7 +240,7 @@ def apply(payload):
                 raise Failure("master")
         if renamed:
             run("docker", "rm", previous, optional=True)
-        return dict(report, port=port)
+        return dict(report, port=port, previous=use_previous)
     except Exception:
         stage("rollback")
         if started:

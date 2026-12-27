@@ -211,6 +211,82 @@ class PanelTest(unittest.TestCase):
             self.assertEqual(result.json["error"], "csrf_origin_check_failed")
         self.assertEqual(self.c.get("/api/controlled-api-keys").json["keys"], [])
 
+    def test_install_sampling_is_scoped_and_reversible(self):
+        with self.m.db() as db:
+            db.execute("UPDATE global_config SET traffic_sample_interval_minutes=240")
+            db.execute("""INSERT INTO servers(name,ip,ssh_port,ssh_user,ssh_password,reset_day)
+                          VALUES('other','192.0.2.8',22,'root','',24)""")
+        self.job("deploy")
+        self.assertEqual(self.app.get_server(1)["traffic_sample_interval_minutes"], 10)
+        self.assertEqual(self.app.get_server(2)["traffic_sample_interval_minutes"], 0)
+        self.assertEqual(self.app.get_global_config()["traffic_sample_interval_minutes"], 240)
+        with self.m.db() as db:
+            db.execute("UPDATE servers SET last_traffic_sample_attempt_at='2026-01-01 01:00:00'")
+        with patch.object(self.app, "refresh_server_traffic_via_scp") as refresh:
+            self.app.refresh_all_traffic_data_via_scp(self.app.datetime(2026, 1, 1, 1, 9))
+            refresh.assert_not_called()
+            self.app.refresh_all_traffic_data_via_scp(self.app.datetime(2026, 1, 1, 1, 10))
+            self.assertEqual([call.args[0]["id"] for call in refresh.call_args_list], [1])
+        self.job("check")
+        self.job("uninstall")
+        self.assertEqual(self.app.get_server(1)["traffic_sample_interval_minutes"], 0)
+
+    def test_sampling_migration_and_override(self):
+        self.job("install")
+        self.assertEqual(self.app.get_server(1)["traffic_sample_interval_minutes"], 10)
+        with self.m.db() as db:
+            db.execute("UPDATE monitor_deployments SET previous_interval=NULL")
+            db.execute("UPDATE servers SET traffic_sample_interval_minutes=50")
+        self.app.init_db()
+        self.assertEqual(self.app.get_server(1)["traffic_sample_interval_minutes"], 10)
+        self.job("uninstall")
+        self.assertEqual(self.app.get_server(1)["traffic_sample_interval_minutes"], 50)
+        self.job("deploy")
+        with self.m.db() as db:
+            db.execute("UPDATE servers SET traffic_sample_interval_minutes=15")
+        self.app.init_db()
+        self.job("update")
+        self.job("uninstall")
+        self.assertEqual(self.app.get_server(1)["traffic_sample_interval_minutes"], 15)
+        self.transport.side_effect = monitor_deploy.DeployError("ssh")
+        self.assertEqual(self.job("deploy")["job"]["status"], "failed")
+        self.assertEqual(self.app.get_server(1)["traffic_sample_interval_minutes"], 15)
+
+    def test_custom_delivery_preview_copy_mail_and_backup(self):
+        import delivery_template as dt
+        with self.m.db() as db:
+            db.execute("UPDATE servers SET rental_rollover_key=?", (self.app._server_rental_cycle_key(self.row),))
+        def save(text, action="save"):
+            return self.c.post("/delivery-template", data=dict(template=text, action=action), headers=self.headers)
+        self.assertEqual(dt.format_delivery(dt.DEFAULT, self.row, self.base, 0), self.base)
+        template = dt.DEFAULT.replace("需要续租请提前下单", "请提前续租").replace("（名称）", "")
+        preview = save(template, "preview").json
+        self.assertNotIn("Vertex-Pass73", preview["preview"])
+        self.assertFalse(self.m.settings()["delivery_template"])
+        self.assertTrue(save(template).json["saved"])
+        self.assertEqual(save("{{invalid}}").status_code, 400)
+        self.assertEqual(save("[[broken").status_code, 400)
+        without = self.base.replace("需要续租请提前下单", "请提前续租").replace("（名称）", "")
+        self.assertEqual(self.m.summary(self.row, self.base), without)
+        full = self.job("deploy")["summary"]
+        self.assertEqual(full, self.m.append_address(without, self.row["ip"], 34567))
+        self.assertIn(full, self.c.get("/details").text)
+        self.assertEqual(self.m.summary(self.row, "原任务异常"), self.m.append_address("原任务异常", self.row["ip"], 34567))
+        with patch.object(self.app, "send_email_to_recipient", return_value=True) as send:
+            self.c.post("/servers/1/send-delivery-email", headers=self.headers)
+            self.assertEqual(send.call_args.args[1], without)
+            with self.m.db() as db:
+                db.execute("UPDATE monitor_settings SET delivery=1")
+                db.execute("UPDATE servers SET pending_delivery_done=0,pending_delivery_at='2001-01-01 00:00:00'")
+                self.assertEqual(db.execute("SELECT summary FROM job_logs").fetchone()[0], self.base)
+            self.app.run_scheduled_auto_delivery()
+            self.assertEqual(send.call_args.args[1], full)
+        backup = self.app.export_backup_payload()
+        self.app.restore_backup_payload(backup)
+        self.assertEqual(self.m.summary(self.row, self.base), full)
+        self.assertTrue(save(dt.DEFAULT).json["saved"])
+        self.assertEqual(self.m.settings()["delivery_template"], "")
+
     def test_mutation_guards_and_recovery(self):
         path = "/servers/1/monitor"
         post = lambda: self.c.post(path, headers=self.headers, json={"action": "deploy"})
@@ -382,6 +458,34 @@ class PanelTest(unittest.TestCase):
 
 
 class RemoteTest(unittest.TestCase):
+    def test_previous_image_check_and_upgrade(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = root / "data"
+            data.mkdir()
+            conf = data / "config.json"
+            conf.write_text("original")
+            compose = root / "compose"
+            with patch.multiple(monitor_remote, ROOT=root, DATA=data, CONFIG=conf, COMPOSE=compose), \
+                    patch.object(monitor_remote.os, "geteuid", return_value=0), \
+                    patch.object(monitor_remote.os, "umask"), patch.object(monitor_remote, "stage"), \
+                    patch.object(monitor_remote, "image") as prepare, \
+                    patch.object(monitor_remote, "dependencies", return_value=["docker-compose"]), \
+                    patch.object(monitor_remote, "existing", return_value=(monitor_remote.PREVIOUS_IMAGE, 30001, True)), \
+                    patch.object(monitor_remote, "run"), patch.object(monitor_remote, "bootstrap", return_value={"bound": True}), \
+                    patch.object(monitor_remote, "healthy"):
+                self.assertTrue(monitor_remote.apply({"action": "check"})["previous"])
+                self.assertTrue(monitor_remote.apply({"action": "inject"})["previous"])
+                prepare.assert_not_called()
+                self.assertEqual(json.loads(compose.read_text())["services"][monitor_remote.NAME]["image"],
+                                 monitor_remote.PREVIOUS_IMAGE)
+                updated = monitor_remote.apply({"action": "update"})
+                self.assertFalse(updated["previous"])
+                self.assertEqual(updated["port"], 30001)
+                self.assertEqual(json.loads(compose.read_text())["services"][monitor_remote.NAME]["image"],
+                                 monitor_remote.IMAGE)
+                self.assertEqual(conf.read_text(), "original")
+
     def test_rollback_and_port(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
