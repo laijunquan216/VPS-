@@ -66,17 +66,11 @@ main.shell{padding-top:28px}
 .slots .row+.row{margin-top:7px}
 .slots b{font-weight:600}
 .slots .blue{font-weight:600}
-.table{overflow:hidden}
-.tr{display:grid;grid-template-columns:1.35fr 1.45fr 1.3fr .55fr;align-items:center;text-align:left;width:100%;padding:17px 25px;gap:12px;border-top:1px solid var(--line);font-size:15px}
-.tr .machine h3{font-size:16px}
-.tr:first-child{padding-block:13px;background:var(--sub);font-size:14px;color:var(--mut);border:0}
-.tr>:last-child{text-align:right}
-.tr:hover{background:var(--sub)}
-.tr .feature{width:34px;height:34px;border-radius:9px}
-.tr .pill{justify-self:end}
-.tr .machine small{display:none}
-.tr .machine{gap:10px}
-.tr .dim{font-size:14px}
+.reservations .unit .slots{margin-top:0}
+.reservations .slots .row{gap:12px}
+.reservations .slots b{white-space:nowrap}
+@media(min-width:621px){.reservations{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
 .empty{padding:28px;text-align:center;color:var(--mut);grid-column:1/-1}
 
 #docs{min-height:calc(100dvh - 166px);margin-top:42px;border-top:1px solid var(--line);padding-top:34px;scroll-margin-top:-5px}
@@ -143,15 +137,12 @@ a:focus-visible,button:focus-visible{outline:2px solid var(--p);outline-offset:3
 .toc{display:none}
 .machine h3{font-size:17px}
 .heroArt{right:-60px}
-.tr{padding-inline:16px}
 .shell{padding-inline:22px}
 .guide{padding:16px}
 }
 
 @media(max-width:930px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}
 .nav{margin-left:25px;gap:20px}
-.tr{grid-template-columns:1fr 1fr auto}
-.tr>:nth-child(2){display:none}
 .heroArt{right:-110px}
 .unit{padding:20px}
 .hero{padding:30px;min-height:203px}
@@ -177,15 +168,12 @@ a:focus-visible,button:focus-visible{outline:2px solid var(--p);outline-offset:3
 .paper h1{font-size:24px}
 .stitle h2{font-size:20px}
 .stitle{flex-wrap:wrap;gap:10px}
-.tr .feature{display:none}
 .editor{padding:14px}
 .section{margin-top:26px}
 .guide .row{gap:6px}
 .guide h3{font-size:16px}
 .unit{padding:14px}
 .unit .feature{display:none}
-.table .tr{font-size:14px}
-.tr .machine h3{font-size:14px}
 .head{gap:4px}
 main.shell{padding-top:17px}
 }
@@ -200,13 +188,7 @@ main.shell{padding-top:17px}
 .hero .row{font-size:12px;gap:10px}
 .hero .pill{font-size:12px;padding:3px 6px}
 .hero .row{margin-top:auto}
-.tr{grid-template-columns:1fr auto;gap:5px 8px;padding:14px 16px}
-.tr:first-child{display:none}
-.tr .machine h3{font-size:16px}
-.tr .pill{grid-area:1/2/3/3}
-.tr>:nth-child(3){font-size:14px;color:var(--mut)}
-.tr .feature,.nav a svg{display:none}
-.tr:nth-child(2){border:0}
+.nav a svg{display:none}
 .stitle h2{gap:7px;font-size:19px}
 .filter{padding:6px 27px 6px 9px;background-position:right 6px center}
 .stitle h2 svg{width:20px}
@@ -273,7 +255,7 @@ dialog{padding:18px}
 .price{color:var(--p);font-size:15px;overflow-wrap:anywhere}
 .description{color:var(--mut);font-size:15px}
 .md-red{color:#d83241}
-.machine,.machine div,.guide,.tr>*{min-width:0;overflow-wrap:anywhere}
+.machine,.machine div,.guide{min-width:0;overflow-wrap:anywhere}
 .unit{gap:15px}
 [data-group]{cursor:pointer}
 .schedule{text-align:left;font-weight:inherit}
@@ -282,7 +264,6 @@ dialog{padding:18px}
 #scheduleBody .slots .slots{padding-top:5px;color:var(--mut);border:0}
 #scheduleBody{overflow-wrap:anywhere}
 .unit .slots{margin-top:auto}
-.tr .description{font-size:14px}
 
 .pager a:last-child{text-align:right}
 dialog .side,dialog .toc{display:block;position:static}
@@ -297,6 +278,7 @@ div.ptrow{background:var(--sub);color:var(--mut)}
 .sites summary{cursor:pointer;list-style:none}
 .sites summary:hover,.sites details[open] summary{background:var(--accent)}
 .sites summary span:first-child{color:var(--p);font-weight:650;font-size:16px}
+.sites summary span:first-child small{display:block;font-weight:500;color:var(--t)}
 .sites summary::after{content:'+';position:absolute;right:15px;color:var(--p);font-size:20px}
 .sites details[open] summary::after{content:'−'}
 .sites dl{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;padding:8px 22px;overflow-wrap:anywhere}
@@ -306,9 +288,6 @@ div.ptrow{background:var(--sub);color:var(--mut)}
 #docs:has(+ #pt){min-height:auto}
 .ptlink{display:block;margin:12px 0 18px;width:fit-content}
 @media(max-width:930px){
-  .tr{grid-template-columns:1fr 1fr auto}
-  .tr:not(:first-child)>:nth-child(2):has(.description){display:block;grid-area:2/1/3/-1}
-  .tr .pill{grid-area:1/3}
   .ptrow{grid-template-columns:1.2fr 1fr 1.8fr 1fr}
   .ptrow span:nth-child(n+5){display:none}
   .sites dl{grid-template-columns:1fr 1fr}
@@ -322,9 +301,6 @@ div.ptrow{background:var(--sub);color:var(--mut)}
   .hero p{max-width:56%}
 }
 @media(max-width:620px){
-  .tr{grid-template-columns:1fr auto}
-  .tr .pill{grid-area:1/2/3/3}
-  .tr:not(:first-child)>:nth-child(2):has(.description){grid-area:3/1/4/-1}
   .filter{max-width:44%}
   #siteFilter{max-width:100%}
   .ptrow{grid-template-columns:1fr .8fr 1.4fr}

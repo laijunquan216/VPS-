@@ -37,7 +37,7 @@
   </div>
   <div class="grid" id="units">
     {% for g in in_stock_groups %}
-    <article class="card unit" data-group="{{g.group_id}}" data-count="{{g.count}}">
+    <article class="card unit" data-kind="现货" data-group="{{g.group_id}}" data-count="{{g.count}}">
       <div class="row between">{{machine(g)}}<span class="pill green">{{g.count}} 台现货</span></div>
       {{desc(g)}}
       <div class="slots">
@@ -55,17 +55,19 @@
     <h2 class="row">{{icon('cal',24)}}可预订服务器 <span class="count" id="reservable">共 {{reservable_groups|sum(attribute='count')}} 台</span></h2>
     <span class="dim row">{{icon('clock',15)}}北京时间</span>
   </div>
-  <div class="card table" id="table">
-    <div class="tr"><span>服务器型号</span><span>服务器说明</span><span>可预订档期</span><span>可预订数量</span></div>
+  <div class="grid reservations" id="reservations">
     {% for g in reservable_groups %}
-      {% for b in g.timeline %}
-        <div class="tr" data-group="{{g.group_id}}" data-count="{{b.count}}">
-          {{machine(g)}}<div>{{desc(g)}}</div>
-          <span>{{b.start_label}} 至 {{b.end_label}}</span><span class="soft pill">{{b.count}} 台</span>
-        </div>
-      {% endfor %}
+    <article class="card unit" data-kind="可预订" data-group="{{g.group_id}}" data-count="{{g.count}}">
+      <div class="row between">{{machine(g)}}<span class="soft pill">{{g.count}} 台可预订</span></div>
+      {{desc(g)}}
+      <div class="slots">
+        {% for b in g.timeline %}
+        <div class="row between"><span>{{b.start_label}} 至 {{b.end_label}}</span><b class="blue">{{b.count}} 台</b></div>
+        {% endfor %}
+      </div>
+    </article>
     {% endfor %}
-    <p class="empty" {% if reservable_groups %}hidden{% endif %}>暂无可预订库存</p>
+    <p class="card empty" {% if reservable_groups %}hidden{% endif %}>暂无可预订库存</p>
   </div>
 </section>
 <section id="docs">
@@ -74,7 +76,7 @@
     <label class="search">{{icon('search')}}<input id="query" type="search" placeholder="搜索教程、问题或关键词" aria-label="搜索教程"></label>
   </div>
   {% if info.note %}<div class="soft row announce">{{icon('meg',20)}}<span>{{info.note}}</span></div>{% endif %}
-  {% set symbols=['layers','qb','cpu','folder','monitor','help'] %}
+  {% set symbols=['layers','qb','cpu','monitor','help'] %}
   <div class="row wrap">
   {% for p in info.pages if p.slug=='vertex' and '[[VT演练]]' in p.body %}
     <a class="btn solid ptlink" href="{{url_for('guide',slug=p.slug)}}">新手从这里开始 · VT 图文教程与练习 →</a>
@@ -87,7 +89,7 @@
       {% set items=info.pages|selectattr('cat','equalto', cat)|list %}
       {% if items %}
       <section class="card guide">
-        <div class="row"><div class="feature">{{ icon(symbols[cat%6],21) }}</div><h3>{{c}}</h3><small>{{items|length}} 篇</small></div>
+        <div class="row"><div class="feature">{{ icon(symbols[cat % (symbols|length)],21) }}</div><h3>{{c}}</h3><small>{{items|length}} 篇</small></div>
         {% for p in items %}
           <a id="guide-{{p.slug}}" href="{{url_for('guide',slug=p.slug)}}" data-search="{{c}} {{p.title}} {{p.body|striptags}}">{{p.title}}</a>
         {% endfor %}
@@ -112,9 +114,13 @@
   <div class="card sites">
     <div class="ptrow"><span>站点</span><span>黑白盒</span><span>单种参考 MB/s</span><span>RSS 分钟</span><span>HR 要求</span><span>盒子上传限制</span></div>
     {% for r in info.sites %}
-    <details data-box="{{r[1][:1]}}" data-hr="{{1 if r[13] not in ('','/') else 0}}" data-key="{{r|join(' ')}} {{ {'MT':'馒头 M-Team MTeam','PTER':'猫站'}.get(r[0]|upper,'') }}">
-      <summary class="ptrow">{% for i in [0,1,3,6,13,2] %}<span>{{ r[i] or '—' }}</span>{% endfor %}</summary>
-      <dl>{% for v in r %}<div><dt>{{columns[loop.index0]}}</dt><dd>{{v if v and v!='/' else '未注明'}}</dd></div>{% endfor %}</dl>
+    {% set cn, aliases = site_names.get(r[0]|upper, ('', '')) %}
+    <details data-box="{{r[1][:1]}}" data-hr="{{1 if r[13] not in ('','/') else 0}}" data-key="{{r|join(' ')}} {{cn}} {{aliases}}">
+      <summary class="ptrow">
+        <span>{{r[0]}}{% if cn %}<small>{{cn}}</small>{% endif %}</span>
+        {% for i in [1,3,6,13,2] %}<span>{{ r[i] or '—' }}</span>{% endfor %}
+      </summary>
+      <dl>{% for v in r %}<div><dt>{{columns[loop.index0]}}</dt><dd>{{v if v and v!='/' else '未注明'}}{% if loop.first and cn %}（{{cn}}）{% endif %}</dd></div>{% endfor %}</dl>
     </details>
     {% endfor %}
     <p class="empty" hidden>未找到匹配站点</p>

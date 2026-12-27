@@ -45,6 +45,7 @@
     x => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[x]));
   const desk = get('tuDesk'), box = get('tuBox');
   let doc = {{ doc|tojson }}, version = {{version|tojson}}, media = {{media|tojson}};
+  const siteNames = {{site_names|tojson}};
   const groups = {{groups|tojson}}, columns = {{columns|tojson}};
   const tabs = ['文章管理','分类管理','PT 站点','图片管理','页面设置','备份恢复'];
   let current = 0, timer, saving = Promise.resolve(), editor, selection, dirty = false, uploads = 0;
@@ -161,13 +162,17 @@
     }).join('');
   }
   function sites() {
+    function label(code) {
+      const cn = siteNames[code.toUpperCase()]?.[0];
+      return esc(cn ? code + '（' + cn + '）' : code);
+    }
     function change(i) {
       modal('站点资料','<div class="tu-grid">'+columns.map((s,j)=>field('site'+j,s,doc.sites[i]?.[j],600,j>8)).join('')+'</div>'+
         btn('保存到速查表',()=>commit(d=>d.sites[i]=columns.map((_,j)=>value('site'+j))),''));
     }
     desk.innerHTML=btn('新增站点',()=>change(doc.sites.length),'')+
       '<small>保存后立即更新公开速查表，填入前请核对现行站规。</small>'+doc.sites.map((row,i)=>
-        '<div class="tu-row"><strong class="grow">'+esc(row[0])+'</strong><span class="grow">'+esc(row[2]||'—')+'</span>'+
+        '<div class="tu-row"><strong class="grow">'+label(row[0])+'</strong><span class="grow">'+esc(row[2]||'—')+'</span>'+
         btn('编辑',()=>change(i))+btn('删除',()=>{
           if(confirm('确认移除此站点？'))return commit(d=>d.sites.splice(i,1));
         },'btn-tint-red')+'</div>').join('');

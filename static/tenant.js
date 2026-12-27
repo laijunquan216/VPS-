@@ -43,19 +43,15 @@
         for (const other of all('[data-group]').filter(el => el.dataset.group === row.dataset.group)) {
           const line = document.createElement('div');
           line.className = 'slots';
-          if (other.classList.contains('unit')) {
-            line.textContent = '现货 · ' + other.dataset.count + ' 台';
-            line.append(other.querySelector('.slots').cloneNode(true));
-          } else {
-            line.textContent = '可预订 · ' + other.children[2].textContent + ' · ' + other.dataset.count + ' 台';
-          }
+          line.textContent = other.dataset.kind + ' · ' + other.dataset.count + ' 台';
+          line.append(other.querySelector('.slots').cloneNode(true));
           body.append(line);
         }
         byId('schedule').showModal();
       });
     }
     byId('filter').onchange = e => {
-      for (const [id, total] of [['units','available'],['table','reservable']]) {
+      for (const [id, total] of [['units','available'],['reservations','reservable']]) {
         let sum = 0;
         all('#' + id + ' [data-group]').forEach(el => {
           el.hidden = !!e.target.value && el.dataset.group !== e.target.value;

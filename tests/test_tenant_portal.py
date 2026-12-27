@@ -74,7 +74,7 @@ class TenantTests(unittest.TestCase):
         self.assertEqual(self.c.post('/tutorials/save', headers={**self.headers, 'Sec-Fetch-Site': 'cross-site'}).status_code, 403)
 
     def test_public_seed_and_visibility(self):
-        self.assertEqual(len(self.doc['pages']), 18)
+        self.assertEqual(len(self.doc['pages']), 13)
         self.assertEqual(len(self.doc['sites']), 25)
         self.assertTrue(all(len(row) == 15 for row in self.doc['sites']))
         public = self.home()
@@ -284,3 +284,70 @@ class TenantTests(unittest.TestCase):
                 self.assertEqual(updated[k], self.doc[k])
             self.assertEqual(self.c.get('/tutorials/media/' + key).status_code, 200)
             self.save(409)
+
+    def test_two_box_upgrade_from_illustrated_release(self):
+        import hashlib
+        import tenant_guides
+        self.doc['cats'][2] = '馒头与多机分配'
+        self.doc['cats'].insert(3, '保种与转种')
+        for p in self.doc['pages']:
+            if p['cat'] >= 3:
+                p['cat'] += 1
+        balance = next(p for p in self.doc['pages'] if p['slug'] == 'balance')
+        balance.update(title='旧标题', body='<p>旧教程</p>')
+        for slug in tenant_guides.RETIRED:
+            self.doc['pages'].append(dict(balance, slug=slug, cat=2 if slug in ('mt', 'credit') else 3))
+        self.doc['drafts'].append(dict(balance, slug='mine', cat=5))
+        self.doc.update(prices={'7': '月付'}, contact='原联系方式')
+        self.doc['sites'][0][-1] = '自定义站规'
+        with closing(portal.connect(self.a)) as db, db:
+            db.execute('UPDATE content SET doc=?', (portal.pack(self.doc),))
+            db.execute('PRAGMA user_version=2')
+        digest = hashlib.sha256('旧标题\n<p>旧教程</p>'.encode()).hexdigest()
+        with patch.dict(tenant_guides.PREVIOUS, dict.fromkeys(tenant_guides.PREVIOUS, digest)):
+            version, doc = self.state()
+        self.assertEqual(version, self.version + 1)
+        self.assertEqual(self.state(), (version, doc))
+        self.assertEqual(doc['pages'], portal.seed()['pages'])
+        self.assertEqual(doc['cats'], portal.seed()['cats'])
+        self.assertEqual(doc['drafts'], [dict(balance, slug='mine', cat=4)])
+        for k in ('prices', 'contact', 'sites'):
+            self.assertEqual(doc[k], self.doc[k])
+        for slug in tenant_guides.RETIRED:
+            self.assertEqual(self.pub.get('/docs/' + slug).status_code, 404)
+        html = self.pub.get('/docs/balance').get_data(as_text=True)
+        self.assertEqual(html.count('<h2>方式'), 2)
+        self.assertIn('在 B 的 qB 关闭自动删种', html)
+        self.assertNotIn('保种与转种', html)
+        self.save(409)
+
+    def test_editorial_exceptions_and_site_labels(self):
+        import tenant_guides
+        self.doc['cats'].append('保种与转种')
+        self.doc['pages'].append(dict(slug='hr', cat=5, body='<p>自编保种资料</p>', title='自编', date=''))
+        self.doc['drafts'].append(dict(self.doc['pages'][-1], slug='cross-seed'))
+        self.assertFalse(tenant_guides.upgrade_articles(self.doc))
+        self.assertEqual(self.doc['cats'][-1], '保种与转种')
+        self.assertEqual(set(portal.SITE_NAMES), {r[0] for r in self.doc['sites']})
+        html = self.home()
+        for key, (cn, _) in portal.SITE_NAMES.items():
+            self.assertIn(key + '<small>' + cn + '</small>', html)
+        self.doc['sites'][0][0] = '我的自定义站点'
+        self.save()
+        self.assertIn('<span>我的自定义站点</span>', self.home())
+        self.assertNotIn('MT<small>馒头</small>', self.home())
+
+    def test_reservations_one_card_per_group(self):
+        g = dict(group_id=7, group_name='RS1000', group_description='德国机房',
+                 group_description_html='德国机房', count=8, timeline=[
+                     dict(start_label='1月2号', end_label='2月2号', count=7),
+                     dict(start_label='1月18号', end_label='2月18号', count=1)])
+        with patch.object(self.a, 'build_public_inventory_group_cards', return_value=([], [g])):
+            html = self.home()
+        self.assertEqual(html.count('data-group="7"'), 1)
+        self.assertEqual(html.count('德国机房'), 1)
+        self.assertIn('8 台可预订', html)
+        self.assertIn('1月2号 至 2月2号', html)
+        self.assertIn('1月18号 至 2月18号', html)
+        self.assertIn('>7 台</b>', html)
+        self.assertIn('>1 台</b>', html)

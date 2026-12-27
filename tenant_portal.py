@@ -27,6 +27,37 @@ COLUMNS = ['站点', '黑白盒', '盒子上传限制', '单种参考 MB/s', '�
            'VIP 待遇', 'VIP 历史价格', 'HR 要求', '备注']
 
 
+# Display labels and searchable aliases only. Keep the 15-column editorial
+# records and backups intact, including manually renamed or unknown sites.
+SITE_NAMES = {
+    'MT': ('馒头', 'M-Team MTeam'),
+    'OB': ('我堡', 'OurBits'),
+    'PTER': ('猫站', 'PTerClub'),
+    '不可说': ('春天', 'SSD CMCT HDCMCT'),
+    'HDC': ('瓷器', 'HDChina'),
+    'TTG': ('套套哥', 'ToTheGlory 听听歌'),
+    'AUD': ('观众', 'Audiences'),
+    'FRD': ('朋友', 'KeepFRDS 月月'),
+    'CHD': ('彩虹岛', 'CHDBits'),
+    'HDS': ('天空', 'HDSky'),
+    'HDH': ('家园', 'HDHome'),
+    'HH': ('憨憨', 'HHanClub HHClub'),
+    'U2': ('幼儿园', '动漫花园 U2分享园'),
+    'OPC': ('皇后', 'OpenCD'),
+    'TJU': ('北洋园', 'TJUPT 北洋'),
+    'HDD': ('高清杜比', 'HDDolby UHDDolby'),
+    'RL': ('红叶', 'RedLeaves'),
+    'HDA': ('高清视界', 'HDArea'),
+    'LM': ('柠檬', 'LemonHD'),
+    'ZQ': ('朱雀', 'Zhuque'),
+    'AGSV': ('末日种子库', 'AGSVPT'),
+    'BTS': ('比特校园', 'BTSchool 学校'),
+    'TCCF': ('他吹吹风', 'TorrentCCF ET8 听吹吹风'),
+    'UB': ('优比特', 'UBits 你堡'),
+    'FROG': ('青蛙', 'Qingwa'),
+}
+
+
 def check(ok, message="内容格式不正确"):
     if not ok:
         raise ValueError(message)
@@ -200,14 +231,14 @@ def connect(panel):
     path = os.fspath(panel.DB_PATH) + '.guides'
     db = sqlite3.connect(path, timeout=5)
     try:
-        if db.execute('PRAGMA user_version').fetchone()[0] < 2:
+        if db.execute('PRAGMA user_version').fetchone()[0] < 3:
             os.chmod(path, 0o600)
             with db:
                 db.execute('BEGIN IMMEDIATE')
                 db.execute('CREATE TABLE IF NOT EXISTS media(key TEXT PRIMARY KEY, body BLOB NOT NULL)')
                 db.execute('CREATE TABLE IF NOT EXISTS content(id INTEGER PRIMARY KEY, version INTEGER, doc TEXT)')
                 # Another request may already have migrated this DB while we waited.
-                if db.execute('PRAGMA user_version').fetchone()[0] < 2:
+                if db.execute('PRAGMA user_version').fetchone()[0] < 3:
                     if db.execute('SELECT 1 FROM content WHERE id=1').fetchone():
                         _, doc = read(db)
                         if upgrade_articles(doc):
@@ -222,7 +253,7 @@ def connect(panel):
                         doc = seed()
                         add_pictures(db, doc)
                         db.execute('INSERT INTO content VALUES(1,1,?)', (pack(validate(doc, set(media_keys(db)))),))
-                    db.execute('PRAGMA user_version=2')
+                    db.execute('PRAGMA user_version=3')
         return db
     except Exception:
         db.close()
@@ -276,6 +307,7 @@ def public_data(panel):
 
 def install(panel):
     admin, public = panel.app, panel.public_app
+    public.jinja_env.globals['site_names'] = SITE_NAMES
 
     @admin.get('/tutorials')
     def tutorials():
@@ -285,7 +317,7 @@ def install(panel):
             keys = media_keys(db)
         groups = [(0, '未分组')] + [(g['id'], g['name']) for g in panel.list_server_groups()]
         return render_template('tutorials.html', doc=doc, version=version, media=keys,
-                               groups=groups, columns=COLUMNS)
+                               groups=groups, columns=COLUMNS, site_names=SITE_NAMES)
 
     @admin.post('/tutorials/save')
     def tutorial_save():
