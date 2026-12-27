@@ -1,3 +1,5 @@
+import sys
+from monitor_tasks import Monitor
 import json
 import logging
 import os
@@ -83,6 +85,7 @@ LOGIN_MAX_LOCK_SECONDS = max(LOGIN_BASE_LOCK_SECONDS, int(os.environ.get("LOGIN_
 os.makedirs(UPLOAD_DATA_DIR, exist_ok=True)
 
 app = Flask(__name__)
+monitor = Monitor(sys.modules[__name__])
 FLASK_SECRET = (os.environ.get("FLASK_SECRET") or "").strip()
 if len(FLASK_SECRET) < 64 or FLASK_SECRET in {"change-me", "change-me-please"}:
     raise RuntimeError("FLASK_SECRET must be a strong random value (at least 64 characters); run install_panel.sh to generate it")
@@ -864,6 +867,7 @@ def init_db():
             new_url = _refresh_local_signed_file_url(old_url)
             if new_url and new_url != old_url:
                 conn.execute(f"UPDATE global_config SET {column} = ? WHERE id = 1", (new_url,))
+        monitor.schema(conn)
         migrate_plaintext_credentials(conn)
         conn.commit()
 
@@ -2639,6 +2643,7 @@ def list_detail_rows():
 
 def export_backup_payload():
     with closing(get_conn()) as conn:
+        monitor_backup = monitor.backup(conn)
         servers = [dict(row) for row in conn.execute("SELECT * FROM servers ORDER BY sort_order ASC, id ASC").fetchall()]
         logs = [dict(row) for row in conn.execute("SELECT * FROM job_logs ORDER BY id").fetchall()]
         queued_tasks = [dict(row) for row in conn.execute("SELECT * FROM task_queue ORDER BY id").fetchall()]
@@ -2666,6 +2671,7 @@ def export_backup_payload():
         "global_config": global_cfg_dict,
         "servers": servers,
         "job_logs": logs,
+        "monitor": monitor_backup,
         "task_queue": queued_tasks,
         "notification_batches": notification_batches,
         "notification_batch_items": notification_batch_items,
@@ -2704,6 +2710,12 @@ def restore_backup_payload(payload):
     ]
 
     with closing(get_conn()) as conn:
+        if conn.execute("SELECT 1 FROM monitor_tasks WHERE status IN ('queued','running','retrying')").fetchone():
+            raise ValueError("请等待限速任务完成后恢复备份")
+        conn.execute("DELETE FROM monitor_tasks")
+        conn.execute("DELETE FROM monitor_deployments")
+        conn.execute("DELETE FROM monitor_settings")
+        conn.execute("INSERT INTO monitor_settings(id) VALUES(1)")
         conn.execute("DELETE FROM job_logs")
         conn.execute("DELETE FROM servers")
         conn.execute("DELETE FROM global_config")
@@ -2944,6 +2956,7 @@ def restore_backup_payload(payload):
                     item.get("updated_at") or now_text,
                 ),
             )
+        monitor.restore(conn, payload.get("monitor") or {})
         conn.commit()
     configure_detailed_logging(
         bool(int(global_cfg.get("detailed_log_enabled", 0) or 0)),
@@ -4937,6 +4950,14 @@ def requeue_pending_tasks_on_startup():
 def task_worker_loop():
     while True:
         task_id = TASK_QUEUE.get()
+        if isinstance(task_id, tuple) and task_id[0] == "monitor":
+            try:
+                monitor.process(task_id[1])
+            except Exception:
+                log_system_event("monitor", "限速任务异常中断", level="error")
+            finally:
+                TASK_QUEUE.task_done()
+            continue
         task = None
         write_detailed_log("task_worker.pick", task_id=task_id, queue_size=TASK_QUEUE.qsize())
         try:
@@ -5013,6 +5034,13 @@ def task_worker_loop():
                 dd_command = build_bin_reinstall_command(dd_choice, dd_password)
             if api_reinstall:
                 selected_api_image = get_selected_scp_image(row)
+            # Invalidate this installation before a destructive reset, even if reconnect later fails.
+            cfg = get_global_config()
+            if (dd_choice or api_reinstall or get_scp_reinstall_target(row["reinstall_mode"])
+                    or is_reinstall_command(cfg["reset_command"] or "")):
+                with closing(get_conn()) as conn:
+                    monitor.reset(conn, row["id"])
+                    conn.commit()
             run_remote(
                 row,
                 task["log_id"],
@@ -5149,6 +5177,8 @@ def task_worker_loop():
                             (pending_delivery_at, task["batch_key"] or "", current_cycle_key, row["id"]),
                         )
                     conn.commit()
+                if not dd_choice and not api_reinstall:
+                    monitor.after_pt(row["id"], task["log_id"], output)
                 write_detailed_log("task_worker.success", task_id=task_id, server_id=task["server_id"], attempt=attempt_no)
                 if task["batch_key"]:
                     note = "任务执行完成"
@@ -5233,10 +5263,18 @@ def task_worker_loop():
 
 def start_task_worker():
     requeue_pending_tasks_on_startup()
+    monitor.recover()
     threading.Thread(target=task_worker_loop, daemon=True).start()
 
 
 def run_for_server(server_id, trigger_type="manual", batch_key=""):
+    with monitor.lock:
+        if monitor.busy(server_id) and trigger_type != "scheduled":
+            return False, "限速面板任务尚未结束，请稍后重试", None
+        return _enqueue_reset(server_id, trigger_type, batch_key)
+
+
+def _enqueue_reset(server_id, trigger_type, batch_key):
     trigger_type = (trigger_type or "manual").strip()
     batch_key = (batch_key or "").strip()
     row = get_server(server_id)
@@ -5452,6 +5490,8 @@ def run_scheduled_auto_delivery(now_dt=None):
     touched_batch_keys = set()
 
     for row in due_rows:
+        if monitor.busy(row["id"]) and monitor.settings()["delivery"]:
+            continue
         recipient_name = (row["renter_name"] or "").strip() or "未填写"
         recipient_email = (row["renter_email"] or "").strip()
         batch_key = (row["pending_delivery_batch_key"] or "").strip() or f"{int(row['reset_day'] or 1):02d}-{int(row['reset_hour'] or 1):02d}:{int(row['reset_minute'] or 0):02d}"
@@ -5469,6 +5509,7 @@ def run_scheduled_auto_delivery(now_dt=None):
         if not recipient_email:
             reason = "未填写当前租户邮箱"
         else:
+            latest_summary = monitor.summary(row, latest_summary, delivery=True)
             ok = send_email_to_recipient(f"[服务器发货] {row['name']}", latest_summary, recipient_email, category="delivery_auto")
             if not ok:
                 reason = "自动发货邮件发送失败"
@@ -5916,6 +5957,8 @@ def _controlled_api_key_record():
 
 
 def _controlled_api_allowed_ids(record):
+    if record.get("monitor_server_id") is not None:
+        return {int(record["monitor_server_id"])}
     try:
         values = json.loads(record.get("server_ids_json") or "[]")
         return {int(value) for value in values}
@@ -6008,6 +6051,8 @@ def api_v1_pt_configs():
     record = _controlled_api_key_record()
     if not record:
         return jsonify({"ok": False, "error": "unauthorized"}), 401
+    if record.get("monitor_server_id") is not None:
+        return jsonify(ok=False, error="status_only"), 403
     allowed_ids = _controlled_api_allowed_ids(record)
     if not allowed_ids:
         return jsonify({"ok": True, "instances": []})
@@ -6134,7 +6179,7 @@ def create_controlled_api_key():
 def list_controlled_api_keys():
     with closing(get_conn()) as conn:
         rows = conn.execute(
-            "SELECT id, name, token_prefix, server_ids_json, created_at, last_used_at, revoked_at FROM controlled_api_keys ORDER BY id DESC"
+            "SELECT id, name, token_prefix, server_ids_json, created_at, last_used_at, revoked_at, monitor_server_id FROM controlled_api_keys ORDER BY id DESC"
         ).fetchall()
     return jsonify({"ok": True, "keys": [dict(row) for row in rows]})
 
@@ -6232,6 +6277,10 @@ def details_page():
     apply_monthly_rental_rollover_if_needed()
     rows = list_detail_rows()
     normalized_rows = []
+    with monitor.db() as db:
+        states = {m["server_id"]: m["status"] for m in db.execute(
+            "SELECT server_id,status FROM monitor_tasks WHERE id IN (SELECT MAX(id) FROM monitor_tasks GROUP BY server_id)")}
+        installed = {m["server_id"] for m in db.execute("SELECT server_id FROM monitor_deployments")}
     now_dt = datetime.now(TIMEZONE)
     for r in rows:
         item = dict(r)
@@ -6260,6 +6309,12 @@ def details_page():
             opt["label"] = f"{name} ({tags})" if tags else name
         item["api_image_options"] = image_options
         item["scp_selected_image"] = (item.get("scp_selected_image") or "").strip()
+        state = states.get(item["id"])
+        item["monitor_active"] = state in ("queued", "running", "retrying")
+        item["monitor_label"] = (" · 执行中" if item["monitor_active"] else " · 异常" if state == "failed"
+                                 else " · 已安装" if item["id"] in installed else "")
+        if item["id"] in installed:
+            item["summary"] = monitor.summary(item, item.get("summary"))
         normalized_rows.append(item)
 
     rented_rows = [r for r in normalized_rows if r["is_rented"]]
@@ -6455,6 +6510,7 @@ def settings_page():
     panel_base_url_default = detect_panel_public_base_url(request)
     return render_template(
         "settings.html",
+        monitor_cfg=monitor.settings(),
         servers=list_servers(),
         logs_grouped=list_logs_grouped_by_server(),
         global_cfg=global_cfg,
@@ -7184,7 +7240,13 @@ def update_server(server_id):
         flash(f"更新服务器失败: {exc}", "error")
         return redirect(url_for("settings_page"))
 
+    if monitor.busy(server_id):
+        flash("请等待限速面板任务结束后再修改服务器", "error")
+        return redirect(url_for("settings_page"))
     with closing(get_conn()) as conn:
+        original = conn.execute("SELECT ip FROM servers WHERE id=?", (server_id,)).fetchone()
+        if original and original["ip"] != form["ip"].strip():
+            monitor.reset(conn, server_id)
         raw_ssh_password = form.get("ssh_password") or ""
         if raw_ssh_password:
             stored_ssh_password = encrypt_credential(raw_ssh_password)
@@ -7231,7 +7293,11 @@ def update_server(server_id):
 @app.route("/servers/<int:server_id>/delete", methods=["POST"])
 @login_required
 def delete_server(server_id):
+    if monitor.busy(server_id):
+        flash("请等待限速面板任务结束后再删除服务器", "error")
+        return redirect(url_for("settings_page"))
     with closing(get_conn()) as conn:
+        monitor.reset(conn, server_id)
         conn.execute("DELETE FROM servers WHERE id = ?", (server_id,))
         conn.execute("DELETE FROM job_logs WHERE server_id = ?", (server_id,))
         conn.execute("DELETE FROM task_queue WHERE server_id = ?", (server_id,))
@@ -7386,6 +7452,9 @@ def send_delivery_email(server_id):
         flash("请先填写租赁人邮箱", "error")
         return redirect(url_for("details_page"))
 
+    if monitor.busy(server_id) and monitor.settings()["delivery"]:
+        flash("请等待限速面板任务完成后再发货", "error")
+        return redirect(url_for("details_page"))
     latest = ""
     with closing(get_conn()) as conn:
         latest_log = conn.execute(
@@ -7395,7 +7464,7 @@ def send_delivery_email(server_id):
         latest = (latest_log["summary"] if latest_log else "") or "暂无输出详情"
 
     subject = f"[服务器发货] {row['name']}"
-    body = latest
+    body = monitor.summary(row, latest, delivery=True)
 
     ok = send_email_to_recipient(subject, body, renter_email, category="delivery")
     if not ok:
@@ -7495,6 +7564,9 @@ def run_now(server_id):
 @app.route("/servers/<int:server_id>/restart", methods=["POST"])
 @login_required
 def restart_server(server_id):
+    if monitor.busy(server_id):
+        flash("限速面板任务尚未结束", "error")
+        return redirect(url_for("details_page"))
     row = get_server(server_id)
     if not row:
         flash("服务器不存在", "error")
@@ -7719,6 +7791,9 @@ def start_scheduler():
     )
     scheduler.start()
     return scheduler
+
+
+monitor.routes()
 
 
 if __name__ == "__main__":

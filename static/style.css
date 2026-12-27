@@ -2393,3 +2393,28 @@ details > :not(summary) {
     scroll-behavior: auto !important;
   }
 }
+
+/* Netcup Monitor */
+.server-actions > .nc-open { grid-column: span 1; }
+.server-actions > .nc-open + .copy-btn { grid-column: 1 / -1; }
+#nc-dialog {
+  width: min(480px, 94vw); max-height: 90dvh; border: 1px solid var(--border);
+  color: var(--text); background: var(--card); border-radius: 20px; padding: 22px;
+  box-shadow: 0 18px 80px #0003; overflow-wrap: anywhere;
+}
+#nc-dialog::backdrop { background: #10182866; backdrop-filter: blur(4px); }
+#nc-dialog .section-head { margin-bottom: 12px; }
+#nc-dialog p, #nc-dialog details { margin: 12px 0; font-size: 13px; line-height: 1.6; }
+#nc-dialog summary { color: var(--primary); cursor: pointer; }
+#nc-dialog .badge { margin: 0 6px 6px 0; }
+#nc-dialog fieldset { padding: 0; border: 0; margin: 0; min-width: 0; }
+#nc-dialog .nc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+#nc-dialog .nc-grid button { width: 100%; padding: 8px 3px; font-size: 13px; }
+#nc-dialog .nc-error { color: var(--bad-text); }
+#nc-dialog label { display: block; margin-top: 8px; }
+#nc-dialog pre { white-space: pre-wrap; word-break: break-all; }
+#nc-dialog [hidden] { display: none; }
+@media(max-width: 540px) {
+
+  #nc-dialog { padding: 15px; }
+}

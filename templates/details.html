@@ -106,6 +106,7 @@
     <form method="post" action="/servers/{{ row.id }}/restart" onsubmit="return confirm('该操作会重启服务器，短时间内可能断开连接，确认继续？')">
       <button type="submit" class="btn-tint-orange">重启服务器</button>
     </form>
+    <button type="button" class="copy-btn nc-open btn-tint-teal" data-monitor="{{ row.id }}" data-busy="{{ 1 if row.monitor_active else 0 }}">限速面板{{ row.monitor_label }}</button>
     <button type="button" class="copy-btn" onclick="copySummary({{ row.id }})">一键复制结果</button>
   </div>
 
@@ -311,4 +312,5 @@ async function copySummary(rowId) {
   updateActive();
 })();
 </script>
+{% include 'monitor_dialog.html' %}
 {% endblock %}

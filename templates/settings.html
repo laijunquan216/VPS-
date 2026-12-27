@@ -2,6 +2,20 @@
 {% set active = 'settings' %}
 {% set title = '服务器设置' %}
 {% block content %}
+<section class="panel" id="monitor-settings">
+  <h2>限速面板自动部署</h2>
+  <form method="post" action="/monitor/settings" class="grid-form">
+    <label class="full">主控机 HTTPS 地址
+      <input type="url" name="url" value="{{ monitor_cfg.url }}" placeholder="https://panel.example.com" />
+    </label>
+    <label>默认端口<input name="port" type="number" min="1024" max="65535" value="{{ monitor_cfg.port or '' }}" placeholder="留空随机分配 20000–60000"></label>
+    <label>失败重试次数<input type="number" name="retries" value="{{ monitor_cfg.retries }}" min="0" max="5"></label>
+    <label class="full"><span><input type="checkbox" name="auto" {% if monitor_cfg.auto %}checked{% endif %}> PT 部署成功后自动安装并注入本机专属密钥</span></label>
+    <label class="full"><span><input type="checkbox" name="delivery" {% if monitor_cfg.delivery %}checked{% endif %}> 手动和自动发货邮件附带限速面板地址与登录密码</span></label>
+    <p class="hint full">首次安装默认使用本次 Vertex 密码，仅监控，不执行删种或 RSS 修改。单独 DD 和 API 重装不触发安装。</p>
+    <div><button type="submit">保存限速设置</button></div>
+  </form>
+</section>
 <section class="panel">
   <h2>服务器设置：全局任务（所有服务器共用）</h2>
   <form id="global-task-form" method="post" action="/global-tasks" class="settings-form-stack">

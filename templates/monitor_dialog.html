@@ -1,0 +1,28 @@
+<dialog id="nc-dialog" aria-labelledby="nc-title">
+  <header class="section-head">
+    <h2 id="nc-title">限速面板</h2>
+    <button class="secondary" type="button" onclick="this.closest('dialog').close()">关闭</button>
+  </header>
+  <p id="nc-status" role="status" aria-live="polite"></p>
+  <div id="nc-info"></div>
+  <p id="nc-help" class="hint">新安装默认为仅监控，密码沿用本次 Vertex 密码。已安装时保留原密码和端口。</p>
+  <p id="nc-config" hidden>请在 <a href="/settings#monitor-settings">服务器设置</a> 中填写主控机 HTTPS 地址。</p>
+  <fieldset id="nc-controls" disabled>
+    <details id="nc-options">
+      <summary>首次安装选项</summary>
+      <label>访问端口<input type="number" id="nc-port" placeholder="随机 20000–60000" min="1024" max="65535"></label>
+      <label>指定密码<input type="password" id="nc-password" autocomplete="new-password" placeholder="留空沿用 VT 密码" maxlength="128"></label>
+    </details>
+    <div class="nc-grid">
+      <button data-action="deploy" type="button">一键安装并注入密钥</button>
+      <button data-action="install" type="button" class="secondary">仅安装</button>
+      <button data-action="inject" type="button" class="btn-tint-indigo">一键注入密钥</button>
+      <button data-action="check" type="button" class="secondary">检测状态</button>
+      <button data-action="sync" type="button" class="secondary">重新同步 PT 配置</button>
+      <button data-action="restart" type="button" class="secondary">重启面板</button>
+      <button data-action="update" type="button" class="secondary">更新面板</button>
+      <button data-action="uninstall" type="button" class="danger">卸载面板</button>
+    </div>
+  </fieldset>
+</dialog>
+<script src="{{ url_for('static', filename='monitor.js') }}"></script>

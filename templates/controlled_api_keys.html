@@ -18,7 +18,7 @@
         </label>
         <div class="full">
           <strong>授权服务器</strong>
-          <p class="hint">以下显示服务器名称和 IP。勾选一个或多个服务器，密钥只能访问所选服务器的限速状态。</p>
+          <p class="hint">以下显示服务器名称和 IP。勾选一个或多个服务器，手动密钥可读取所选服务器的限速状态和 PT 登录凭据；自动部署的专属密钥仅可读取本机限速状态。</p>
           <div class="key-server-grid" id="key-server-list">
             {% for server in servers %}
             <label class="key-server-option">
@@ -50,7 +50,7 @@
   <div id="key-history-loading" class="hint">正在读取密钥记录…</div>
   <div class="table-wrap">
     <table class="data-table" id="key-history-table">
-      <thead><tr><th>密钥名称</th><th>授权服务器</th><th>密钥标识</th><th>创建时间</th><th>最近使用</th><th>状态</th><th>操作</th></tr></thead>
+      <thead><tr><th>密钥名称</th><th>来源</th><th>授权服务器</th><th>密钥标识</th><th>创建时间</th><th>最近使用</th><th>状态</th><th>操作</th></tr></thead>
       <tbody id="key-history-body"></tbody>
     </table>
   </div>
@@ -111,6 +111,7 @@
       keys.forEach((key) => {
         const row = document.createElement('tr');
         row.appendChild(makeCell(key.name || '未命名密钥'));
+        row.appendChild(makeCell(key.monitor_server_id ? '自动部署 · 仅限速' : '手动 · 含 PT'));
         const scopeCell = document.createElement('td');
         const scope = document.createElement('div');
         scope.className = 'key-scope-list';
@@ -150,6 +151,23 @@
               revoke.disabled = false;
             }
           });
+          if (key.monitor_server_id) {
+            const rotate = document.createElement('button');
+            rotate.type = 'button';
+            rotate.textContent = '重新注入';
+            rotate.onclick = async () => {
+              if (!confirm('验证通过后将撤销原专属密钥，是否继续？')) return;
+              rotate.disabled = true;
+              try {
+                const res = await fetch('/servers/' + key.monitor_server_id + '/monitor', {
+                  method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action:'inject'})
+                });
+                if (!res.ok) throw Error((await res.json()).error);
+                location.href = '/details#server-' + key.monitor_server_id;
+              } catch (err) { alert(err.message); rotate.disabled = false; }
+            };
+            actionCell.appendChild(rotate);
+          }
           actionCell.appendChild(revoke);
         } else {
           const remove = document.createElement('button');
