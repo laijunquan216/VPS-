@@ -242,7 +242,8 @@ async function copySummary(rowId) {
     return;
   }
 
-  const text = summaryNode.innerText;
+  // Preserve installer line breaks even when the card uses a single-line preview.
+  const text = summaryNode.textContent;
   try {
     if (navigator.clipboard && window.isSecureContext) {
       await navigator.clipboard.writeText(text);

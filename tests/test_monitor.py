@@ -42,6 +42,7 @@ class PanelTest(unittest.TestCase):
         app.init_db()
         app.init_db()
         self.m = app.monitor
+        self.enterContext(patch.object(self.m, 'queue', Queue()))
         with self.m.db() as db:
             db.execute("""INSERT INTO servers(name,ip,ssh_port,ssh_user,ssh_password,reset_day,renter_email)
                           VALUES('test','192.0.2.7',22,'root',?,24,'test@example.com')""",
@@ -72,7 +73,8 @@ class PanelTest(unittest.TestCase):
 
     def job(self, action):
         job = self.m.submit(1, action)
-        self.assertEqual(self.app.TASK_QUEUE.get(), ("monitor", job))
+        self.assertEqual(self.m.queue.get_nowait(), job)
+        self.assertTrue(self.app.TASK_QUEUE.empty())
         self.m.process(job)
         return self.c.get("/servers/1/monitor").json
 
@@ -83,7 +85,8 @@ class PanelTest(unittest.TestCase):
         self.assertEqual(payload["password"], "Vertex-Pass73")
         self.assertEqual(payload["pt"]["qb"]["port"], 48812)
         self.assertTrue(data["summary"].startswith(self.base))
-        self.assertTrue(data["summary"].endswith("管理地址: http://192.0.2.7:34567\n密码: Vertex-Pass73\n--------"))
+        self.assertEqual(data["summary"], self.base + "\n📊 Netcup 限速面板\n管理地址: http://192.0.2.7:34567\n--------")
+        self.assertEqual(data["summary"].count("Vertex-Pass73"), 1)
         self.assertNotIn(payload["key"], json.dumps(data))
         self.assertEqual(self.job("inject")["summary"].count("📊 Netcup"), 1)
         self.assertIn(data["summary"], self.c.get("/details").text)
@@ -109,6 +112,7 @@ class PanelTest(unittest.TestCase):
 
     def test_only_current_pt_and_safe_defaults(self):
         self.m.after_pt(1, self.log, OUTPUT)
+        self.assertTrue(self.m.queue.empty())
         self.assertTrue(self.app.TASK_QUEUE.empty())
         self.app.save_log(1, "success", "no pt", "no pt")
         self.assertEqual(self.job("deploy")["job"]["status"], "failed")
@@ -121,7 +125,7 @@ class PanelTest(unittest.TestCase):
         self.c.post("/monitor/settings", data=dict(url="https://panel.test", auto="on", retries=1),
                     headers=self.headers)
         self.m.after_pt(1, self.log, OUTPUT)
-        _, job = self.app.TASK_QUEUE.get_nowait()
+        job = self.m.queue.get_nowait()
         self.m.process(job)
         self.assertEqual(self.m.summary(self.row, self.base, delivery=True), self.base)
         with self.m.db() as db:
@@ -134,6 +138,9 @@ class PanelTest(unittest.TestCase):
                 db.execute("UPDATE servers SET pending_delivery_done=0,pending_delivery_at='2001-01-01 00:00:00'")
             self.app.run_scheduled_auto_delivery()
             self.assertEqual(send.call_count, 2)
+            for sent in send.call_args_list:
+                self.assertEqual(sent.args[1].count("Vertex-Pass73"), 1)
+                self.assertTrue(sent.args[1].endswith("管理地址: http://192.0.2.7:34567\n--------"))
             self.assertIn("📊 Netcup", send.call_args.args[1])
         with self.m.db() as db:
             self.m.reset(db, 1)
@@ -147,10 +154,10 @@ class PanelTest(unittest.TestCase):
         self.assertEqual(post().status_code, 202)
         self.assertEqual(post().status_code, 400)
         self.assertFalse(self.app.run_for_server(1)[0])
-        task = self.app.TASK_QUEUE.get_nowait()
+        task = self.m.queue.get_nowait()
         self.m.recover()
-        self.assertEqual(self.app.TASK_QUEUE.get_nowait(), task)
-        self.m.process(task[1])
+        self.assertEqual(self.m.queue.get_nowait(), task)
+        self.m.process(task)
         self.assertFalse(self.m.busy(1))
         self.assertTrue(self.app.run_for_server(1)[0])
         self.assertEqual(post().status_code, 400)
@@ -174,6 +181,8 @@ class PanelTest(unittest.TestCase):
             with self.assertRaises(StopIteration):
                 self.app.task_worker_loop()
             self.assertEqual(reset.call_count, 1)
+            self.transport.assert_not_called()
+            self.m.process(self.m.queue.get_nowait())
             self.transport.assert_called_once()
             with self.m.db() as db:
                 self.assertEqual(db.execute("SELECT status FROM monitor_tasks").fetchone()[0], "failed")
@@ -205,6 +214,106 @@ class PanelTest(unittest.TestCase):
             with self.m.db() as db:
                 self.assertEqual(db.execute("SELECT attempt,status FROM monitor_tasks").fetchone()[:], (2, "success"))
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM controlled_api_keys WHERE revoked_at IS NULL").fetchone()[0], 1)
+
+
+    def run_reset_once(self):
+        q = self.app.TASK_QUEUE
+        with patch.object(q, "get", side_effect=[q.get_nowait(), StopIteration]):
+            with self.assertRaises(StopIteration):
+                self.app.task_worker_loop()
+
+    def test_failed_ssh_before_reset_keeps_key_and_binding(self):
+        self.job("deploy")
+        with self.m.db() as db:
+            db.execute("UPDATE global_config SET reset_command='bash InstallNET.sh -pwd dummy'")
+        with patch.object(self.app, "connect_ssh", side_effect=RuntimeError("preflight failed")), \
+                patch.object(self.app, "send_result_email"):
+            self.assertTrue(self.app.run_for_server(1)[0])
+            self.run_reset_once()
+        self.assertIn("📊 Netcup", self.m.summary(self.row, self.base))
+        self.assertEqual(self.c.get("/api/v1/instances", headers={
+            "Authorization": "Bearer " + self.tokens[0]}).status_code, 200)
+
+    def test_api_failed_then_submitted_only_revokes_auto_key(self):
+        self.job("deploy")
+        manual = self.c.post("/api/controlled-api-keys", json={"server_ids": [1]}, headers=self.headers).json
+        with patch.object(self.app, "scp_reinstall_system", side_effect=RuntimeError("no image")):
+            self.app.run_remote(self.row, self.log, force_api_reinstall=True, notify_on_failure=False)
+        self.assertIn("📊 Netcup", self.m.summary(self.row, self.base))
+        with patch.object(self.app, "scp_reinstall_system"), patch.object(self.app.time, "sleep"), \
+                patch.object(self.app, "wait_for_ssh_reconnect", side_effect=RuntimeError("not ready")):
+            self.app.run_remote(self.row, self.log, force_api_reinstall=True, notify_on_failure=False)
+        self.assertEqual(self.m.summary(self.row, self.base), self.base)
+        for token, status in ((self.tokens[0], 401), (manual["token"], 200)):
+            self.assertEqual(self.c.get("/api/v1/instances", headers={"Authorization": "Bearer " + token}).status_code, status)
+
+    def test_renewal_during_monitor_wait_cancels_scheduled_reset(self):
+        job = self.m.submit(1, "deploy")
+        with self.m.db() as db:
+            db.execute("UPDATE monitor_tasks SET status='running' WHERE id=?", (job,))
+        self.assertTrue(self.app.run_for_server(1, "scheduled")[0])
+        with patch.object(self.app, "run_remote") as reset, patch.object(self.app.time, "sleep"):
+            self.run_reset_once()
+            self.assertEqual(self.app.TASK_QUEUE.qsize(), 1)
+            self.c.post("/servers/1/toggle-renew", headers=self.headers)
+            self.run_reset_once()
+            reset.assert_not_called()
+        self.assertEqual(self.app.get_server(1)["is_renewed"], 1)
+
+    def test_other_server_reset_independent_of_monitor_worker(self):
+        job = self.m.submit(1, "deploy")
+        with self.m.db() as db:
+            db.execute("UPDATE monitor_tasks SET status='running' WHERE id=?", (job,))
+            db.execute("""INSERT INTO servers(name,ip,ssh_port,ssh_user,ssh_password,reset_day)
+                          VALUES('second','192.0.2.8',22,'root',?,24)""", (self.app.encrypt_credential("fake"),))
+        self.assertTrue(self.app.run_for_server(2, "scheduled")[0])
+        def done(row, log_id, **kwargs):
+            self.app.update_log(log_id, "success", "second", "ok")
+        with patch.object(self.app, "run_remote", side_effect=done) as reset:
+            self.run_reset_once()
+            self.assertEqual(reset.call_args.args[0]["id"], 2)
+        self.assertTrue(self.m.busy(1))
+
+    def test_monitor_fault_does_not_interfere_with_copy_or_mail(self):
+        self.job("deploy")
+        with self.m.db() as db:
+            db.execute("UPDATE servers SET is_rented=1,renter_name='Alice',rental_rollover_key=?",
+                       (self.app._server_rental_cycle_key(self.row),))
+            db.execute("UPDATE monitor_deployments SET password='enc:fernet:v1:broken'")
+            db.execute("UPDATE monitor_settings SET delivery=1")
+        self.assertIn("📊 Netcup", self.c.get("/details").text)
+        self.assertEqual(self.c.get("/servers/1/monitor").json["summary"].count("密码:"), 1)
+        with patch.object(self.app, "send_email_to_recipient", return_value=True) as send:
+            self.c.post("/servers/1/send-delivery-email", headers=self.headers)
+            self.assertIn("📊 Netcup", send.call_args.args[1])
+            self.assertEqual(send.call_args.args[1].count("密码:"), 1)
+        with self.m.db() as db:
+            db.execute("UPDATE monitor_settings SET delivery=0")
+        self.assertEqual(self.m.summary(self.row, self.base, delivery=True), self.base)
+
+    def test_long_renewal_and_one_cycle_renewal_keep_monitor(self):
+        self.job("deploy")
+        now = self.app.datetime(2026, 12, 24, 1, 0, tzinfo=self.app.TIMEZONE)
+        with self.m.db() as db:
+            db.execute("""UPDATE servers SET auto_reset=1,reset_hour=1,reset_minute=0,
+                        renew_until_date='2027-01-10',is_renewed=1""")
+        with patch.object(self.app, "maybe_send_batch_email"):
+            self.app.check_scheduled_reset_jobs(now)
+            self.assertTrue(self.app.TASK_QUEUE.empty())
+            with self.m.db() as db:
+                db.execute("UPDATE servers SET renew_until_date='',is_renewed=1")
+            self.app.check_scheduled_reset_jobs(now.replace(year=2027, month=1))
+            self.assertTrue(self.app.TASK_QUEUE.empty())
+            self.assertFalse(self.app.get_server(1)["is_renewed"])
+        self.assertIn("📊 Netcup", self.m.summary(self.row, self.base))
+
+    def test_queued_monitor_yields_to_scheduled_reset(self):
+        job = self.m.submit(1, "deploy")
+        self.assertTrue(self.app.run_for_server(1, "scheduled")[0])
+        self.m.process(job)
+        self.transport.assert_not_called()
+        self.assertFalse(self.m.busy(1))
+        self.assertTrue(self.app.has_pending_or_running(1))
 
 
 class RemoteTest(unittest.TestCase):

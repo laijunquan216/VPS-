@@ -34,7 +34,7 @@
       }
       const detail = document.createElement('details');
       const title = document.createElement('summary');
-      title.textContent = '查看登录信息';
+      title.textContent = '查看管理地址';
       const pre = document.createElement('pre');
       pre.textContent = data.summary.split('📊 Netcup 限速面板').pop().trim();
       detail.append(title, pre);

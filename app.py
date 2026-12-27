@@ -4429,6 +4429,7 @@ def run_remote(server_row, running_log_id, notify_on_failure=True, notify_on_suc
             if force_api_reinstall and selected_api_image:
                 output_lines.append(f"一键API重置已指定镜像: {selected_api_image.get('name') or '-'}")
             scp_reinstall_system(mutable_server, output_lines, target_system=scp_reinstall_target, preferred_image=selected_api_image)
+            monitor.reset_submitted(server_row["id"])
             output_lines.append("SCP重装命令已提交，等待后续重连")
             time.sleep(POST_REINSTALL_WAIT_SECONDS)
             client, connected_pwd = wait_for_ssh_reconnect(mutable_server, output_lines, [mutable_server["ssh_password"]], timeout_seconds=SSH_RECONNECT_TIMEOUT_SECONDS)
@@ -4456,6 +4457,7 @@ def run_remote(server_row, running_log_id, notify_on_failure=True, notify_on_suc
                 wrapped = f"nohup bash -lc {shlex.quote(reset_command)} >/root/panel_reset.log 2>&1 &"
                 output_lines.append(f"执行 重置任务(后台): {reset_command}")
                 client.exec_command(wrapped)
+                monitor.reset_submitted(server_row["id"])
                 if force_reinstall:
                     reboot_delay = max(30, BIN_REINSTALL_REBOOT_DELAY_SECONDS)
                     reboot_cmd = f"nohup bash -lc 'sleep {reboot_delay}; sync; reboot' >/root/panel_reboot.log 2>&1 &"
@@ -4950,25 +4952,24 @@ def requeue_pending_tasks_on_startup():
 def task_worker_loop():
     while True:
         task_id = TASK_QUEUE.get()
-        if isinstance(task_id, tuple) and task_id[0] == "monitor":
-            try:
-                monitor.process(task_id[1])
-            except Exception:
-                log_system_event("monitor", "限速任务异常中断", level="error")
-            finally:
-                TASK_QUEUE.task_done()
-            continue
         task = None
         write_detailed_log("task_worker.pick", task_id=task_id, queue_size=TASK_QUEUE.qsize())
         try:
             with closing(get_conn()) as conn:
-                task = conn.execute("SELECT * FROM task_queue WHERE id = ?", (task_id,)).fetchone()
+                task = conn.execute("""SELECT q.*, EXISTS(
+                    SELECT 1 FROM monitor_tasks m WHERE m.server_id=q.server_id AND m.status='running'
+                    ) AS monitor_running FROM task_queue q WHERE q.id=?""", (task_id,)).fetchone()
             if not task or task["status"] not in ("queued", "retrying"):
                 write_detailed_log("task_worker.skip", task_id=task_id, reason="task missing or not queueable")
                 continue
 
             next_run_at = datetime.strptime(task["next_run_at"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=TIMEZONE)
             now_dt = datetime.now(TIMEZONE)
+            if task["monitor_running"]:
+                # Let other servers reset while this server finishes its monitor operation.
+                TASK_QUEUE.put(task_id)
+                time.sleep(0.25)
+                continue
             if next_run_at > now_dt:
                 TASK_QUEUE.put(task_id)
                 time.sleep(min((next_run_at - now_dt).total_seconds(), 1))
@@ -5034,13 +5035,6 @@ def task_worker_loop():
                 dd_command = build_bin_reinstall_command(dd_choice, dd_password)
             if api_reinstall:
                 selected_api_image = get_selected_scp_image(row)
-            # Invalidate this installation before a destructive reset, even if reconnect later fails.
-            cfg = get_global_config()
-            if (dd_choice or api_reinstall or get_scp_reinstall_target(row["reinstall_mode"])
-                    or is_reinstall_command(cfg["reset_command"] or "")):
-                with closing(get_conn()) as conn:
-                    monitor.reset(conn, row["id"])
-                    conn.commit()
             run_remote(
                 row,
                 task["log_id"],
@@ -5265,6 +5259,7 @@ def start_task_worker():
     requeue_pending_tasks_on_startup()
     monitor.recover()
     threading.Thread(target=task_worker_loop, daemon=True).start()
+    threading.Thread(target=monitor.worker, daemon=True, name="monitor-worker").start()
 
 
 def run_for_server(server_id, trigger_type="manual", batch_key=""):
@@ -5490,7 +5485,7 @@ def run_scheduled_auto_delivery(now_dt=None):
     touched_batch_keys = set()
 
     for row in due_rows:
-        if monitor.busy(row["id"]) and monitor.settings()["delivery"]:
+        if monitor.delivery_pending(row["id"]):
             continue
         recipient_name = (row["renter_name"] or "").strip() or "未填写"
         recipient_email = (row["renter_email"] or "").strip()
@@ -6280,7 +6275,8 @@ def details_page():
     with monitor.db() as db:
         states = {m["server_id"]: m["status"] for m in db.execute(
             "SELECT server_id,status FROM monitor_tasks WHERE id IN (SELECT MAX(id) FROM monitor_tasks GROUP BY server_id)")}
-        installed = {m["server_id"] for m in db.execute("SELECT server_id FROM monitor_deployments")}
+        installed = {(m["server_id"], m["ip"]): m["port"]
+                     for m in db.execute("SELECT server_id,ip,port FROM monitor_deployments")}
     now_dt = datetime.now(TIMEZONE)
     for r in rows:
         item = dict(r)
@@ -6310,11 +6306,12 @@ def details_page():
         item["api_image_options"] = image_options
         item["scp_selected_image"] = (item.get("scp_selected_image") or "").strip()
         state = states.get(item["id"])
+        monitor_port = installed.get((item["id"], item["ip"]))
         item["monitor_active"] = state in ("queued", "running", "retrying")
         item["monitor_label"] = (" · 执行中" if item["monitor_active"] else " · 异常" if state == "failed"
-                                 else " · 已安装" if item["id"] in installed else "")
-        if item["id"] in installed:
-            item["summary"] = monitor.summary(item, item.get("summary"))
+                                 else " · 已安装" if monitor_port else "")
+        if monitor_port:
+            item["summary"] = monitor.append_address(item.get("summary"), item["ip"], monitor_port)
         normalized_rows.append(item)
 
     rented_rows = [r for r in normalized_rows if r["is_rented"]]
@@ -7452,7 +7449,7 @@ def send_delivery_email(server_id):
         flash("请先填写租赁人邮箱", "error")
         return redirect(url_for("details_page"))
 
-    if monitor.busy(server_id) and monitor.settings()["delivery"]:
+    if monitor.delivery_pending(server_id):
         flash("请等待限速面板任务完成后再发货", "error")
         return redirect(url_for("details_page"))
     latest = ""

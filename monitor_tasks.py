@@ -1,4 +1,4 @@
-"""Independent job records dispatched via the panel's single remote-operation worker."""
+"""Separate serial worker for monitor tasks. Reset jobs retain their own queue."""
 import hashlib
 import ipaddress
 import json
@@ -6,6 +6,7 @@ import secrets
 import threading
 from contextlib import contextmanager
 from datetime import datetime
+from queue import Queue
 from urllib.parse import urlsplit
 
 from flask import flash, jsonify, redirect, request, url_for
@@ -41,6 +42,7 @@ class Monitor:
     def __init__(self, panel):
         self.panel = panel
         self.lock = threading.RLock()
+        self.queue = Queue()
 
     def now(self):
         return datetime.now(self.panel.TIMEZONE).strftime("%Y-%m-%d %H:%M:%S")
@@ -94,22 +96,35 @@ class Monitor:
         db.execute("DELETE FROM monitor_deployments WHERE server_id=?", (sid,))
         db.execute("DELETE FROM monitor_tasks WHERE server_id=?", (sid,))
 
-    def summary(self, row, base, delivery=False):
-        if delivery and not self.settings()["delivery"]:
-            return base
-        with self.db() as db:
-            item = one(db, "SELECT * FROM monitor_deployments WHERE server_id=? AND ip=?", row["id"], row["ip"])
-        if not item:
-            return base
-        password = self.panel.decrypt_credential(item["password"])
-        if delivery and not password:
-            return base
+    def reset_submitted(self, sid):
+        # Never let a failed cleanup trigger another OS reinstall.
+        try:
+            with self.db() as db:
+                self.reset(db, sid)
+        except Exception:
+            self.panel.app.logger.exception("重装已提交，限速绑定清理失败 server_id=%s", sid)
+
+    @staticmethod
+    def append_address(base, ip, port):
         lines = [base.rstrip()] if base else []
         if lines and not lines[0].endswith("--------"):
             lines.append("--------")
-        lines += ["📊 Netcup 限速面板", f"管理地址: http://{item['ip']}:{item['port']}",
-                  "密码: " + (password or "沿用原密码（未托管）"), "--------"]
+        lines.extend(["📊 Netcup 限速面板", f"管理地址: http://{ip}:{port}", "--------"])
         return "\n".join(lines)
+
+    def summary(self, row, base, delivery=False):
+        # Never decrypt a monitor credential to format the PT result or delivery email.
+        with self.db() as db:
+            item = one(db, """SELECT port FROM monitor_deployments
+                       WHERE server_id=? AND ip=? AND
+                       (?=0 OR (SELECT delivery FROM monitor_settings WHERE id=1)=1)""",
+                       row["id"], row["ip"], int(delivery))
+        return self.append_address(base, row["ip"], item["port"]) if item else base
+
+    def delivery_pending(self, sid):
+        with self.db() as db:
+            return bool(one(db, f"""SELECT 1 FROM monitor_tasks WHERE server_id=? AND status IN {ACTIVE}
+                             AND (SELECT delivery FROM monitor_settings WHERE id=1)=1""", sid))
 
     def submit(self, sid, action, port=0, password="", auto_log=None):
         cfg = self.settings()
@@ -138,17 +153,16 @@ class Monitor:
                 VALUES (?,?,?,'queued','等待执行',?,?,?,?)""",
                 (sid, row["ip"], action, parse_port(port or cfg["port"]), self.panel.encrypt_credential(password),
                  latest.get("id"), self.now())).lastrowid
-        self.panel.TASK_QUEUE.put(("monitor", job))
+        self.queue.put(job)
         return job
 
     def after_pt(self, sid, log_id, output):
         # Never let a monitor failure re-enter the PT retry path.
         try:
-            if self.settings()["auto"] and "qBittorrent" in output and "安装完成" in output:
+            if "qBittorrent" in output and "安装完成" in output and self.settings()["auto"]:
                 self.submit(sid, "deploy", auto_log=log_id)
         except Exception:
-            self.panel.log_system_event("monitor", "限速面板自动任务未入队，请检查设置或任务冲突",
-                                        level="error", server_id=sid)
+            self.panel.app.logger.exception("限速面板自动任务未入队 server_id=%s", sid)
 
     def recover(self):
         with self.db() as db:
@@ -157,7 +171,27 @@ class Monitor:
                 self.revoke(db, job["server_id"], job["pending_key"])
                 db.execute("UPDATE monitor_tasks SET status='queued',pending_key=NULL WHERE id=?", (job["id"],))
         for job in jobs:
-            self.panel.TASK_QUEUE.put(("monitor", job["id"]))
+            self.queue.put(job["id"])
+
+    def worker(self):
+        while True:
+            job_id = self.queue.get()
+            try:
+                self.process(job_id)
+            except Exception:
+                self.panel.app.logger.exception("限速任务异常中断 id=%s", job_id)
+                try:
+                    with self.db() as db:
+                        job = one(db, f"SELECT * FROM monitor_tasks WHERE id=? AND status IN {ACTIVE}", job_id)
+                        if job:
+                            self.revoke(db, job["server_id"], job["pending_key"])
+                            db.execute("""UPDATE monitor_tasks SET status='failed', pending_key=NULL,
+                                       message='限速任务异常中断', password='', updated=? WHERE id=?""",
+                                       (self.now(), job_id))
+                except Exception:
+                    self.panel.app.logger.exception("限速任务清理失败 id=%s", job_id)
+            finally:
+                self.queue.task_done()
 
     def progress(self, job_id, message):
         with self.db() as db:
@@ -242,8 +276,13 @@ class Monitor:
 
     def process(self, job_id):
         with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
             job = one(db, "SELECT * FROM monitor_tasks WHERE id=? AND status IN ('queued','retrying')", job_id)
             if not job:
+                return
+            if one(db, f"SELECT id FROM task_queue WHERE server_id=? AND status IN {ACTIVE}", job["server_id"]):
+                db.execute("""UPDATE monitor_tasks SET status='failed', message='已让位于本机重置任务',
+                           password='', updated=? WHERE id=?""", (self.now(), job_id))
                 return
             db.execute("""UPDATE monitor_tasks SET status='running',attempt=attempt+1,
                       message='正在连接 SSH',updated=? WHERE id=?""", (self.now(), job_id))
@@ -263,7 +302,7 @@ class Monitor:
                        updated=? WHERE id=?""", ("retrying" if retry else "failed", remote.ERRORS[code],
                        job["password"] if retry else "", self.now(), job_id))
         if retry:
-            timer = threading.Timer(15 * (job["attempt"] + 1), self.panel.TASK_QUEUE.put, args=(("monitor", job_id),))
+            timer = threading.Timer(15 * (job["attempt"] + 1), self.queue.put, args=(job_id,))
             timer.daemon = True
             timer.start()
 
