@@ -247,11 +247,57 @@ class TenantTests(unittest.TestCase):
         self.version, self.doc = version, doc
         self.doc['pages'][0]['body'] = '<p>新版自编教程</p>'
         self.save()
+        shared = keys & portal.references(self.doc['pages'][1:])
+        self.assertTrue(shared and keys - shared)
         for key in keys:
-            self.assertEqual(self.pub.get('/docs/media/' + key).status_code, 404)
+            self.assertEqual(self.pub.get('/docs/media/' + key).status_code, 200 if key in shared else 404)
         with closing(portal.connect(self.a)) as db, db:
             db.execute('PRAGMA user_version=1')
         self.assertEqual(self.state(), (self.version, self.doc))
+
+    def test_all_guides_have_published_pictures(self):
+        for page in self.doc['pages']:
+            html = self.pub.get('/docs/' + page['slug']).get_data(as_text=True)
+            keys = portal.references([page])
+            self.assertTrue(keys, page['slug'])
+            for key in keys:
+                self.assertIn('/docs/media/' + key, html)
+        for key in portal.references(self.doc['pages']):
+            response = self.pub.get('/docs/media/' + key)
+            self.assertEqual(response.mimetype, 'image/webp')
+            with Image.open(io.BytesIO(response.data)) as pic:
+                pic.load()
+                self.assertFalse(pic.getexif())
+        body = next(p['body'] for p in self.doc['pages'] if p['slug'] == 'schedule')
+        for phrase in ('先等十几分钟', '重新计时', 'RSS 历史'):
+            self.assertIn(phrase, body)
+        self.assertNotIn('<table>', body)
+        self.assertNotIn('<pre>', body)
+
+    def test_v3_upgrade_adds_missing_media_once_and_keeps_drafts(self):
+        import hashlib
+        import tenant_guides
+        old = '<p>文字版</p>'
+        digests = {}
+        for page in self.doc['pages']:
+            page['body'] = old
+            digests[page['slug']] = hashlib.sha256((page['title'] + '\n' + old).encode()).hexdigest()
+        self.doc['pages'][0]['body'] = '<p>自编版</p>'
+        self.doc['drafts'] = [dict(self.doc['pages'][1], body='<p>待审</p>')]
+        self.doc['pages'][2]['date'] = '2026-12-20'
+        with closing(portal.connect(self.a)) as db, db:
+            db.execute('DELETE FROM media')
+            db.execute('UPDATE content SET doc=?', (portal.pack(self.doc),))
+            db.execute('PRAGMA user_version=3')
+        with patch.dict(tenant_guides.ILLUSTRATED_V3, digests):
+            v, doc = self.state()
+        self.assertEqual(v, self.version + 1)
+        self.assertEqual(self.state(), (v, doc))
+        self.assertEqual(doc['pages'][:3], self.doc['pages'][:3])
+        self.assertEqual(doc['drafts'], self.doc['drafts'])
+        self.assertEqual(doc['pages'][3:], portal.seed()['pages'][3:])
+        with closing(portal.connect(self.a)) as db:
+            self.assertEqual(set(portal.media_keys(db)), portal.references(doc['pages']))
 
     def test_upgrade_preserves_user_work(self):
         import hashlib

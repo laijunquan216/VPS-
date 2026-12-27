@@ -19,7 +19,7 @@
   <article class="paper card">
     <h1>{{article.title}}</h1>
     <div class="row between bymeta dim">
-      <span>{% if article.date %}更新于 {{article.date}}{% else %}租户使用指南{% endif %}</span>
+      <span>{% if article.date %}更新于 {{article.date}}{% else %}租户使用指南{% endif %}{% if '<img ' in article.body %} · 点图放大{% endif %}</span>
       {% if practice %}<a class="try-lab" href="#vt-practice">试一遍 RSS 设置 ↓</a>{% endif %}
       <button class="row" data-copy="url">{{icon('copy',16)}}复制链接</button>
     </div>
@@ -39,5 +39,6 @@
 <dialog class="large" id="zoom">
   <div class="row between top"><span></span><button data-close aria-label="关闭">{{icon('x')}}</button></div>
   <div class="zoom"><img alt="查看大图"></div>
+  <small>点图片切换原图和缩略图，放大后可滑动查看。</small>
 </dialog>
 {% endblock %}
