@@ -102,7 +102,7 @@
     historyBody.replaceChildren();
     empty.hidden = true;
     try {
-      const response = await fetch('/api/controlled-api-keys', {headers:{'Accept':'application/json'}});
+      const response = await panelFetch('/api/controlled-api-keys', {headers:{'Accept':'application/json'}});
       const data = await response.json();
       if (!response.ok || !data.ok) throw new Error(data.error || '读取失败');
       loading.hidden = true;
@@ -142,7 +142,7 @@
             if (!window.confirm('确定撤销密钥“' + (key.name || '') + '”？撤销后使用该密钥的受控机将无法再访问主控机 API。')) return;
             revoke.disabled = true;
             try {
-              const result = await fetch('/api/controlled-api-keys/' + encodeURIComponent(key.id), {method:'DELETE',headers:{'Accept':'application/json'}});
+              const result = await panelFetch('/api/controlled-api-keys/' + encodeURIComponent(key.id), {method:'DELETE',headers:{'Accept':'application/json'}});
               const payload = await result.json();
               if (!result.ok || !payload.ok) throw new Error(payload.error || '撤销失败');
               await loadKeys();
@@ -159,7 +159,7 @@
               if (!confirm('验证通过后将撤销原专属密钥，是否继续？')) return;
               rotate.disabled = true;
               try {
-                const res = await fetch('/servers/' + key.monitor_server_id + '/monitor', {
+                const res = await panelFetch('/servers/' + key.monitor_server_id + '/monitor', {
                   method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action:'inject'})
                 });
                 if (!res.ok) throw Error((await res.json()).error);
@@ -178,7 +178,7 @@
             if (!window.confirm('确定删除已撤销密钥“' + (key.name || '') + '”的历史记录？删除后无法恢复。')) return;
             remove.disabled = true;
             try {
-              const result = await fetch('/api/controlled-api-keys/' + encodeURIComponent(key.id) + '/record', {method:'DELETE',headers:{'Accept':'application/json'}});
+              const result = await panelFetch('/api/controlled-api-keys/' + encodeURIComponent(key.id) + '/record', {method:'DELETE',headers:{'Accept':'application/json'}});
               const payload = await result.json();
               if (!result.ok || !payload.ok) throw new Error(payload.error || '删除失败');
               await loadKeys();
@@ -207,7 +207,7 @@
     createButton.disabled = true;
     status.textContent = '正在创建密钥…';
     try {
-      const response = await fetch('/api/controlled-api-keys', {
+      const response = await panelFetch('/api/controlled-api-keys', {
         method:'POST',
         headers:{'Content-Type':'application/json','Accept':'application/json'},
         body:JSON.stringify({name,server_ids:serverIds})

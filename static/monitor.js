@@ -105,7 +105,7 @@
     }
     el('controls').disabled = true;
     try {
-      const res = await fetch(url(id), {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+      const res = await panelFetch(url(id), {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
       if (res.redirected) throw Error('请重新登录');
       const data = await res.json();
       if (!res.ok) throw Error(data.error || '操作失败');

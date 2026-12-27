@@ -18,12 +18,14 @@
 
   {% if rental_section == 'settings' %}
   <form method="post" action="{{ url_for('update_renew_notice_days') }}" class="rental-notice-form">
+    {{ csrf_input() }}
     <label>服务器重置前X天自动发送续费通知（逗号分隔，如 5,2）
       <input name="renew_notice_days" value="{{ global_cfg.renew_notice_days or '5,2' }}" placeholder="5,2" />
     </label>
     <button type="submit">保存提醒设置</button>
   </form>
   <form method="post" action="{{ url_for('update_auto_delivery_delay_hours') }}" class="rental-notice-form">
+    {{ csrf_input() }}
     <label>自动发货延迟分钟（重置成功后）
       <input type="number" min="0" max="10080" step="0.1" name="auto_delivery_delay_hours" value="{{ global_cfg.auto_delivery_delay_minutes if global_cfg and global_cfg.auto_delivery_delay_minutes is not none else ((global_cfg.auto_delivery_delay_hours if global_cfg and global_cfg.auto_delivery_delay_hours is not none else 6) * 60) }}" placeholder="30" />
     </label>
@@ -55,11 +57,13 @@
       <div class="rental-col" data-label="下月租户">{{ row.next_month_tenant_text }}</div>
       <div class="rental-col rental-col-action" data-label="操作">
         <form method="post" action="{{ url_for('update_rental_reservation', server_id=row.id) }}" class="rental-reserve-form">
+          {{ csrf_input() }}
           <input name="reserved_renter_name" value="{{ row.reserved_renter_name or '' }}" placeholder="预定人" />
           <input name="reserved_renter_email" value="{{ row.reserved_renter_email or '' }}" placeholder="预定邮箱（可选）" />
           <button type="submit" class="secondary">保存预定</button>
         </form>
         <form method="post" action="{{ url_for('update_rental_next_status', server_id=row.id) }}" class="rental-next-form rental-next-form-nowrap">
+          {{ csrf_input() }}
           <select name="next_rent_status">
             <option value="unknown" {% if row.next_rent_status == 'unknown' %}selected{% endif %}>未知</option>
             <option value="confirmed" {% if row.next_rent_status == 'confirmed' %}selected{% endif %}>确认续租</option>
@@ -69,6 +73,7 @@
           <button type="submit">保存</button>
         </form>
         <form method="post" action="{{ url_for('send_manual_renew_notice_email', server_id=row.id) }}" class="rental-renew-mail-form">
+          {{ csrf_input() }}
           <button type="submit" class="secondary">续费邮件</button>
         </form>
         <button type="button" class="secondary rental-reserve-open" onclick="openReserveDialog({{ row.id }})">
@@ -79,6 +84,7 @@
     <div id="reserveDialog{{ row.id }}" class="rental-reserve-modal" hidden>
       <div class="rental-reserve-modal-card">
         <form method="post" action="{{ url_for('update_rental_reservation', server_id=row.id) }}" class="rental-reserve-dialog-form">
+          {{ csrf_input() }}
           <h3>{{ row.name }} - 预订信息</h3>
           <label>预订人
             <input name="reserved_renter_name" value="{{ row.reserved_renter_name or '' }}" placeholder="预订人" />

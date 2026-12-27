@@ -1,5 +1,6 @@
 import json
 import os
+import re
 from pathlib import Path
 from queue import Queue
 import secrets
@@ -145,6 +146,70 @@ class PanelTest(unittest.TestCase):
         with self.m.db() as db:
             self.m.reset(db, 1)
         self.assertEqual(self.m.summary(self.row, self.base), self.base)
+
+    def test_https_proxy_login_save_and_reload(self):
+        client = self.app.app.test_client()
+        headers = {"Origin": "https://panel.example.test", "Sec-Fetch-Site": "same-origin"}
+        login = client.get("/login")
+        token = re.search(r'name="_csrf" value="([^"]+)"', login.text)[1]
+        with patch.object(self.app, "verify_panel_password", return_value=True):
+            result = client.post("/login", headers=headers, data={"_csrf": token, "password": "test"})
+        self.assertEqual(result.status_code, 302)
+        page = client.get("/settings")
+        self.assertTrue(page.cache_control.no_store)
+        new_token = re.search(r'name="csrf-token" content="([^"]+)"', page.text)[1]
+        self.assertNotEqual(new_token, token)
+        form = page.text.split('action="/monitor/settings"', 1)[1].split('</form>', 1)[0]
+        self.assertIn(f'name="_csrf" value="{new_token}"', form)
+        data = dict(url=headers["Origin"], auto="on", delivery="on", retries="2", port="")
+        rejected = client.post("/monitor/settings", headers={**headers, "Accept": "text/html"},
+                               data=dict(data, _csrf=token))
+        self.assertEqual(rejected.status_code, 403)
+        self.assertIn("操作未执行", rejected.text)
+        self.assertEqual(self.m.settings()["url"], "https://panel.test")
+        saved = client.post("/monitor/settings", headers=headers, data=dict(data, _csrf=new_token))
+        self.assertEqual(saved.status_code, 302)
+        self.assertIn("限速面板设置已保存", client.get("/settings").text)
+        page = client.get("/settings").text
+        self.assertIn('value="https://panel.example.test"', page)
+        self.assertIn('name="auto" checked', page)
+        self.assertIn('name="delivery" checked', page)
+        self.assertEqual(self.m.settings()["retries"], 2)
+
+    def test_https_proxy_key_lifecycle_and_monitor(self):
+        keys = "/api/controlled-api-keys"
+        token = re.search(r'name="csrf-token" content="([^"]+)"', self.c.get("/throttle-keys").text)[1]
+        headers = {"Origin": "https://panel.example.test", "X-CSRF-Token": token}
+        create = self.c.post(keys, json={"server_ids": [1]}, headers=headers)
+        self.assertTrue(create.json["ok"])
+        path = keys + "/" + str(self.c.get(keys).json["keys"][0]["id"])
+        self.assertEqual(self.c.delete(path + "/record", headers=headers).status_code, 400)
+        self.assertTrue(self.c.delete(path, headers=headers).json["ok"])
+        self.assertTrue(self.c.get(keys).json["keys"][0]["revoked_at"])
+        self.assertTrue(self.c.delete(path + "/record", headers=headers).json["ok"])
+        self.assertEqual(self.c.get(keys).json["keys"], [])
+        check = self.c.post("/servers/1/monitor", headers=headers, json={"action": "check"})
+        self.assertEqual(check.status_code, 202)
+
+    def test_proxy_rejects_untrusted_and_mismatched_requests(self):
+        token = re.search(r'name="csrf-token" content="([^"]+)"', self.c.get("/details").text)[1]
+        other = self.app.app.test_client()
+        with other.session_transaction() as session:
+            session["logged_in"] = True
+        other.get("/details")
+        for client, headers in [
+            (self.c, {"Origin": "https://panel.example.test", "Sec-Fetch-Site": "same-origin"}),
+            (self.c, {"Origin": "https://localhost", "X-Forwarded-Proto": "https"}),
+            (self.c, {"Origin": "http://localhost", "X-CSRF-Token": "wrong"}),
+            (self.c, {"Origin": "null", "X-CSRF-Token": token}),
+            (self.c, {"Sec-Fetch-Site": "cross-site", "X-CSRF-Token": token}),
+            (self.c, {"Sec-Fetch-Site": "same-site", "X-CSRF-Token": token}),
+            (other, {"X-CSRF-Token": token}),
+        ]:
+            result = client.post("/api/controlled-api-keys", headers=headers, json={"server_ids": [1]})
+            self.assertEqual(result.status_code, 403)
+            self.assertEqual(result.json["error"], "csrf_origin_check_failed")
+        self.assertEqual(self.c.get("/api/controlled-api-keys").json["keys"], [])
 
     def test_mutation_guards_and_recovery(self):
         path = "/servers/1/monitor"

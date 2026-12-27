@@ -9,6 +9,7 @@
       <p class="hint">导出含加密凭据的 JSON 备份，或从已有备份恢复。</p>
     </div>
     <form method="post" action="{{ url_for('restore_backup') }}" enctype="multipart/form-data" class="mgmt-form">
+      {{ csrf_input() }}
       <div class="mgmt-field">
         <span class="mgmt-label">选择备份文件（.json）</span>
         <div class="file-picker">
@@ -32,6 +33,7 @@
       <p class="hint">按天数周期自动生成 JSON 备份并以附件发送到指定邮箱（需先配置 SMTP）。</p>
     </div>
     <form method="post" action="{{ url_for('update_backup_email_settings') }}" class="mgmt-form">
+      {{ csrf_input() }}
       <label class="inline mgmt-toggle-row">
         <input name="backup_email_enabled" type="checkbox" {% if global_cfg and global_cfg.backup_email_enabled %}checked{% endif %}/>
         <span>启用定期备份邮件</span>
@@ -58,6 +60,7 @@
       <p class="hint">当前库存页面地址：<a href="{{ stock_url }}" target="_blank" rel="noopener">{{ stock_url }}</a>（端口修改后需重启服务）</p>
     </div>
     <form method="post" action="{{ url_for('update_public_stock_settings') }}" class="mgmt-form">
+      {{ csrf_input() }}
       <div class="mgmt-field-grid">
         <label class="mgmt-field">
           <span class="mgmt-label">页面顶部名称</span>
@@ -80,6 +83,7 @@
       <p class="hint">关闭时只保留最轻量判断；开启后会写入请求与任务细节，建议排障时开启。</p>
     </div>
     <form method="post" action="{{ url_for('update_detailed_log_settings') }}" class="mgmt-form">
+      {{ csrf_input() }}
       <label class="inline mgmt-toggle-row">
         <input name="detailed_log_enabled" type="checkbox" {% if global_cfg and global_cfg.detailed_log_enabled %}checked{% endif %}/>
         <span>启用详细日志</span>
@@ -101,6 +105,7 @@
       <p class="hint">修改管理员登录密码，提交前需验证当前密码。</p>
     </div>
     <form method="post" action="{{ url_for('change_panel_password') }}" class="mgmt-form" onsubmit="return confirm('确认修改面板登录密码？')">
+      {{ csrf_input() }}
       <div class="mgmt-field-grid mgmt-field-grid-3">
         <label class="mgmt-field">
           <span class="mgmt-label">当前密码</span>

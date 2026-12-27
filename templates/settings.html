@@ -5,13 +5,14 @@
 <section class="panel" id="monitor-settings">
   <h2>限速面板自动部署</h2>
   <form method="post" action="/monitor/settings" class="grid-form">
+    {{ csrf_input() }}
     <label class="full">主控机 HTTPS 地址
       <input type="url" name="url" value="{{ monitor_cfg.url }}" placeholder="https://panel.example.com" />
     </label>
     <label>默认端口<input name="port" type="number" min="1024" max="65535" value="{{ monitor_cfg.port or '' }}" placeholder="留空随机分配 20000–60000"></label>
     <label>失败重试次数<input type="number" name="retries" value="{{ monitor_cfg.retries }}" min="0" max="5"></label>
-    <label class="full"><span><input type="checkbox" name="auto" {% if monitor_cfg.auto %}checked{% endif %}> PT 部署成功后自动安装并注入本机专属密钥</span></label>
-    <label class="full"><span><input type="checkbox" name="delivery" {% if monitor_cfg.delivery %}checked{% endif %}> 手动和自动发货邮件附带限速面板地址</span></label>
+    <label class="full inline"><input type="checkbox" name="auto" {% if monitor_cfg.auto %}checked{% endif %}> PT 部署成功后自动安装并注入本机专属密钥</label>
+    <label class="full inline"><input type="checkbox" name="delivery" {% if monitor_cfg.delivery %}checked{% endif %}> 手动和自动发货邮件附带限速面板地址</label>
     <p class="hint full">首次安装默认使用本次 Vertex 密码，仅监控，不执行删种或 RSS 修改。单独 DD 和 API 重装不触发安装。</p>
     <div><button type="submit">保存限速设置</button></div>
   </form>
@@ -19,6 +20,7 @@
 <section class="panel">
   <h2>服务器设置：全局任务（所有服务器共用）</h2>
   <form id="global-task-form" method="post" action="/global-tasks" class="settings-form-stack">
+    {{ csrf_input() }}
     <section class="settings-block">
       <h3>重置任务设置</h3>
       <div class="grid-form">
@@ -78,6 +80,7 @@
     </div>
 
     <form method="post" action="{{ url_for('upload_data_zip_for_ssh2') }}" enctype="multipart/form-data" class="grid-form" style="margin-top:10px;">
+      {{ csrf_input() }}
       <label class="full">上传 data.zip
         <input type="file" name="data_zip_file" accept=".zip,application/zip" required />
       </label>
@@ -86,6 +89,7 @@
     <p class="hint">手动上传压缩包直链：{{ global_cfg.data_zip_url or '暂无' }}</p>
 
     <form method="post" action="{{ url_for('package_local_vt_data_for_ssh2') }}" class="grid-form" style="margin-top:10px;">
+      {{ csrf_input() }}
       <label class="full">本机VT数据目录
         <input name="local_vt_data_path" placeholder="例如 /root/vertex/data/" value="{{ global_cfg.local_vt_data_path or '' }}" required />
       </label>
@@ -93,6 +97,7 @@
     </form>
 
     <form method="post" action="{{ url_for('upload_local_setting_json_for_packaging') }}" enctype="multipart/form-data" class="grid-form" style="margin-top:10px;">
+      {{ csrf_input() }}
       <label class="full">上传替换用 setting.json（仅用于打包，不修改本机原文件）
         <input type="file" name="local_setting_json_file" accept="application/json,.json" required />
       </label>
@@ -146,7 +151,7 @@
     const poll = async () => {
       if (!flowId) return;
       try {
-        const response = await fetch('/scp-accounts/device/' + encodeURIComponent(flowId) + '/poll', {
+        const response = await panelFetch('/scp-accounts/device/' + encodeURIComponent(flowId) + '/poll', {
           method: 'POST',
           headers: {'Accept': 'application/json'}
         });
@@ -180,7 +185,7 @@
       codeBox.hidden = true;
       setStatus('正在向 Netcup 申请设备授权码…');
       try {
-        const response = await fetch('/scp-accounts/device/start', {
+        const response = await panelFetch('/scp-accounts/device/start', {
           method: 'POST',
           headers: {'Content-Type': 'application/json', 'Accept': 'application/json'},
           body: JSON.stringify(Object.fromEntries(new FormData(form).entries()))
@@ -217,6 +222,7 @@
       <details class="scp-account-item">
         <summary>{{ loop.index }} {{ a.name }} ({{ a.username }}) - {{ a.api_endpoint }} [OIDC] | API状态: {{ a.api_status or "unknown" }} {% if a.api_checked_at %}({{ a.api_checked_at }}){% endif %}</summary>
         <form method="post" action="/scp-accounts/{{ a.id }}/update" class="grid-form">
+          {{ csrf_input() }}
           <label>账号别名<input name="name" value="{{ a.name }}" required /></label>
           <label>SCP账号<input name="username" value="{{ a.username }}" required /></label>
           <label class="full">OIDC Refresh Token<input name="refresh_token" type="password" value="" autocomplete="new-password" placeholder="留空则保留现有 Token；如需更换可粘贴新 Token" /></label>
@@ -227,9 +233,11 @@
         </form>
         <div class="button-row">
           <form method="post" action="/scp-accounts/{{ a.id }}/check">
+            {{ csrf_input() }}
             <button type="submit">检测API</button>
           </form>
           <form method="post" action="/scp-accounts/{{ a.id }}/delete" onsubmit="return confirm('确认删除该SCP账号?')">
+            {{ csrf_input() }}
             <button class="danger" type="submit">删除</button>
           </form>
         </div>
@@ -246,6 +254,7 @@
 <section class="panel">
   <h2>服务器分组设置</h2>
   <form method="post" action="/server-groups" class="grid-form">
+    {{ csrf_input() }}
     <label>分组名称<input name="name" required placeholder="例如 RS1000 G9.5" /></label>
     <label>分组排序<input name="sort_order" type="number" value="0" /></label>
     <label class="full">分组统一说明<textarea name="description" rows="2" placeholder="此分组服务器配置说明，会显示在库存页"></textarea></label>
@@ -257,6 +266,7 @@
   <details>
     <summary>#{{ g.id }} {{ g.name }}（排序 {{ g.sort_order }}）</summary>
     <form method="post" action="/server-groups/{{ g.id }}/update" class="grid-form">
+      {{ csrf_input() }}
       <label>分组名称<input name="name" value="{{ g.name }}" required /></label>
       <label>分组排序<input name="sort_order" type="number" value="{{ g.sort_order }}" required /></label>
       <label class="full">分组统一说明<textarea name="description" rows="2">{{ g.description }}</textarea></label>
@@ -266,6 +276,7 @@
       </div>
     </form>
     <form method="post" action="/server-groups/{{ g.id }}/delete" onsubmit="return confirm('确认删除分组? 删除后该分组服务器将变成未分组')">
+      {{ csrf_input() }}
       <button class="danger" type="submit">删除分组</button>
     </form>
   </details>
@@ -277,6 +288,7 @@
 <section class="panel">
   <h2>服务器设置：新增服务器</h2>
   <form method="post" action="/servers" class="grid-form">
+    {{ csrf_input() }}
     <label>名称<input name="name" required /></label>
     <label>租赁人<input name="renter_name" placeholder="例如 咸鱼：DABA" /></label>
     <label>租赁人邮箱<input name="renter_email" type="email" placeholder="tenant@example.com" /></label>
@@ -307,6 +319,7 @@
   <details>
     <summary>{{ s.sort_order }} {{ s.name }} ({{ s.ip }}) | 每月{{ s.reset_day }}日 {{ "%02d"|format(s.reset_hour or 1) }}:{{ "%02d"|format(s.reset_minute or 0) }} | 重试: {{ s.max_retries }}次 / 退避 {{ s.retry_backoff_seconds }} | 自动重置开关: {{ '开' if s.auto_reset else '关' }} | 续租状态: {{ '续租中（跳过定时重置）' if s.is_renewed else '未续租' }}</summary>
     <form method="post" action="/servers/{{ s.id }}/update" class="grid-form">
+      {{ csrf_input() }}
       <label>名称<input name="name" value="{{ s.name }}" required /></label>
       <label>租赁人<input name="renter_name" value="{{ s.renter_name }}" placeholder="例如 咸鱼：DABA" /></label>
       <label>租赁人邮箱<input name="renter_email" type="email" value="{{ s.renter_email or "" }}" placeholder="tenant@example.com" /></label>
@@ -332,6 +345,7 @@
     </form>
     <div class="button-row">
       <form method="post" action="/servers/{{ s.id }}/delete" onsubmit="return confirm('确认删除?')">
+        {{ csrf_input() }}
         <button class="danger" type="submit">删除</button>
       </form>
     </div>

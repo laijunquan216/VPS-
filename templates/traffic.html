@@ -6,6 +6,7 @@
   <div class="section-head">
     <h2>流量统计</h2>
     <form method="post" action="{{ url_for('refresh_traffic_page_data') }}">
+      {{ csrf_input() }}
       <button type="submit">手动更新数据</button>
     </form>
   </div>

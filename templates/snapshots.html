@@ -22,6 +22,7 @@
   {% if snapshot_server %}
   <div class="snapshot-grid snapshot-grid-4">
     <form method="post" action="/snapshots/create-online" class="grid-form snapshot-card">
+      {{ csrf_input() }}
       <input type="hidden" name="server_id" value="{{ snapshot_server.id }}" />
       <label>在线快照名<input name="snapshot_name" value="{{ snapshot_default_name }}" /></label>
       <label>描述<input name="snapshot_description" value="Auto snapshot" /></label>
@@ -29,6 +30,7 @@
     </form>
 
     <form method="post" action="/snapshots/create-offline" class="grid-form snapshot-card">
+      {{ csrf_input() }}
       <input type="hidden" name="server_id" value="{{ snapshot_server.id }}" />
       <label>离线快照名<input name="snapshot_name" value="{{ snapshot_default_name }}" /></label>
       <label>diskName<input name="snapshot_disk_name" value="vda" required /></label>
@@ -37,6 +39,7 @@
     </form>
 
     <form method="post" action="/snapshots/settings" class="grid-form snapshot-card">
+      {{ csrf_input() }}
       <input type="hidden" name="server_id" value="{{ snapshot_server.id }}" />
       <label class="inline"><input type="checkbox" name="snapshot_auto_enabled" {% if snapshot_server.snapshot_auto_enabled %}checked{% endif %} /> 启用定时快照</label>
       <p class="hint">
@@ -61,12 +64,14 @@
     </form>
     {% if snapshot_server.snapshot_auto_enabled %}
     <form method="post" action="/snapshots/disable" class="grid-form snapshot-card" onsubmit="return confirm('确认关闭该服务器的定时快照？')">
+      {{ csrf_input() }}
       <input type="hidden" name="server_id" value="{{ snapshot_server.id }}" />
       <button type="submit" class="warn">一键关闭定时快照</button>
     </form>
     {% endif %}
 
     <form method="post" action="/snapshots/cleanup" class="grid-form snapshot-card">
+      {{ csrf_input() }}
       <input type="hidden" name="server_id" value="{{ snapshot_server.id }}" />
       <label>手动清理保留数<input type="number" min="1" max="20" name="snapshot_keep_count" value="{{ snapshot_server.snapshot_keep_count or 3 }}" /></label>
       <button type="submit">执行快照清理</button>
@@ -88,6 +93,7 @@
         <td>{{ snap.uuid or '-' }}</td>
         <td>
           <form method="post" action="/snapshots/delete" onsubmit="return confirm('确认删除快照 {{ snap.name }} ?')">
+            {{ csrf_input() }}
             <input type="hidden" name="server_id" value="{{ snapshot_server.id }}" />
             <input type="hidden" name="snapshot_delete_name" value="{{ snap.name }}" />
             <button type="submit" class="warn small">删除</button>

@@ -303,20 +303,43 @@ def _clear_login_failures(client_ip):
     with _LOGIN_ATTEMPTS_LOCK:
         _LOGIN_ATTEMPTS.pop(client_ip, None)
 
+
+@app.template_global()
+def csrf_token():
+    if "_csrf" not in session:
+        session["_csrf"] = secrets.token_urlsafe(32)
+    return session["_csrf"]
+
+
+@app.template_global()
+def csrf_input():
+    return Markup('<input type="hidden" name="_csrf" value="{}">').format(csrf_token())
+
+
 def _same_origin_mutation():
+    # TLS termination and Host rewriting can hide the public origin from Waitress.
+    # Authenticate browser forms and local JS with a token from this signed session.
+    site = request.headers.get("Sec-Fetch-Site", "").lower()
+    if site in {"cross-site", "same-site"} or request.headers.get("Origin", "").strip().lower() == "null":
+        return False
+    supplied = request.headers.get("X-CSRF-Token")
+    if supplied is None and request.mimetype in {"application/x-www-form-urlencoded", "multipart/form-data"}:
+        supplied = request.form.get("_csrf")
+    if supplied is not None:
+        expected = session.get("_csrf", "")
+        return bool(expected and supplied.isascii() and hmac.compare_digest(expected, supplied))
+
+    # Older same-origin clients keep their strict Origin/Referer check.
     source = (request.headers.get("Origin") or request.headers.get("Referer") or "").strip()
     if not source or source.lower() == "null":
         return False
     try:
         parsed = urlparse.urlsplit(source)
-        forwarded_scheme = (request.headers.get("X-Forwarded-Proto") or request.scheme).split(",")[0].strip().lower()
-        return bool(
-            parsed.netloc
-            and parsed.netloc.lower() == request.host.lower()
-            and parsed.scheme.lower() == forwarded_scheme
-        )
-    except Exception:
+        return bool(parsed.netloc and parsed.netloc.lower() == request.host.lower()
+                    and parsed.scheme.lower() == request.scheme.lower())
+    except ValueError:
         return False
+
 
 def _write_initial_admin_password(password):
     password_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "initial_admin_password")
@@ -5883,7 +5906,10 @@ def require_login():
     if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
         if request.endpoint == "login_submit" or session.get("logged_in"):
             if not _same_origin_mutation():
-                return jsonify({"error": "csrf_origin_check_failed"}), 403
+                message = "页面验证失败，操作未执行。请刷新原页面后重试。"
+                if request.accept_mimetypes.best == "text/html":
+                    return render_template("csrf_error.html", message=message), 403
+                return jsonify(error="csrf_origin_check_failed", message=message), 403
     if request.endpoint in public_endpoints:
         return None
     if request.endpoint is None:
@@ -5896,6 +5922,8 @@ def require_login():
 
 @app.after_request
 def detailed_request_log(response):
+    if response.mimetype == "text/html" and (session.get("logged_in") or request.endpoint in {"login_page", "login_submit"}):
+        response.headers["Cache-Control"] = "private, no-store"
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "same-origin")
@@ -6237,6 +6265,7 @@ def login_submit():
         _clear_login_failures(client_ip)
         session.clear()
         session["logged_in"] = True
+        csrf_token()
         flash("登录成功", "success")
         return redirect(url_for("details_page"))
 
