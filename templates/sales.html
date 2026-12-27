@@ -1,0 +1,107 @@
+{% extends "base.html" %}
+{% set title = '销售与客服' %}
+{% set active = 'sales' %}
+{% block content %}
+<style>
+#sales {line-height:1.55;overflow-wrap:anywhere}
+#sales .bar,#sales .chips{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+#sales .bar{justify-content:space-between}
+#sales h1,#sales h2,#sales h3{margin:0}
+#sales h1{font-size:25px}
+#sales h2{font-size:18px}
+#sales h3{font-size:16px}
+#sales small,#sales .muted{color:var(--muted);font-size:13px}
+#sales .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin:18px 0}
+#sales .stats .panel{margin:0; padding:15px 20px}
+#sales .stats strong{font-size:28px;margin-right:7px}
+#sales .layout{display:grid;grid-template-columns:1.15fr 1fr;gap:18px;align-items:start}
+#sales .layout .panel{min-width:0}
+#sales .model{border-top:1px solid var(--border);margin-top:16px;padding-top:15px}
+#sales .slot{display:flex;align-items:baseline;gap:10px;margin-top:9px;font-size:14px;font-variant-numeric:tabular-nums}
+#sales .slot b{margin-left:auto;white-space:nowrap}
+#sales .tag,#sales .chips button{padding:4px 10px;font-size:13px;font-weight:500;color:var(--primary);background:var(--primary-soft);border-radius:8px;white-space:nowrap}
+#sales .stock{color:var(--ok-text);background:var(--ok-soft)}
+#sales .chips{margin:14px 0;gap:6px}
+#sales .chips button{min-height:32px}
+#sales .chips button:hover{border-color:var(--primary)}
+#sales textarea{font:inherit;line-height:1.65;background:var(--surface);width:100%;resize:vertical;padding:12px;display:block;margin:10px 0;border-radius:12px;border:1px solid var(--border);color:var(--text)}
+#sales #answer{background:var(--card)}
+#sales .warning{color:var(--bad-text)}
+@media(max-width:850px){
+ #sales .layout{grid-template-columns:100%;gap:0}
+ #sales .layout form{grid-row:1}
+ #sales .stats{gap:6px}
+ #sales .stats .panel{padding:10px}
+ #sales .stats strong{font-size:22px}
+ #sales .slot{font-size:13px;gap:7px}
+}
+</style>
+<div id="sales">
+  <div class="bar">
+    <div><h1>销售与客服</h1><small>北京时间 {{ stamp }} · 每次查询重新读取</small></div>
+    <a class="button-link secondary" href="{{ url_for('sales_desk') }}">刷新库存</a>
+  </div>
+  {% for warning in warnings %}<p role="alert" class="warning">{{ warning }}</p>{% endfor %}
+  {% if totals %}
+  <div class="stats">
+    {% for key,label in [('stock','当前现货'), ('future','可预订'), ('held','暂不报价')] %}
+    <div class="panel"><small>{{ label }}</small><div><strong>{{ totals[key] }}</strong>台</div></div>
+    {% endfor %}
+  </div>
+  {% endif %}
+  <div class="layout">
+    <section class="panel">
+      <div class="bar"><h2>型号与档期</h2><a href="{{ url_for('tutorials') }}">管理报价与教程</a></div>
+      <small>已续租、预留、待发货及执行任务中的机器暂不报价。预订需人工确认。</small>
+      {% for group in groups %}
+      <div class="model">
+        <div class="bar"><h3>{{ group.model }}</h3><b>{{ group.price or '价格待确认' }}</b></div>
+        {% for key,label in [('stock','现货'),('future','预订')] %}
+          {% for period,count in group[key] %}
+          <div class="slot"><span class="tag {{ key }}">{{ label }}</span><span>{{ period }}</span><b>{{ count }} 台</b></div>
+          {% endfor %}
+        {% endfor %}
+        {% if not group.stock and not group.future %}<small>暂无可报价档期</small>{% endif %}
+      </div>
+      {% else %}<p class="muted">{{ '暂无服务器记录' if totals else '库存暂不可用' }}</p>{% endfor %}
+    </section>
+    <form class="panel" method="post" action="{{ url_for('sales_desk') }}" autocomplete="off">
+      {{ csrf_input() }}
+      <div class="bar"><h2><label for="question">客服回复预览</label></h2><span class="tag">本地匹配</span></div>
+      <div class="chips">
+        {% for sample in ['现在有货吗？','G12 多少钱？','RS1000 有哪些档期？','馒头能刷吗？','最长休眠时间怎么办？','我的机器什么时候到期？'] %}
+        <button type="button">{{ sample }}</button>
+        {% endfor %}
+      </div>
+      <textarea id="question" name="question" required maxlength="300" rows="3" placeholder="输入客户问题，请去掉个人信息">{{ question }}</textarea>
+      <div class="bar"><small>仅生成草稿，不会发送或锁库存</small><button type="submit">生成回复</button></div>
+      <div class="model">
+        <div class="bar"><h3><label for="answer">回复草稿</label></h3><small>{{ source }}</small></div>
+        <textarea id="answer" rows="8" placeholder="可以在这里编辑回复，确认后复制。">{{ answer }}</textarea>
+        <div class="bar"><small id="copy-result" role="status">发送前请核对档期和价格</small><button type="button" class="secondary" id="copy">复制回复</button></div>
+      </div>
+    </form>
+  </div>
+</div>
+<script>
+(() => {
+  const field = document.querySelector('#sales #question');
+  const answer = document.querySelector('#sales #answer');
+  const status = document.querySelector('#sales #copy-result');
+  document.querySelectorAll('#sales .chips button').forEach(btn => btn.onclick = () => {
+    field.value = btn.textContent;
+    field.form.requestSubmit();
+  });
+  document.querySelector('#sales #copy').onclick = async () => {
+    if (!answer.value.trim()) { status.textContent = '请先生成或填写回复'; return; }
+    try {
+      await navigator.clipboard.writeText(answer.value);
+      status.textContent = '已复制';
+    } catch {
+      answer.select();
+      status.textContent = '已选中文字，请手动复制';
+    }
+  };
+})();
+</script>
+{% endblock %}

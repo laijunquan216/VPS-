@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 from flask import abort, jsonify, render_template, request, send_file, url_for
 from markupsafe import Markup
 
+import nc_sales
 from tenant_guides import guide_pictures, seed, upgrade_articles
 
 IMAGE = re.compile(r'[a-f0-9]{32}')
@@ -309,6 +310,7 @@ def public_data(panel):
 
 def install(panel):
     admin, public = panel.app, panel.public_app
+    nc_sales.install(panel, SITE_NAMES)
     public.jinja_env.globals['site_names'] = SITE_NAMES
 
     @admin.get('/tutorials')
