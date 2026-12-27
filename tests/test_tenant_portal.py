@@ -366,6 +366,30 @@ class TenantTests(unittest.TestCase):
             self.assertIn(key, html)
             self.assertEqual(self.pub.get('/docs/media/' + key).mimetype, 'image/webp')
 
+    def test_monitor_v6_flowchart_upgrade(self):
+        import hashlib
+        import tenant_guides
+        key = tenant_guides.picture_key('monitorflow')
+        monitor = next(p for p in self.doc['pages'] if p['slug'] == 'monitor')
+        monitor['body'] = '<p>旧版限速教程</p>'
+        digest = hashlib.sha256((monitor['title'] + '\n' + monitor['body']).encode()).hexdigest()
+        with closing(portal.connect(self.a)) as db, db:
+            db.execute('DELETE FROM media WHERE key=?', (key,))
+            db.execute('UPDATE content SET doc=?', (portal.pack(self.doc),))
+            db.execute('PRAGMA user_version=6')
+        with patch.dict(tenant_guides.ILLUSTRATED_V6, monitor=digest):
+            v, doc = self.state()
+        self.assertEqual(v, self.version + 1)
+        self.assertEqual(self.state(), (v, doc))
+        html = self.pub.get('/docs/monitor').get_data(as_text=True)
+        url = '/docs/media/' + key
+        self.assertEqual(html.count(url), 1)
+        self.assertLess(html.index('恢复时间由 Netcup 决定'), html.index(url))
+        self.assertLess(html.index(url), html.index('登录，先保持'))
+        with Image.open(io.BytesIO(self.pub.get(url).data)) as img:
+            self.assertEqual(img.format, 'WEBP')
+            img.verify()
+
     def test_upgrade_preserves_user_work(self):
         import hashlib
         import tenant_guides

@@ -203,6 +203,7 @@ A 的 VT 只给 A 的 qB 派任务，B 的 VT 只给 B 的 qB 派任务。两个
 以本店 VPS1000 G12 为例，Netcup 按**过去 24 小时**滚动计算流量。超过 2 TB 时临时限速到 **200 Mbit/s**，不再满足限速条件后由 Netcup 自动解除。具体以所租套餐为准。
 举个例子，今天下午 3 点看的是昨天下午 3 点到现在。到下午 4 点，昨天最早那一小时移出统计，今天新跑的一小时又计入。如果 VT 还在不断推新种，qB 继续下载和上传，用量就可能一直降不下来。过了午夜也不会清零。
 面板从主控读取限速状态。开启托管后，它可以让选中的 VT 订阅暂停接新种，同时处理 qB 里已有的任务，减少限速期间的流量。**恢复时间由 Netcup 决定**，不用手填 2 TB，也不用等到月度重置日。
+@ monitorflow VPS1000 G12 单机限速控制流程图。仅监控时不改任务。开启托管后，限速时暂停所选 RSS，按分类处理全部 qB 任务，删除未受保护的任务和文件。恢复高速后重新启用所选订阅，已删除的文件不会恢复。
 # 1　登录，先保持「仅监控」
 打开发货里的限速面板，先看①最近巡检时间，再点②「体质分析」，找到自己机器的③当前状态。「正常运行」表示这次巡检没有检测到限速。若显示「等待首次巡检」或「状态未知」，先等下一轮，持续没有结果就联系管理员。
 @ scan ① 最近巡检　② 体质分析　③ 当前状态
@@ -438,6 +439,7 @@ ILLUSTRATED_V3 = {
 }
 ILLUSTRATED_V4 = {"monitor": "dbd33bf190fc603cb79460a60959a13841df61b25236a246696f443c9d098518"}
 ILLUSTRATED_V5 = {"monitor": "928096c0ff05551eeac4d2767936170725d045cb2c73f4ea5033371d30468a36"}
+ILLUSTRATED_V6 = {"monitor": "68364ad502ade024f3982504601e3019468eb1f9e28543e1ff32d7b46dfce9bd"}
 RETIRED = {"mt", "credit", "hr", "cross-seed", "space"}
 
 
@@ -455,7 +457,7 @@ def upgrade_articles(doc, from_version=0):
         digest = hashlib.sha256((page['title'] + '\n' + page['body']).encode()).hexdigest()
         previous = PREVIOUS_VERTEX if slug == "vertex" else PREVIOUS.get(slug)
         if digest not in (ORIGINAL[slug], previous, ILLUSTRATED_V3.get(slug),
-                          ILLUSTRATED_V4.get(slug), ILLUSTRATED_V5.get(slug)):
+                          ILLUSTRATED_V4.get(slug), ILLUSTRATED_V5.get(slug), ILLUSTRATED_V6.get(slug)):
             continue
         if slug in RETIRED:
             doc['pages'].remove(page)

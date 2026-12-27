@@ -20,7 +20,7 @@ from tenant_guides import guide_pictures, seed, upgrade_articles
 
 IMAGE = re.compile(r'[a-f0-9]{32}')
 SLUG = re.compile(r'[a-z0-9][a-z0-9-]{0,63}')
-GUIDE_VERSION = 6
+GUIDE_VERSION = 7
 MAX_IMAGE = 10 * 1024 ** 2
 MAX_TEXT = 4 * 1024 ** 2
 COLUMNS = ['站点', '黑白盒', '盒子上传限制', '单种参考 MB/s', '上传下载量关系', '超速处理',
