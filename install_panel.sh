@@ -90,29 +90,47 @@ install_python_venv_deps() {
 }
 
 if ! command -v "$PYTHON_BIN" >/dev/null 2>&1; then
-  echo "[ERROR] python3 未安装，请先安装 Python 3.10+"
+  echo "[ERROR] python3 未安装，请先安装 Python 3.11+（兼容已有的 3.9 和 3.10 环境）"
   exit 1
 fi
 
-install_python_venv_deps
-
+# Check the interpreter used by systemd, which may differ from python3 on PATH.
 mkdir -p "$APP_DIR"
+VENV_PY="$APP_DIR/.venv/bin/python"
+if [ ! -x "$VENV_PY" ] || ! "$VENV_PY" -m pip --version >/dev/null 2>&1; then
+  install_python_venv_deps
+  "$PYTHON_BIN" -m venv "$APP_DIR/.venv"
+fi
+
+# Leave the running panel's code and templates untouched if dependency setup fails.
+"$VENV_PY" - <<'PYTHON'
+import sys
+print("[INFO] 面板 Python", sys.version.split()[0])
+if sys.version_info < (3, 9):
+    sys.exit("面板需要 Python 3.9 或更高版本")
+PYTHON
+"$VENV_PY" -m pip install --upgrade pip
+"$VENV_PY" -m pip install -r requirements.txt
+"$VENV_PY" - <<'PYTHON'
+from io import BytesIO
+from PIL import Image
+from tenant_portal import encode_image
+
+buf = BytesIO()
+Image.new("RGBA", (2, 2)).save(buf, "PNG")
+with Image.open(BytesIO(encode_image(buf.getvalue()))) as image:
+    image.load()
+    if image.format != "WEBP":
+        raise SystemExit("教程图片 WebP 编解码检查失败")
+print("[INFO] Pillow", Image.__version__, "教程图片读写检查通过")
+PYTHON
+
 cp -f app.py tenant_portal.py tenant_guides.py pt_sites.json delivery_template.py monitor_tasks.py monitor_deploy.py monitor_remote.py requirements.txt "$APP_DIR"/
 mkdir -p "$APP_DIR/templates" "$APP_DIR/static"
 cp -f templates/*.html "$APP_DIR/templates/"
 cp -f static/style.css static/monitor.js static/tenant.css static/tenant.js "$APP_DIR/static/"
 
 cd "$APP_DIR"
-
-# 兼容上次失败后留下的半成品 .venv 目录
-if [ ! -x .venv/bin/python ] || [ ! -f .venv/bin/activate ]; then
-  rm -rf .venv
-  "$PYTHON_BIN" -m venv .venv
-fi
-
-source .venv/bin/activate
-pip install --upgrade pip
-pip install -r requirements.txt
 
 cat > "$APP_DIR/.env" <<EOF
 VPS_PANEL_DB=$APP_DIR/panel.db

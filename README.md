@@ -24,6 +24,12 @@ git pull
 sudo bash install_panel.sh
 ```
 
+### 主控机 Python 兼容性
+
+新装建议 Python 3.11 或更高版本。已有 Python 3.9 虚拟环境可直接运行更新脚本，安装时自动选择 Pillow 11.3.0。Python 3.10 及以上沿用新版 Pillow。Python 3.9 已结束官方支持，请安排后续升级。安装脚本会在复制应用文件之前用服务实际使用的解释器安装依赖并验证 PNG 转 WebP 及读回。
+
+若旧版安装提示 `No matching distribution found for Pillow<14,>=12.2.0`，请在源码目录执行 `git pull --ff-only && sudo bash install_panel.sh`。无需删除虚拟环境或数据库。
+
 ## 公开库存与租户教程
 
 升级沿用上方安装脚本，新增 Pillow 图片处理依赖。库存服务仍使用原端口，首页 `/` 和 `/inventory` 沿用服务器分组、说明、现货和预订档期。租户可按机型筛选、查看档期、搜索教程、打开文章直链和查阅 PT 站点资料。对外反向代理请指向库存端口，并转发该域名下的所有路径，包括 `/static/` 和 `/docs/`。

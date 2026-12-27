@@ -4,7 +4,7 @@ import secrets
 import sqlite3
 import tempfile
 import unittest
-from contextlib import closing
+from contextlib import ExitStack, closing
 from unittest.mock import patch
 
 from cryptography.fernet import Fernet
@@ -15,13 +15,15 @@ import tenant_portal as portal
 
 class TenantTests(unittest.TestCase):
     def setUp(self):
-        tmp = self.enterContext(tempfile.TemporaryDirectory())
-        self.enterContext(patch.dict(os.environ, FLASK_SECRET=secrets.token_hex(32),
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        tmp = stack.enter_context(tempfile.TemporaryDirectory())
+        stack.enter_context(patch.dict(os.environ, FLASK_SECRET=secrets.token_hex(32),
                                      PANEL_CREDENTIAL_KEY=Fernet.generate_key().decode()))
         import app
         self.a = app
-        self.enterContext(patch.object(app, 'DB_PATH', os.path.join(tmp, 'panel.db')))
-        self.enterContext(patch.object(app, '_write_initial_admin_password'))
+        stack.enter_context(patch.object(app, 'DB_PATH', os.path.join(tmp, 'panel.db')))
+        stack.enter_context(patch.object(app, '_write_initial_admin_password'))
         app.init_db()
         with app.monitor.db() as db:
             db.execute("""INSERT INTO servers(name,ip,ssh_port,ssh_user,ssh_password,reset_day,renter_email)
@@ -133,6 +135,21 @@ class TenantTests(unittest.TestCase):
         self.save()
         self.assertEqual(self.c.post('/tutorials/remove/' + key, headers=self.headers).status_code, 200)
         self.assertEqual(self.c.get('/tutorials/media/' + key).status_code, 404)
+
+    def test_static_image_roundtrip(self):
+        for fmt in ('JPEG', 'PNG', 'WEBP'):
+            with self.subTest(fmt=fmt):
+                buf = io.BytesIO()
+                Image.new('RGB', (21, 7), 'green').save(buf, fmt)
+                with Image.open(io.BytesIO(portal.encode_image(buf.getvalue()))) as image:
+                    image.load()
+                    self.assertEqual(image.format, 'WEBP')
+                    self.assertEqual(image.size, (21, 7))
+        animated = io.BytesIO()
+        Image.new('RGBA', (3, 3), 'blue').save(animated, 'PNG', save_all=True,
+                                               append_images=[Image.new('RGBA', (3, 3), 'red')])
+        with self.assertRaisesRegex(ValueError, '静态 PNG'):
+            portal.encode_image(animated.getvalue())
 
     def test_invalid_input_rollback(self):
         self.assertEqual(self.c.post('/tutorials/upload', headers=self.headers,

@@ -1,6 +1,7 @@
 import json
 import os
 import re
+from contextlib import ExitStack
 from pathlib import Path
 from queue import Queue
 import secrets
@@ -31,19 +32,20 @@ IP address: 192.0.2.7
 
 class PanelTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.enterContext(patch.dict(os.environ, FLASK_SECRET=secrets.token_hex(32),
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        tmp = stack.enter_context(tempfile.TemporaryDirectory())
+        stack.enter_context(patch.dict(os.environ, FLASK_SECRET=secrets.token_hex(32),
                                     PANEL_CREDENTIAL_KEY=Fernet.generate_key().decode()))
         import app
         self.app = app
-        self.enterContext(patch.object(app, "DB_PATH", tmp.name + "/test.db"))
-        self.enterContext(patch.object(app, "TASK_QUEUE", Queue()))
-        self.enterContext(patch.object(app, "_write_initial_admin_password"))
+        stack.enter_context(patch.object(app, "DB_PATH", tmp + "/test.db"))
+        stack.enter_context(patch.object(app, "TASK_QUEUE", Queue()))
+        stack.enter_context(patch.object(app, "_write_initial_admin_password"))
         app.init_db()
         app.init_db()
         self.m = app.monitor
-        self.enterContext(patch.object(self.m, 'queue', Queue()))
+        stack.enter_context(patch.object(self.m, 'queue', Queue()))
         with self.m.db() as db:
             db.execute("""INSERT INTO servers(name,ip,ssh_port,ssh_user,ssh_password,reset_day,renter_email)
                           VALUES('test','192.0.2.7',22,'root',?,24,'test@example.com')""",
@@ -56,7 +58,7 @@ class PanelTest(unittest.TestCase):
         self.headers = {"Origin": "http://localhost"}
         with self.c.session_transaction() as session:
             session["logged_in"] = True
-        self.transport = self.enterContext(patch.object(monitor_deploy, "execute", side_effect=self.remote))
+        self.transport = stack.enter_context(patch.object(monitor_deploy, "execute", side_effect=self.remote))
         self.tokens = []
 
     def remote(self, row, payload, pin, progress):

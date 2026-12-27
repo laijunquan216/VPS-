@@ -5,8 +5,9 @@ import os
 import re
 import secrets
 import sqlite3
+import tempfile
 import zipfile
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime
 from html import escape
 from html.parser import HTMLParser
@@ -136,9 +137,39 @@ def validate(data, images):
     return out
 
 
+@contextmanager
+def backup_stream(upload):
+    # On Python 3.9/3.10 Werkzeug's SpooledTemporaryFile lacks seekable(),
+    # which ZipFile needs when reading entries. Stream to disk, not RAM.
+    if hasattr(upload.stream, 'seekable'):
+        yield upload.stream
+    else:
+        with tempfile.TemporaryFile() as buf:
+            upload.save(buf)
+            buf.seek(0)
+            yield buf
+
+
+def check_static_png(raw):
+    # Bound PNG metadata and reject animated chunks before older decoders load them.
+    if not raw.startswith(b'\x89PNG\r\n\x1a\n'):
+        return
+    pos = 8
+    while pos + 12 <= len(raw):
+        size = int.from_bytes(raw[pos:pos + 4], 'big')
+        kind = raw[pos + 4:pos + 8]
+        check(kind not in (b'acTL', b'fcTL', b'fdAT'), "仅支持静态 PNG 图片")
+        check(kind != b'eXIf' or size <= 65535, "PNG 元数据过大，请先导出为普通截图")
+        pos += size + 12
+        check(pos <= len(raw), "PNG 文件不完整")
+        if kind == b'IEND':
+            return
+
+
 def encode_image(raw):
     from PIL import Image, ImageOps
     check(len(raw) <= MAX_IMAGE, "单张图片不能超过 10 MB")
+    check_static_png(raw)
     try:
         with Image.open(io.BytesIO(raw), formats=['PNG', 'JPEG', 'WEBP']) as img:
             check(img.width * img.height <= 24000000 and not getattr(img, 'is_animated', False))
@@ -328,7 +359,6 @@ def install(panel):
 
     @admin.get('/tutorials/backup')
     def tutorial_backup():
-        import tempfile
         buf = tempfile.SpooledTemporaryFile(max_size=4194304)
         with closing(connect(panel)) as db, zipfile.ZipFile(buf, 'w') as archive:
             db.execute("BEGIN")
@@ -344,7 +374,8 @@ def install(panel):
     @admin.post('/tutorials/restore')
     def tutorial_restore():
         try:
-            with zipfile.ZipFile(request.files['archive'].stream) as archive, closing(connect(panel)) as db, db:
+            with backup_stream(request.files['archive']) as stream, zipfile.ZipFile(stream) as archive, \
+                    closing(connect(panel)) as db, db:
                 manifest = archive.getinfo('guides.json')
                 check(manifest.file_size <= MAX_TEXT)
                 check(all(x.compress_type == zipfile.ZIP_STORED for x in archive.infolist()))
