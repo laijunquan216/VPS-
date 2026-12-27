@@ -114,7 +114,16 @@ PYTHON
 "$VENV_PY" - <<'PYTHON'
 from io import BytesIO
 from PIL import Image
-from tenant_portal import encode_image
+from tenant_portal import encode_image, references
+from tenant_guides import guide_pictures, seed
+
+keys = references(seed()['pages'])
+for key, raw in guide_pictures(keys.copy()):
+    with Image.open(BytesIO(raw), formats=['WEBP']) as picture:
+        picture.load()
+    keys.remove(key)
+if keys:
+    raise SystemExit("教程图片缺失，请重新拉取完整仓库")
 
 buf = BytesIO()
 Image.new("RGBA", (2, 2)).save(buf, "PNG")
@@ -125,6 +134,8 @@ with Image.open(BytesIO(encode_image(buf.getvalue()))) as image:
 print("[INFO] Pillow", Image.__version__, "教程图片读写检查通过")
 PYTHON
 
+mkdir -p "$APP_DIR/guide_images"
+cp -f guide_images/*.webp "$APP_DIR/guide_images/"
 cp -f app.py tenant_portal.py tenant_guides.py pt_sites.json delivery_template.py monitor_tasks.py monitor_deploy.py monitor_remote.py requirements.txt "$APP_DIR"/
 mkdir -p "$APP_DIR/templates" "$APP_DIR/static"
 cp -f templates/*.html "$APP_DIR/templates/"

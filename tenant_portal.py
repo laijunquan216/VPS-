@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 from flask import abort, jsonify, render_template, request, send_file, url_for
 from markupsafe import Markup
 
-from tenant_guides import seed, upgrade_articles
+from tenant_guides import guide_pictures, seed, upgrade_articles
 
 IMAGE = re.compile(r'[a-f0-9]{32}')
 SLUG = re.compile(r'[a-z0-9][a-z0-9-]{0,63}')
@@ -190,31 +190,39 @@ def pack(data):
     return value
 
 
+def add_pictures(db, doc):
+    missing = references(doc['pages']).difference(media_keys(db))
+    db.executemany('INSERT INTO media VALUES(?,?)', guide_pictures(missing))
+
+
 def connect(panel):
     # Isolate image writes and editorial transactions from tasks, traffic and credential backups.
     path = os.fspath(panel.DB_PATH) + '.guides'
     db = sqlite3.connect(path, timeout=5)
     try:
-        if db.execute('PRAGMA user_version').fetchone()[0] == 0:
+        if db.execute('PRAGMA user_version').fetchone()[0] < 2:
             os.chmod(path, 0o600)
             with db:
                 db.execute('BEGIN IMMEDIATE')
                 db.execute('CREATE TABLE IF NOT EXISTS media(key TEXT PRIMARY KEY, body BLOB NOT NULL)')
                 db.execute('CREATE TABLE IF NOT EXISTS content(id INTEGER PRIMARY KEY, version INTEGER, doc TEXT)')
                 # Another request may already have migrated this DB while we waited.
-                if db.execute('PRAGMA user_version').fetchone()[0] == 0:
+                if db.execute('PRAGMA user_version').fetchone()[0] < 2:
                     if db.execute('SELECT 1 FROM content WHERE id=1').fetchone():
                         _, doc = read(db)
                         if upgrade_articles(doc):
                             # An existing custom collection may already be near the editor limit.
                             updated = json.dumps(doc, ensure_ascii=False)
                             if len(updated.encode()) <= MAX_TEXT:
+                                add_pictures(db, doc)
                                 db.execute('UPDATE content SET version=version+1, doc=? WHERE id=1', (updated,))
                             else:
                                 panel.app.logger.warning('教程库容量不足，保留原有文章')
                     else:
-                        db.execute('INSERT INTO content VALUES(1,1,?)', (pack(validate(seed(), set())),))
-                    db.execute('PRAGMA user_version=1')
+                        doc = seed()
+                        add_pictures(db, doc)
+                        db.execute('INSERT INTO content VALUES(1,1,?)', (pack(validate(doc, set(media_keys(db)))),))
+                    db.execute('PRAGMA user_version=2')
         return db
     except Exception:
         db.close()

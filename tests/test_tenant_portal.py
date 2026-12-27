@@ -216,6 +216,43 @@ class TenantTests(unittest.TestCase):
         for slug in ('vertex', 'rules'):
             self.assertNotIn('id="vt-practice"', self.pub.get('/docs/' + slug).get_data(as_text=True))
 
+    def test_illustrated_walkthrough_migration(self):
+        import hashlib
+        import tenant_guides
+        page = self.doc['pages'][0]
+        new_body = page['body']
+        keys = portal.references([page])
+        self.assertEqual(len(keys), 13)
+        self.doc.update(contact='保留联系方式', prices={'1': '自定价格'})
+        page.update(title='上版', body='<p>文字版</p>')
+        digest = hashlib.sha256('上版\n<p>文字版</p>'.encode()).hexdigest()
+        with closing(portal.connect(self.a)) as db, db:
+            db.execute('DELETE FROM media')
+            db.execute('UPDATE content SET doc=?', (portal.pack(self.doc),))
+            db.execute('PRAGMA user_version=1')
+        with patch.object(tenant_guides, 'PREVIOUS_VERTEX', digest):
+            version, doc = self.state()
+        self.assertEqual(version, self.version + 1)
+        self.assertEqual(self.state(), (version, doc))
+        self.assertEqual(doc['pages'][0]['body'], new_body)
+        self.assertEqual(doc['pages'][1:], self.doc['pages'][1:])
+        self.assertEqual(doc['prices'], self.doc['prices'])
+        self.assertEqual(doc['contact'], self.doc['contact'])
+        for key in keys:
+            response = self.pub.get('/docs/media/' + key)
+            self.assertEqual(response.mimetype, 'image/webp')
+            with Image.open(io.BytesIO(response.data)) as pic:
+                pic.load()
+                self.assertFalse(pic.getexif())
+        self.version, self.doc = version, doc
+        self.doc['pages'][0]['body'] = '<p>新版自编教程</p>'
+        self.save()
+        for key in keys:
+            self.assertEqual(self.pub.get('/docs/media/' + key).status_code, 404)
+        with closing(portal.connect(self.a)) as db, db:
+            db.execute('PRAGMA user_version=1')
+        self.assertEqual(self.state(), (self.version, self.doc))
+
     def test_upgrade_preserves_user_work(self):
         import hashlib
         import tenant_guides

@@ -10,16 +10,16 @@
     </div>
     <div data-stage="1" hidden>
       <strong>Vertex　/　任务配置　/　RSS 任务</strong>
-      <div class="lab-row"><span>01 · 其他站 <small>未启用</small></span><button data-act="other">编辑</button></div>
-      <div class="lab-row"><span>02 · MT 馒头 <small>未启用</small></span><button data-act="edit">编辑</button></div>
+      <div class="lab-row"><span>其他站 <small>未启用</small></span><button data-act="other">编辑</button></div>
+      <div class="lab-row"><span>01.馒头(需开V) <small>未启用</small></span><button data-act="edit">编辑</button></div>
     </div>
     <div data-stage="2" hidden>
       <strong>新增 / 编辑 RSS 任务</strong>
-      <div class="lab-row"><span>别名</span><b>02 · MT 馒头</b></div>
+      <div class="lab-row"><span>别名</span><b>01.馒头(需开V)</b></div>
       <label class="lab-row">启用<input type="checkbox" id="lab-on"></label>
       <label class="lab-row">下载器<span><input type="checkbox" id="lab-client" checked> 01-NC-1</span></label>
       <div class="lab-row"><span>RssUrl 列表<small id="lab-url">请填写自己的 RSS 地址</small></span><button data-act="paste">粘贴示例</button></div>
-      <div class="lab-row"><small>其余项保留站点预设</small><button data-act="apply">应用</button></div>
+      <div class="lab-row"><small>其余项保留站点预设</small><button data-act="apply">应用 | 完成</button></div>
     </div>
     <div data-stage="3" hidden>
       <strong>Vertex　/　任务历史　/　RSS 历史</strong>
@@ -56,13 +56,13 @@
     find('[data-act=qb]').hidden=true;
     find('[data-act=finish]').hidden=false;
     find('#lab-progress').textContent='下载中 · 进度 36% · 已上传 18 MiB';
-    stage(0,'假设你想开通 MT 馒头。站点生成了两条链接，点一下你要复制的那一行。');
+    stage(0,'假设你有符合要求的馒头 VIP 账号。站点生成了两条链接，点一下你要复制的那一行。');
   }
   const actions={
     reset,
     reader:()=>show('这条适合看更新，可能只有详情页。请选写着「BT 客户端」的那一行。'),
-    copy:()=>stage(1,'已选好示例链接。回到 VT，找「MT 馒头」所在行，点右边的编辑。'),
-    other:()=>show('这个模板属于其他站。找到 MT 馒头那一行再点编辑。'),
+    copy:()=>stage(1,'已选好示例链接。回到 VT，找「馒头」所在行，点右边的编辑。'),
+    other:()=>show('这个模板属于其他站。找到 馒头那一行再点编辑。'),
     edit:()=>stage(2,'真实页面要往下滚到表单。勾选「启用」，保留本机下载器，点「粘贴示例」，最后点「应用」。'),
     paste:()=>{pasted=true;find('#lab-url').textContent='https://mt.example.invalid/rss/…';show('已填入演示链接。确认启用和下载器都已勾选，再点应用。')},
     apply:()=>{
