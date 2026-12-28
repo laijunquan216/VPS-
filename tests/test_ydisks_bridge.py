@@ -82,8 +82,8 @@ class AdapterTests(YdisksFixture, unittest.TestCase):
                    status='received', sender_id='u1', message_type='text', content=text)
         self.inbox.append(dict(msg, **overrides))
 
-    def submit(self):
-        self.bridge.run()
+    def submit(self, auto_ship=False):
+        self.bridge.run(auto_ship=auto_ship)
         self.message(self.inbox[-1]['content'].split('「')[1].split('」')[0].replace(
             '你的邮箱地址', 'buyer@example.org'))
         self.bridge.run()
@@ -91,6 +91,174 @@ class AdapterTests(YdisksFixture, unittest.TestCase):
         self.message(self.inbox[-1]['content'].split('「')[1].split('」')[0])
         self.bridge.run()
         self.assertEqual(self.call('status', self.who)['order']['delivery'], 'queued')
+
+    def consign_setup(self, timeout=False):
+        self.shipments = []
+
+        def remote(method, path, data=None):
+            if path == '/orders/001/nc-consign':
+                self.assertEqual(method, 'POST')
+                self.shipments.append(data)
+                if timeout:
+                    raise TimeoutError()
+                return dict(success=True, status='shipped')
+            return self.yd(method, path, data)
+        self.bridge.yd = remote
+
+    def test_confirm_only_after_mail_and_ack(self):
+        self.consign_setup()
+        self.submit(auto_ship=True)
+        self.assertFalse(self.shipments)
+        mail.run(self.a, self.now)
+        self.lose_ack = True
+        self.bridge.run(auto_ship=True)
+        self.assertFalse(self.shipments)
+        self.lose_ack = False
+        self.bridge.run(auto_ship=True)
+        self.reopen()
+        self.bridge.run(auto_ship=True)
+        self.assertEqual(self.shipments, [dict(cookie_id='shop1', buyer_id='u1', item_id='i1',
+            spec_name='', spec_value='', amount_cents=7200, delivery='sent',
+            revision=self.call('status', self.who)['order']['revision'])])
+        self.send.assert_called_once()
+        self.assertEqual(len(self.inbox), 5)
+
+    def test_uncertain_confirmation_never_replayed(self):
+        self.consign_setup(timeout=True)
+        self.submit(auto_ship=True)
+        mail.run(self.a, self.now)
+        self.bridge.run(auto_ship=True)
+        self.assertEqual(len(self.shipments), 1)
+        self.reopen()
+        self.bridge.run(auto_ship=True)
+        self.assertIn('shipment_uncertain', str(self.events))
+        self.send.assert_called_once()
+
+    def test_existing_job_stays_manual(self):
+        self.submit()
+        mail.run(self.a, self.now)
+        self.bridge.run(auto_ship=True)
+        self.assertIn('check_platform_shipment', str(self.events))
+
+    def test_refund_blocks_platform_confirmation(self):
+        self.submit(auto_ship=True)
+        mail.run(self.a, self.now)
+        self.bridge.run()
+        self.call('payment', dict(self.paid, status='review'))
+        self.bridge.run(auto_ship=True)
+        self.assertIn('check_delivery', str(self.events))
+
+    def test_restocks_only_after_matching_baseline(self):
+        self.remote['status'] = 'other'
+        self.stock['quantity'] = 1
+        for qty, seconds, writes in [(1, 0, 0), (3, 1, 0), (3, 59, 0), (3, 1, 1)]:
+            self.now += timedelta(seconds=seconds)
+            self.reopen()
+            with patch.object(self.bridge, 'inventory', return_value={self.sku: qty}):
+                self.bridge.run(write_stock=True, restock=True)
+            self.assertEqual(len(self.writes), writes)
+        self.assertEqual(self.writes, [dict(expected_quantity=1, quantity=3)])
+
+    def test_platform_sale_before_nc_never_refilled(self):
+        self.remote['status'] = 'other'
+        with patch.object(self.bridge, 'inventory', return_value={self.sku: 3}):
+            self.bridge.run(write_stock=True, restock=True)
+            self.stock['quantity'] = 2
+            for _ in range(3):
+                self.now += timedelta(minutes=1)
+                self.bridge.run(write_stock=True, restock=True)
+        self.assertFalse(self.writes)
+        self.assertIn('check_stock_gap', str(self.events))
+
+    def dates_setup(self):
+        self.remote['status'] = 'other'
+        self.cfg.update(bindings=[], calendars=[dict(group_id=9, item_id='i1', amount_cents=7200)])
+        self.reopen()
+        row = dict(key='sku:a', spec_name='起租日期', spec_value='NC·2026-12-24',
+                   price_cents=7200, quantity=0)
+        self.stock.update(multi_spec=True, skus=[row, dict(row, key='sku:b',
+                          spec_value='NC·2027-01-06', quantity=1)])
+        self.dates = []
+        for n in (9, 10):
+            start = int((self.now + timedelta(days=n)).timestamp())
+            end = start + 31*86400
+            self.dates.append(dict(sku=f'9/future/{start}/{end}', starts=start, ends=end,
+                                   kind='future', quantity=n-8))
+
+        def snapshot(*args):
+            return dict(ok=True, shop='shop1', as_of=int(self.now.timestamp()), items=self.dates,
+                        version=api.digest(json.dumps(self.dates, sort_keys=True)))
+        self.bridge.nc = snapshot
+
+        def platform(method, path, data=None):
+            if path.endswith('/nc-specs'):
+                self.assertEqual((method, path), ('PUT', '/items/shop1/i1/nc-specs'))
+                self.writes.append(data)
+                return dict(success=True, status='updated')
+            return self.yd(method, path, data)
+        self.bridge.yd = platform
+
+    def test_edit_dates_and_recover_sold_mapping(self):
+        self.dates_setup()
+        self.assertEqual(self.bridge.run(write_stock=True), 0)
+        self.assertFalse(self.writes)
+        self.assertEqual(self.bridge.run(write_stock=True, manage_dates=True), 0)
+        self.assertEqual(len(self.writes), 1)
+        plan = self.writes[0]
+        self.assertEqual(plan['remove'], ['sku:a'])
+        self.assertEqual(plan['add'], [dict(value='NC·2027-01-07', price_cents=7200, quantity=2)])
+        self.assertEqual(len(plan['expected']), 2)
+        old = self.dates.pop()
+        nc = self.bridge.nc
+        self.reopen()
+        self.bridge.nc = nc
+        counts = self.bridge.inventory()
+        self.assertNotIn(old['sku'], counts)
+        order = dict(self.remote, status='pending_ship', spec_name='起租日期', spec_value='NC·2027-01-07')
+        self.assertEqual(self.bridge.binding(order)['sku'], old['sku'])
+
+    def test_date_write_timeout_requires_readback(self):
+        self.dates_setup()
+        nc, yd = self.bridge.nc, self.bridge.yd
+
+        def lost(method, path, data=None):
+            result = yd(method, path, data)
+            if method == 'PUT':
+                raise TimeoutError()
+            return result
+
+        self.bridge.yd = lost
+        self.assertEqual(self.bridge.run(write_stock=True, manage_dates=True), 1)
+        self.reopen()
+        self.bridge.nc, self.bridge.yd = nc, yd
+        self.assertEqual(self.bridge.run(write_stock=True, manage_dates=True), 1)
+        self.assertIn('dates_uncertain', str(self.events))
+        self.stock['skus'][0].update(key='sku:c', quantity=2, spec_value='NC·2027-01-07')
+        self.assertEqual(self.bridge.run(write_stock=True, manage_dates=True), 0)
+        self.assertIn('dates_verified', str(self.events))
+        self.assertEqual(len(self.writes), 1)
+
+    def test_ambiguous_date_and_unknown_positive_row(self):
+        self.dates_setup()
+        self.stock['skus'][0]['quantity'] = 1
+        self.assertEqual(self.bridge.run(write_stock=True, manage_dates=True), 1)
+        self.assertFalse(self.writes)
+        self.assertIn('unknown_active_date', str(self.events))
+        old = self.dates[0]
+        self.dates.append(dict(old, ends=old['ends']+1,
+                               sku=old['sku'].rsplit('/', 1)[0] + '/' + str(old['ends']+1)))
+        with self.assertRaisesRegex(Hold, 'ambiguous_date'):
+            self.bridge.run(write_stock=True, manage_dates=True)
+        self.assertFalse(self.writes)
+
+    def test_invalid_options_and_overlapping_groups(self):
+        with self.assertRaises(Hold):
+            self.make().run(auto_ship=True)
+        with self.assertRaises(Hold):
+            self.bridge.run(manage_dates=True)
+        self.cfg['calendars'] = [dict(group_id=1, item_id='i1', amount_cents=7200)]
+        with self.assertRaisesRegex(Hold, 'invalid_calendar'):
+            self.make()
 
     def test_preview_and_explicit_downward_write(self):
         self.assertEqual(self.make().run(), 0)

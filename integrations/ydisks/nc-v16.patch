@@ -1,0 +1,1492 @@
+diff --git a/README.md b/README.md
+index eaf8b3a2b17aece3fbddc469ea976de0bd9d8c09..2d89447ff654085d3f4bddc4fbf71da0a0ba0ee6 100644
+--- a/README.md
++++ b/README.md
+@@ -96,6 +96,7 @@ project. This project is an open-source third-party component that works with it
+ | Request pacing | Per-account MTOP pacing, bounded batches that stop on risk control, and an account-level block of automatic reviews, red-flower requests and polishing after a risk hit. |
+ | Security center | Reads each enabled account's Xianqi score and violation records from the seller-workbench security center, and notifies you when a new violation is detected (deduplicated by violation number; the first successful poll only establishes a baseline). |
+ | Notifications | Bark, DingTalk, Feishu, WeCom, Telegram, email, custom Webhooks, and the Agent event channel. |
++| NC adapter | Separately authorized shipment confirmation and rental date SKU management |
+ | AI Agent operation | `ydxianyu-cli` (`npm install -g @ydisks/ydxianyu-cli`, published with formal releases) and an operator Skill for shell-capable agents, signed agent event push, and per-token hourly write budgets with audit. See [AI Agent access](docs/wiki/AI-Agent-CLI.md). |
+ | Storage and security | SQLite/MySQL/PostgreSQL, embedded Goose migrations, AES-256-GCM sensitive-field encryption, log redaction, and outbound-address validation. |
+ | LAN access | Desktop installers can choose in System Settings whether other devices on the network may open the management page (local-only by default; applies after a service restart). |
+diff --git a/README.zh-CN.md b/README.zh-CN.md
+index c3ff4607d00a0da9b2b4800545ee26dd54cda43e..d6ef09e0583e236ac3fd6ded985b14fd111bac13 100644
+--- a/README.zh-CN.md
++++ b/README.zh-CN.md
+@@ -97,6 +97,7 @@ Ydisks 的官方工具 [Ydisks 网盘助手](https://www.ydisks.com/drive-assist
+ | 安全中心 | 读取每个启用账号在卖家工作台安全中心的闲气值与违规记录，检测到新增违规时通知（按违规编号去重，首轮只建立基线不通知） |
+ | 数据看板 | 活跃账号、订单、营收、库存、商品销量与金额统计 |
+ | 通知告警 | Bark、钉钉、飞书、企业微信、Telegram、邮件、自定义 Webhook 和 Agent 事件 |
++| NC 适配器 | 独立授权的平台发货确认和起租日期规格管理 |
+ | AI Agent 运营 | 供可执行命令行的 Agent 使用的 `ydxianyu-cli`（`npm install -g @ydisks/ydxianyu-cli`，随正式版本发布）与运营 Skill、带签名的 Agent 事件推送、令牌每小时写预算与审计，见 [AI Agent 接入](docs/wiki/AI-Agent-CLI.zh-CN.md) |
+ | 数据存储 | SQLite、MySQL、PostgreSQL，内置按方言执行的 Goose 数据库迁移 |
+ | 安全能力 | 管理端会话、敏感字段 AES-256-GCM 加密、日志脱敏和出站地址校验 |
+diff --git a/api/openapi.yaml b/api/openapi.yaml
+index 53a683277589859879649c4aa4defaf6e6a82e60..dabc0059f7d2f7b220c9bfed081c1703405e18f8 100644
+--- a/api/openapi.yaml
++++ b/api/openapi.yaml
+@@ -4771,6 +4771,155 @@ paths:
+             application/json:
+               schema:
+                 $ref: '#/components/schemas/ErrorResponse'
++  "/api/v1/orders/{order_id}/nc-consign":
++    post:
++      operationId: postNCConsign
++      summary: 仅确认已交付的 NC 订单，不发送卡密
++      security: [{bearerAuth: []}]
++      parameters:
++        - {name: order_id, in: path, required: true, schema: {type: string}}
++      requestBody:
++        required: true
++        content:
++          application/json:
++            schema:
++              $ref: '#/components/schemas/NCReceipt'
++      responses:
++        '200':
++          description: 操作已完成
++          content:
++            application/json:
++              schema:
++                $ref: '#/components/schemas/NCResult'
++        '400':
++          description: 请核对权限、订单或库存
++          content:
++            application/json:
++              schema:
++                $ref: '#/components/schemas/ErrorResponse'
++        '401':
++          description: 请核对权限、订单或库存
++          content:
++            application/json:
++              schema:
++                $ref: '#/components/schemas/ErrorResponse'
++        '403':
++          description: 请核对权限、订单或库存
++          content:
++            application/json:
++              schema:
++                $ref: '#/components/schemas/ErrorResponse'
++        '404':
++          description: 请核对权限、订单或库存
++          content:
++            application/json:
++              schema:
++                $ref: '#/components/schemas/ErrorResponse'
++        '409':
++          description: 请核对权限、订单或库存
++          content:
++            application/json:
++              schema:
++                $ref: '#/components/schemas/ErrorResponse'
++        '422':
++          description: 请核对权限、订单或库存
++          content:
++            application/json:
++              schema:
++                $ref: '#/components/schemas/ErrorResponse'
++        '500':
++          description: 请核对权限、订单或库存
++          content:
++            application/json:
++              schema:
++                $ref: '#/components/schemas/ErrorResponse'
++        '501':
++          description: 请核对权限、订单或库存
++          content:
++            application/json:
++              schema:
++                $ref: '#/components/schemas/ErrorResponse'
++        '502':
++          description: 请核对权限、订单或库存
++          content:
++            application/json:
++              schema:
++                $ref: '#/components/schemas/ErrorResponse'
++  "/api/v1/items/{cookie_id}/{item_id}/nc-specs":
++    put:
++      operationId: putNCSpecs
++      summary: 按完整快照调整起租日期规格
++      security: [{bearerAuth: []}]
++      parameters:
++        - {name: cookie_id, in: path, required: true, schema: {type: string}}
++        - {name: item_id, in: path, required: true, schema: {type: string}}
++      requestBody:
++        required: true
++        content:
++          application/json:
++            schema:
++              $ref: '#/components/schemas/NCCatalog'
++      responses:
++        '200':
++          description: 操作已完成
++          content:
++            application/json:
++              schema:
++                $ref: '#/components/schemas/NCResult'
++        '400':
++          description: 请核对权限、订单或库存
++          content:
++            application/json:
++              schema:
++                $ref: '#/components/schemas/ErrorResponse'
++        '401':
++          description: 请核对权限、订单或库存
++          content:
++            application/json:
++              schema:
++                $ref: '#/components/schemas/ErrorResponse'
++        '403':
++          description: 请核对权限、订单或库存
++          content:
++            application/json:
++              schema:
++                $ref: '#/components/schemas/ErrorResponse'
++        '404':
++          description: 请核对权限、订单或库存
++          content:
++            application/json:
++              schema:
++                $ref: '#/components/schemas/ErrorResponse'
++        '409':
++          description: 请核对权限、订单或库存
++          content:
++            application/json:
++              schema:
++                $ref: '#/components/schemas/ErrorResponse'
++        '422':
++          description: 请核对权限、订单或库存
++          content:
++            application/json:
++              schema:
++                $ref: '#/components/schemas/ErrorResponse'
++        '500':
++          description: 请核对权限、订单或库存
++          content:
++            application/json:
++              schema:
++                $ref: '#/components/schemas/ErrorResponse'
++        '501':
++          description: 请核对权限、订单或库存
++          content:
++            application/json:
++              schema:
++                $ref: '#/components/schemas/ErrorResponse'
++        '502':
++          description: 请核对权限、订单或库存
++          content:
++            application/json:
++              schema:
++                $ref: '#/components/schemas/ErrorResponse'
+   "/api/v1/items/{cookie_id}/{item_id}/stock":
+     get:
+       operationId: getApiV1ItemsBycookie_idByitem_idStock
+@@ -13710,6 +13859,39 @@ components:
+               key: {type: string}
+               quantity: {type: integer, minimum: 0, maximum: 999999}
+               expected_quantity: {type: integer, minimum: 0}
++    NCResult:
++      type: object
++      required: [success, status]
++      properties:
++        success: {type: boolean}
++        status: {type: string, enum: [shipped, already_shipped, updated]}
++    NCReceipt:
++      type: object
++      required: [cookie_id, buyer_id, item_id, spec_name, spec_value, amount_cents, revision, delivery]
++      properties:
++        cookie_id: {type: string}
++        buyer_id: {type: string}
++        item_id: {type: string}
++        spec_name: {type: string}
++        spec_value: {type: string}
++        amount_cents: {type: integer, minimum: 1}
++        revision: {type: integer, minimum: 1}
++        delivery: {type: string, enum: [sent]}
++    NCDate:
++      type: object
++      required: [value, price_cents, quantity]
++      properties:
++        key: {type: string}
++        value: {type: string}
++        price_cents: {type: integer, minimum: 1}
++        quantity: {type: integer, minimum: 0, maximum: 999999}
++    NCCatalog:
++      type: object
++      required: [expected, add, remove]
++      properties:
++        expected: {type: array, items: {$ref: '#/components/schemas/NCDate'}}
++        add: {type: array, items: {$ref: '#/components/schemas/NCDate'}}
++        remove: {type: array, items: {type: string}}
+     ItemStockUpdateResponse:
+       type: object
+       required: [success, data]
+@@ -13759,7 +13941,7 @@ components:
+           uniqueItems: true
+           items:
+             type: string
+-            enum: [accounts:read, items:read, items:publish, items:unpublish, orders:read, chat:read, chat:send, chat:takeover, replies:manage, automation:read, automation:manage, cards:read, cards:manage, library:read, library:manage, accounts:manage, items:manage, chat:manage, analytics:read, notifications:read, violations:read]
++            enum: [accounts:read, items:read, items:publish, items:unpublish, nc:consign, nc:specs, orders:read, chat:read, chat:send, chat:takeover, replies:manage, automation:read, automation:manage, cards:read, cards:manage, library:read, library:manage, accounts:manage, items:manage, chat:manage, analytics:read, notifications:read, violations:read]
+         expires_in_days: {type: integer, minimum: 1, maximum: 365, default: 90}
+         write_limit_per_hour: {type: integer, minimum: 0, maximum: 3600, description: 每小时写请求上限。未启用不限时，0 或省略使用默认值 60}
+         unlimited_writes: {type: boolean, description: true 表示不限每小时写请求次数，此时 write_limit_per_hour 必须省略或为 0}
+@@ -13802,7 +13984,7 @@ components:
+           type: array
+           items:
+             type: string
+-            enum: [accounts:read, items:read, items:publish, items:unpublish, orders:read, chat:read, chat:send, chat:takeover, replies:manage, automation:read, automation:manage, cards:read, cards:manage, library:read, library:manage, accounts:manage, items:manage, chat:manage, analytics:read, notifications:read, violations:read]
++            enum: [accounts:read, items:read, items:publish, items:unpublish, nc:consign, nc:specs, orders:read, chat:read, chat:send, chat:takeover, replies:manage, automation:read, automation:manage, cards:read, cards:manage, library:read, library:manage, accounts:manage, items:manage, chat:manage, analytics:read, notifications:read, violations:read]
+         created_at: {type: integer, format: int64}
+         expires_at: {type: integer, format: int64}
+         last_used_at: {type: integer, format: int64}
+diff --git a/docs/architecture/refactoring-master-plan.md b/docs/architecture/refactoring-master-plan.md
+index 5c083a58f520fc058042d9b82406c4a7cbf57205..3c3d70f2142e5e10d2dbb010efeee73c09f92f19 100644
+--- a/docs/architecture/refactoring-master-plan.md
++++ b/docs/architecture/refactoring-master-plan.md
+@@ -16,6 +16,8 @@
+ 
+ ## 当前状态
+ 
++2026-12-28（NC V1.6 独立补丁）：原六阶段状态不变。新增两个独立外部令牌权限。单订单先复查平台再确认状态，单商品先读再提交专用日期规格，分别最多两次业务请求，均沿用账号后台节流，无新轮询或重试。外部适配器每轮最多确认一笔和同步一个商品，风控、会话及提交结果不明时停止等待人工核实。无数据库迁移。
++
+ 2026-12-27（擦亮中断与续跑，分支 fix/polish-interrupt-resume）：独立于六阶段计划的缺陷修复，六阶段状态未变。起因是擦亮报 `context canceled`：手动擦亮绑定在 HTTP 请求上，页面等待 120 秒或关闭即中断；服务停止也会中断定时擦亮。中断后运行记为 `needs_review`，当天剩余商品不再处理。修复：手动评价、求花与擦亮都由调度器拥有的后台协程执行，同一账号的同类任务不重复启动，最近结果保存在内存并由运行记录接口的 `manual_tasks` 返回（`manualTaskGroup`，以调度器 Context 为取消源，`Scheduler.Run` 退出前等待），请求最多等待 20 秒，之后返回 `in_progress`；中断时用补偿上下文保存进度，不消耗重试次数，当天由定时扫描继续，手动运行通过 `resume_pending` 续跑；重试与续跑跳过已完成商品；取消后不再请求备用接口。评价与求花在平台返回结果后使用补偿上下文落库；服务停止时，评价可重领（重复评价按“已评价”收口），求花只有在节流排队阶段被取消（`mtop.ErrRequestNotSent`，确定未发出）才可重领，可能已发出的不再重试。同一账号的手动任务、定时扫描与续跑由 `accountTaskSlots` 串行执行，避免各自的 Cookie 会话互相作废；凭证在执行中被登录或续期更新时按普通失败延后重试。启动时 `recoverOrphanedPolish` 恢复本进程启动前遗留的执行中擦亮；`resume_pending` 保留到成功、转人工核对或次数用尽。手动任务不解除用户点击之后才登记的风控阻断。新增迁移 00089（三方言对齐，`account_task_runs` 增加 `total_count`、`completed_targets`、`resume_pending`），OpenAPI 增加 `total_count`、`in_progress` 与运行记录的 `limit` 参数。MTOP 约束不变：仍标记后台节流，每账号每天一条运行，单次上限为 20 页列表加剩余商品数，遇风控、会话失效或 Token 耗尽立即终止，续跑前检查账号暂停、风控与会话阻断。
+ 
+ 2026-12-25（卡密批量操作与网盘助手引导）：独立于六阶段计划的用户需求，六阶段状态未变，无迁移、无新增 MTOP 请求。卡密组支持多选后批量启用、停用和删除，前端逐个调用现有接口，被规则引用的组由服务端拒绝并保持选中。新增 `POST /api/v1/cards/{card_id}/remove-data`，按卡密内容批量删除未售库存，仅限登录会话，访问令牌默认拒绝；事务先锁定卡密组行，与取卡、追加、补录串行，逐字比较，重复行从末尾删起，不写售出台账，响应只返回删除数与已不在库存的条数。前端按编码字节数分批，避免超过 1 MiB 请求体上限。三态全选与逐项执行工具从资源库移到 `frontend/shared/`，资源库行为不变。卡密页新增可收起的 Ydisks 网盘助手（Ydisks 官方工具，本项目为与其配合的开源第三方组件）介绍与四步教程（教程位于 `frontend/shared/driveAssistant/`，资源库“用网盘助手导入”共用），使用其官方图标，只含外链，不嵌入第三方内容；网盘链接识别只在浏览器本地进行。
+diff --git a/docs/wiki/Admin-API.md b/docs/wiki/Admin-API.md
+index 8e3ccb6b8687e41d53d7278ec8618d5c45af70b2..8faa0cebd8ad28ad8fa8314206522459c3d04dc3 100644
+--- a/docs/wiki/Admin-API.md
++++ b/docs/wiki/Admin-API.md
+@@ -117,3 +117,12 @@ The existing outbound Agent HTTP protocol (v1), request/response fields, `workin
+ **Request rate.** Each unlist call sends one platform request for one item; there is no batch form and no fallback request. Requests go through the same per-account pacer as every other platform call (at least 2 seconds between requests to the same account, plus jitter), so looping over many items is slowed down but not prevented. Do not loop: stop sending further requests when you receive a `502` or the platform asks for security verification, refresh the item status first, and do not retry automatically.
+ 
+ Related: [Configuration Reference](Configuration-Reference), [System and AI](System-and-AI).
++
++## NC V1.6
++
++Grant these separate scopes only to a trusted service that verifies NC mail delivery. Ordinary tokens and browser sessions cannot invoke these operations.
++
++- `nc:consign` accepts one sent receipt via `POST /api/v1/orders/{order_id}/nc-consign`. Enable automatic delivery and confirmation on an online account. Disable other delivery rules for the product. Rechecks platform details and rejects bargains, ownership or amount changes and prior card sales. Confirms status only.
++- `nc:specs` uses `PUT /api/v1/items/{cookie_id}/{item_id}/nc-specs` with a full snapshot of existing single-axis date listings (起租日期, NC·YYYY-MM-DD). Remove only zero-stock dates. Keep at least two dates and one available row.
++
++Each operation uses at most one platform read and one submission under background pacing. Stop for manual verification on ambiguous outcomes or platform challenges. See OpenAPI for fields.
+diff --git a/docs/wiki/管理API.zh-CN.md b/docs/wiki/管理API.zh-CN.md
+index 8ae424e83a28db80f0ed60feb8396702bc9a0ff9..cbe5f857582d7de99490bc1db7ea122265b6ce43 100644
+--- a/docs/wiki/管理API.zh-CN.md
++++ b/docs/wiki/管理API.zh-CN.md
+@@ -153,3 +153,12 @@ curl -fsS -X PUT "$YDISKS_BASE_URL/api/v1/agent-replies/$COOKIE_ID" -H "Authoriz
+ - 所有资源操作仍按当前令牌所属用户进行账号归属校验；未授权的路径/方法默认拒绝。
+ - `orders:read` 会返回订单 DTO 中已有的收件人姓名、电话和地址，签发该权限前应确认外部系统确有读取这些个人信息的必要。
+ - 下架真实平台结果仍待真实账号验收；不得以本地 Mock PASS 代替平台验收。
++
++## NC V1.6
++
++仅授权给已验证 NC 邮件结果的可信服务。新增权限需单独签发。普通令牌和浏览器会话不开放该操作。
++
++- `nc:consign` 通过 `POST /api/v1/orders/{order_id}/nc-consign` 接受单笔 sent 回执。开启账号自动发货、自动确认并保持在线，不为同一商品启用其他发货规则。复核实时详情，拒绝议价、订单归属或金额变化与已有发卡记录。只确认发货，不发送卡密。
++- `nc:specs` 通过 `PUT /api/v1/items/{cookie_id}/{item_id}/nc-specs` 调整已有单维起租日期商品（NC·YYYY-MM-DD）。完整快照增删，只能删零库存行，至少保留两个日期和一个可售行。
++
++每次调用最多一次平台读取和一次提交，使用后台节流。结果不明确或遇到平台验证时停止，由卖家核对，不自动重试。字段见 OpenAPI。
+diff --git a/frontend/app/features/settings/api.ts b/frontend/app/features/settings/api.ts
+index cdafe5a7349ae204f371536ebdd7ac50d09081e4..bc521518dfbc72327621e4acce301322bab08708 100644
+--- a/frontend/app/features/settings/api.ts
++++ b/frontend/app/features/settings/api.ts
+@@ -111,6 +111,8 @@ export type APIAccessScope =
+   | 'items:read'
+   | 'items:publish'
+   | 'items:unpublish'
++  | 'nc:consign'
++  | 'nc:specs'
+   | 'orders:read'
+   | 'chat:read'
+   | 'chat:send'
+diff --git a/frontend/app/features/settings/components/APIAccessTokensSection.tsx b/frontend/app/features/settings/components/APIAccessTokensSection.tsx
+index 897850fc62cbc80229fbd3f6e01ec70b7e1dc758..e0b742ac767b3343e18b751cfb22d8a17cd728ec 100644
+--- a/frontend/app/features/settings/components/APIAccessTokensSection.tsx
++++ b/frontend/app/features/settings/components/APIAccessTokensSection.tsx
+@@ -25,6 +25,8 @@ const scopeOptions: APIAccessScopeOption[] = [
+   { value: 'items:read', label: '商品与发布结果读取', description: '读取商品、同步商品列表、读取平台库存（会请求闲鱼）及批量发布结果' },
+   { value: 'items:publish', label: '商品发布', description: '单品发布、批量发布、取消任务与失败重试' },
+   { value: 'items:unpublish', label: '商品平台下架', description: '在闲鱼平台下架当前用户拥有的商品，不删除商品' },
++  { value: 'nc:consign', label: 'NC 确认发货', description: '允许受信任的 NC 适配器确认闲鱼发货状态，不发送卡密。仅授权给已核对邮件结果的服务。' },
++  { value: 'nc:specs', label: 'NC 档期管理', description: '允许在专用起租日期商品中添加档期、删除零库存档期。' },
+   { value: 'orders:read', label: '订单读取', description: '读取订单列表和详情（包含收件人姓名、电话和地址），已发卡密接口需另授卡密读取权限（聊天读取权限也可从消息记录看到已发卡密）' },
+   { value: 'chat:read', label: '聊天读取', description: '读取聊天会话、消息、商品上下文、快捷回复与买家备注；消息记录包含已发给买家的卡密与发货内容' },
+   { value: 'chat:send', label: '发送客服消息', description: '通过现有聊天接口向买家发送文本消息；发送后沿用现有人工介入识别' },
+diff --git a/frontend/shared/api-contract/generated/schema.ts b/frontend/shared/api-contract/generated/schema.ts
+index bec92399ecf9cabf01cb8809f8f8cd93242d05f9..3ef9f64d2327939edc2ff31687ed40c4c79595bb 100644
+--- a/frontend/shared/api-contract/generated/schema.ts
++++ b/frontend/shared/api-contract/generated/schema.ts
+@@ -1391,6 +1391,40 @@ export interface paths {
+         patch?: never;
+         trace?: never;
+     };
++    "/api/v1/orders/{order_id}/nc-consign": {
++        parameters: {
++            query?: never;
++            header?: never;
++            path?: never;
++            cookie?: never;
++        };
++        get?: never;
++        put?: never;
++        /** 仅确认已交付的 NC 订单，不发送卡密 */
++        post: operations["postNCConsign"];
++        delete?: never;
++        options?: never;
++        head?: never;
++        patch?: never;
++        trace?: never;
++    };
++    "/api/v1/items/{cookie_id}/{item_id}/nc-specs": {
++        parameters: {
++            query?: never;
++            header?: never;
++            path?: never;
++            cookie?: never;
++        };
++        get?: never;
++        /** 按完整快照调整起租日期规格 */
++        put: operations["putNCSpecs"];
++        post?: never;
++        delete?: never;
++        options?: never;
++        head?: never;
++        patch?: never;
++        trace?: never;
++    };
+     "/api/v1/items/{cookie_id}/{item_id}/stock": {
+         parameters: {
+             query?: never;
+@@ -5455,6 +5489,33 @@ export interface components {
+                 expected_quantity: number;
+             }[];
+         };
++        NCResult: {
++            success: boolean;
++            /** @enum {string} */
++            status: "shipped" | "already_shipped" | "updated";
++        };
++        NCReceipt: {
++            cookie_id: string;
++            buyer_id: string;
++            item_id: string;
++            spec_name: string;
++            spec_value: string;
++            amount_cents: number;
++            revision: number;
++            /** @enum {string} */
++            delivery: "sent";
++        };
++        NCDate: {
++            key?: string;
++            value: string;
++            price_cents: number;
++            quantity: number;
++        };
++        NCCatalog: {
++            expected: components["schemas"]["NCDate"][];
++            add: components["schemas"]["NCDate"][];
++            remove: string[];
++        };
+         ItemStockUpdateResponse: {
+             success: boolean;
+             data: {
+@@ -5483,7 +5544,7 @@ export interface components {
+         };
+         APIAccessTokenCreateRequest: {
+             name: string;
+-            scopes: ("accounts:read" | "items:read" | "items:publish" | "items:unpublish" | "orders:read" | "chat:read" | "chat:send" | "chat:takeover" | "replies:manage" | "automation:read" | "automation:manage" | "cards:read" | "cards:manage" | "library:read" | "library:manage" | "accounts:manage" | "items:manage" | "chat:manage" | "analytics:read" | "notifications:read" | "violations:read")[];
++            scopes: ("accounts:read" | "items:read" | "items:publish" | "items:unpublish" | "nc:consign" | "nc:specs" | "orders:read" | "chat:read" | "chat:send" | "chat:takeover" | "replies:manage" | "automation:read" | "automation:manage" | "cards:read" | "cards:manage" | "library:read" | "library:manage" | "accounts:manage" | "items:manage" | "chat:manage" | "analytics:read" | "notifications:read" | "violations:read")[];
+             /** @default 90 */
+             expires_in_days: number;
+             /** @description 每小时写请求上限。未启用不限时，0 或省略使用默认值 60 */
+@@ -5518,7 +5579,7 @@ export interface components {
+             id: string;
+             name: string;
+             prefix: string;
+-            scopes: ("accounts:read" | "items:read" | "items:publish" | "items:unpublish" | "orders:read" | "chat:read" | "chat:send" | "chat:takeover" | "replies:manage" | "automation:read" | "automation:manage" | "cards:read" | "cards:manage" | "library:read" | "library:manage" | "accounts:manage" | "items:manage" | "chat:manage" | "analytics:read" | "notifications:read" | "violations:read")[];
++            scopes: ("accounts:read" | "items:read" | "items:publish" | "items:unpublish" | "nc:consign" | "nc:specs" | "orders:read" | "chat:read" | "chat:send" | "chat:takeover" | "replies:manage" | "automation:read" | "automation:manage" | "cards:read" | "cards:manage" | "library:read" | "library:manage" | "accounts:manage" | "items:manage" | "chat:manage" | "analytics:read" | "notifications:read" | "violations:read")[];
+             /** Format: int64 */
+             created_at: number;
+             /** Format: int64 */
+@@ -12587,6 +12648,221 @@ export interface operations {
+             };
+         };
+     };
++    postNCConsign: {
++        parameters: {
++            query?: never;
++            header?: never;
++            path: {
++                order_id: string;
++            };
++            cookie?: never;
++        };
++        requestBody: {
++            content: {
++                "application/json": components["schemas"]["NCReceipt"];
++            };
++        };
++        responses: {
++            /** @description 操作已完成 */
++            200: {
++                headers: {
++                    [name: string]: unknown;
++                };
++                content: {
++                    "application/json": components["schemas"]["NCResult"];
++                };
++            };
++            /** @description 请核对权限、订单或库存 */
++            400: {
++                headers: {
++                    [name: string]: unknown;
++                };
++                content: {
++                    "application/json": components["schemas"]["ErrorResponse"];
++                };
++            };
++            /** @description 请核对权限、订单或库存 */
++            401: {
++                headers: {
++                    [name: string]: unknown;
++                };
++                content: {
++                    "application/json": components["schemas"]["ErrorResponse"];
++                };
++            };
++            /** @description 请核对权限、订单或库存 */
++            403: {
++                headers: {
++                    [name: string]: unknown;
++                };
++                content: {
++                    "application/json": components["schemas"]["ErrorResponse"];
++                };
++            };
++            /** @description 请核对权限、订单或库存 */
++            404: {
++                headers: {
++                    [name: string]: unknown;
++                };
++                content: {
++                    "application/json": components["schemas"]["ErrorResponse"];
++                };
++            };
++            /** @description 请核对权限、订单或库存 */
++            409: {
++                headers: {
++                    [name: string]: unknown;
++                };
++                content: {
++                    "application/json": components["schemas"]["ErrorResponse"];
++                };
++            };
++            /** @description 请核对权限、订单或库存 */
++            422: {
++                headers: {
++                    [name: string]: unknown;
++                };
++                content: {
++                    "application/json": components["schemas"]["ErrorResponse"];
++                };
++            };
++            /** @description 请核对权限、订单或库存 */
++            500: {
++                headers: {
++                    [name: string]: unknown;
++                };
++                content: {
++                    "application/json": components["schemas"]["ErrorResponse"];
++                };
++            };
++            /** @description 请核对权限、订单或库存 */
++            501: {
++                headers: {
++                    [name: string]: unknown;
++                };
++                content: {
++                    "application/json": components["schemas"]["ErrorResponse"];
++                };
++            };
++            /** @description 请核对权限、订单或库存 */
++            502: {
++                headers: {
++                    [name: string]: unknown;
++                };
++                content: {
++                    "application/json": components["schemas"]["ErrorResponse"];
++                };
++            };
++        };
++    };
++    putNCSpecs: {
++        parameters: {
++            query?: never;
++            header?: never;
++            path: {
++                cookie_id: string;
++                item_id: string;
++            };
++            cookie?: never;
++        };
++        requestBody: {
++            content: {
++                "application/json": components["schemas"]["NCCatalog"];
++            };
++        };
++        responses: {
++            /** @description 操作已完成 */
++            200: {
++                headers: {
++                    [name: string]: unknown;
++                };
++                content: {
++                    "application/json": components["schemas"]["NCResult"];
++                };
++            };
++            /** @description 请核对权限、订单或库存 */
++            400: {
++                headers: {
++                    [name: string]: unknown;
++                };
++                content: {
++                    "application/json": components["schemas"]["ErrorResponse"];
++                };
++            };
++            /** @description 请核对权限、订单或库存 */
++            401: {
++                headers: {
++                    [name: string]: unknown;
++                };
++                content: {
++                    "application/json": components["schemas"]["ErrorResponse"];
++                };
++            };
++            /** @description 请核对权限、订单或库存 */
++            403: {
++                headers: {
++                    [name: string]: unknown;
++                };
++                content: {
++                    "application/json": components["schemas"]["ErrorResponse"];
++                };
++            };
++            /** @description 请核对权限、订单或库存 */
++            404: {
++                headers: {
++                    [name: string]: unknown;
++                };
++                content: {
++                    "application/json": components["schemas"]["ErrorResponse"];
++                };
++            };
++            /** @description 请核对权限、订单或库存 */
++            409: {
++                headers: {
++                    [name: string]: unknown;
++                };
++                content: {
++                    "application/json": components["schemas"]["ErrorResponse"];
++                };
++            };
++            /** @description 请核对权限、订单或库存 */
++            422: {
++                headers: {
++                    [name: string]: unknown;
++                };
++                content: {
++                    "application/json": components["schemas"]["ErrorResponse"];
++                };
++            };
++            /** @description 请核对权限、订单或库存 */
++            500: {
++                headers: {
++                    [name: string]: unknown;
++                };
++                content: {
++                    "application/json": components["schemas"]["ErrorResponse"];
++                };
++            };
++            /** @description 请核对权限、订单或库存 */
++            501: {
++                headers: {
++                    [name: string]: unknown;
++                };
++                content: {
++                    "application/json": components["schemas"]["ErrorResponse"];
++                };
++            };
++            /** @description 请核对权限、订单或库存 */
++            502: {
++                headers: {
++                    [name: string]: unknown;
++                };
++                content: {
++                    "application/json": components["schemas"]["ErrorResponse"];
++                };
++            };
++        };
++    };
+     getApiV1ItemsBycookie_idByitem_idStock: {
+         parameters: {
+             query?: never;
+diff --git a/internal/adapter/item_stock.go b/internal/adapter/item_stock.go
+index bb2b772ff145b1af7dd9079ffcf2033b5f813e68..b467e3a9b7c06287eb2d04b120823eba5c80efcd 100644
+--- a/internal/adapter/item_stock.go
++++ b/internal/adapter/item_stock.go
+@@ -7,6 +7,7 @@ import (
+ 	"time"
+ 
+ 	itemapp "xianyu-go/internal/application/items"
++	"xianyu-go/internal/nccontract"
+ 	"xianyu-go/internal/xianyu/mtop"
+ )
+ 
+@@ -15,6 +16,7 @@ type stockCall func(ctx context.Context, client mtop.ItemStockClient, cookies st
+ 
+ // GetStock 读取商品当前库存。调用最多一次平台请求，不修改任何平台数据。
+ func (p *ItemPublishPort) GetStock(ctx context.Context, userID int64, cookieID, itemID string) (itemapp.StockSnapshot, error) {
++	ctx = ncPacing(ctx)
+ 	// snapshot 保存平台详情转换后的库存视图，由调用闭包写入。
+ 	var snapshot itemapp.StockSnapshot
+ 	// persistErr、callErr 分别是会话写回错误和平台调用错误。
+@@ -43,6 +45,10 @@ func (p *ItemPublishPort) GetStock(ctx context.Context, userID int64, cookieID,
+ // UpdateStock 以最新平台详情为底修改库存。调用固定最多两次平台请求（读取 + 提交），失败不重试。
+ func (p *ItemPublishPort) UpdateStock(ctx context.Context, userID int64, cookieID, itemID string, update itemapp.StockUpdate) (itemapp.StockUpdateOutcome, error) {
+ 	// request 是转换后的 MTOP 库存修改请求。
++	if update.Catalog != nil || nccontract.IsBackground(ctx) {
++		ctx = mtop.WithBackgroundPacing(ctx)
++	}
++	// request 只转发已经校验的编辑内容。
+ 	request := toStockEditRequest(itemID, update)
+ 	// result 保存平台提交结果，由调用闭包写入。
+ 	var result *mtop.ItemStockEditResult
+@@ -166,7 +172,7 @@ func toStockSnapshot(detail *mtop.ItemEditDetail) itemapp.StockSnapshot {
+ // toStockEditRequest 把应用层库存修改转换为 MTOP 请求。
+ func toStockEditRequest(itemID string, update itemapp.StockUpdate) mtop.ItemStockEditRequest {
+ 	// request 是转换结果，单规格字段与规格行互斥。
+-	request := mtop.ItemStockEditRequest{ItemID: itemID, Quantity: update.Quantity, ExpectedQuantity: update.ExpectedQuantity}
++	request := mtop.ItemStockEditRequest{Catalog: update.Catalog, ItemID: itemID, Quantity: update.Quantity, ExpectedQuantity: update.ExpectedQuantity}
+ 	// row 是当前规格行修改。
+ 	for _, row := range update.SKUs {
+ 		request.SKUs = append(request.SKUs, mtop.ItemStockSKUEdit{Key: row.Key, Quantity: row.Quantity, ExpectedQuantity: row.ExpectedQuantity})
+@@ -176,3 +182,11 @@ func toStockEditRequest(itemID string, update itemapp.StockUpdate) mtop.ItemStoc
+ 
+ // 确保发布端口覆盖应用层定义的库存最小接口。
+ var _ itemapp.ItemStockPort = (*ItemPublishPort)(nil)
++
++// ncPacing 为 NC 后台请求沿用平台的低频调度策略。
++func ncPacing(ctx context.Context) context.Context {
++	if nccontract.IsBackground(ctx) {
++		return mtop.WithBackgroundPacing(ctx)
++	}
++	return ctx
++}
+diff --git a/internal/adapter/order_runtime.go b/internal/adapter/order_runtime.go
+index 605b5a6f160fdf90c7445e8e6ab6024714001881..0d128915303fcc68515dede8706ab0a1ac343a30 100644
+--- a/internal/adapter/order_runtime.go
++++ b/internal/adapter/order_runtime.go
+@@ -225,6 +225,7 @@ func (r *OrderRuntime) mtopClient() mtop.Client {
+ 
+ // ConfirmShipment 使用当前账号凭证调用平台确认发货接口。
+ func (r *OrderRuntime) ConfirmShipment(ctx context.Context, cookieID, orderID string, userID int64) orderapp.ConsignResult {
++	ctx = ncPacing(ctx)
+ 	// success、messages、runtimeCookie、runtimeCookieChanged、callErr 保存确认发货结果及凭证变化。
+ 	success, messages, runtimeCookie, runtimeCookieChanged, callErr := r.consignWithCurrentCookie(ctx, cookieID, orderID, userID)
+ 	// blocked 表示调用错误或平台返回文案属于风控、登录失效或 Token 耗尽。
+@@ -373,6 +374,7 @@ func (r *OrderRuntime) CredentialAvailable(detail *orderapp.PlatformRuntimeData)
+ 
+ // FetchOrderDetail 调用平台详情接口并收集 Cookie 会话变化。
+ func (r *OrderRuntime) FetchOrderDetail(ctx context.Context, detail *orderapp.PlatformRuntimeData, orderID string) (orderapp.RefreshDetailFetchResult, error) {
++	ctx = ncPacing(ctx)
+ 	// fetcher、available 保存详情接口实现及其可用状态。
+ 	fetcher, available := r.mtopClient().(orderDetailMTop)
+ 	if !available {
+diff --git a/internal/application/apikey/service.go b/internal/application/apikey/service.go
+index d6aafc323106faf7b527f1238e40019f02968257..fc642939f384dd164518f2eca3106a5c8679235e 100644
+--- a/internal/application/apikey/service.go
++++ b/internal/application/apikey/service.go
+@@ -44,6 +44,10 @@ const (
+ 	ScopeItemsPublish = "items:publish"
+ 	// ScopeItemsUnpublish 允许对当前用户拥有的商品执行平台下架，不包含平台删除。
+ 	ScopeItemsUnpublish = "items:unpublish"
++	// ScopeNCConsign 仅允许按完整订单事实确认平台发货，不发卡密。
++	ScopeNCConsign = "nc:consign"
++	// ScopeNCSpecs 允许增删专用起租日期商品的规格。
++	ScopeNCSpecs = "nc:specs"
+ 	// ScopeOrdersRead 允许读取当前用户的订单信息。
+ 	ScopeOrdersRead = "orders:read"
+ 	// ScopeChatRead 允许读取聊天会话、消息和买家备注。
+@@ -95,6 +99,7 @@ var supportedScopes = []string{
+ 	ScopeItemsRead,
+ 	ScopeItemsPublish,
+ 	ScopeItemsUnpublish,
++	ScopeNCConsign, ScopeNCSpecs,
+ 	ScopeOrdersRead,
+ 	ScopeChatRead,
+ 	ScopeChatSend,
+diff --git a/internal/application/items/item_stock.go b/internal/application/items/item_stock.go
+index 93c19cc0c76dcc4f214a71a7875b573b20354640..4363b02285df2982bdf6b33b7f264997c0637b8d 100644
+--- a/internal/application/items/item_stock.go
++++ b/internal/application/items/item_stock.go
+@@ -4,6 +4,7 @@ import (
+ 	"context"
+ 	"errors"
+ 	"strings"
++	"xianyu-go/internal/nccontract"
+ )
+ 
+ // StockMax 是单个库存数的上限，与闲鱼发布页和 MTOP 层保持一致。
+@@ -68,6 +69,8 @@ type StockSKUChange struct {
+ 
+ // StockUpdate 描述一次库存修改：单规格填 Quantity/ExpectedQuantity，多规格填全部规格行 SKUs。
+ type StockUpdate struct {
++	// Catalog 仅由 NC 档期专用接口设置，与普通库存修改互斥。
++	Catalog *nccontract.Catalog
+ 	// Quantity 是单规格商品的新库存，范围 1..StockMax。
+ 	Quantity int
+ 	// ExpectedQuantity 是单规格商品用户看到的原库存。
+@@ -130,6 +133,9 @@ func (service *ItemStockService) UpdateStock(ctx context.Context, userID int64,
+ 
+ // validStockUpdate 校验库存修改请求自身：单规格 1..StockMax；多规格行不重复、0..StockMax 且至少一行大于 0。
+ func validStockUpdate(update StockUpdate) bool {
++	if update.Catalog != nil {
++		return update.Quantity == 0 && update.ExpectedQuantity == 0 && len(update.SKUs) == 0 && update.Catalog.Valid()
++	}
+ 	if len(update.SKUs) == 0 {
+ 		return update.Quantity >= 1 && update.Quantity <= StockMax && update.ExpectedQuantity >= 0
+ 	}
+diff --git a/internal/application/orders/manual_ship_service.go b/internal/application/orders/manual_ship_service.go
+index 1e131d2d2987b1484f60360955e1138e93ecb6a8..bbe99ee610c6c20247a298f7b14444aa9ffdc13b 100644
+--- a/internal/application/orders/manual_ship_service.go
++++ b/internal/application/orders/manual_ship_service.go
+@@ -10,6 +10,8 @@ import (
+ 
+ // ManualShipRequest 描述批量手动发货用例的输入。
+ type ManualShipRequest struct {
++	// NC 在外部订单确认时要求重新读取并核对成交事实。
++	NC *NCReceipt
+ 	// UserID 是当前登录用户标识。
+ 	UserID int64
+ 	// OrderIDs 是待处理订单标识列表。
+@@ -172,6 +174,13 @@ func (s *ManualShipService) ManualShip(ctx context.Context, request ManualShipRe
+ 			s.appendFailure(&result, orderID, manualShipBlockedMessage)
+ 			continue
+ 		}
++		if request.NC != nil {
++			// prior、priorErr 拦截已发卡或无法核对发货台账的订单。
++			prior, priorErr := s.hasPriorDelivery(ctx, request.UserID, order)
++			if priorErr != nil || prior || !request.NC.matches(order, orderID) || !s.runtime.AccountRunning(order.CookieID) || request.ShipMode != "status_only" {
++				return result, ErrNCReview
++			}
++		}
+ 		if request.ShipMode == "full_delivery" {
+ 			if !request.ConfirmPriorDelivery {
+ 				// prior、priorErr 表示订单是否曾由系统发货或已有卡密台账；读取失败时保守要求确认。
+diff --git a/internal/application/orders/nc_consign.go b/internal/application/orders/nc_consign.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..90577cb75a10e43bebd9a7775755591b8502f283
+--- /dev/null
++++ b/internal/application/orders/nc_consign.go
+@@ -0,0 +1,89 @@
++package orders
++
++import (
++	"context"
++	"errors"
++	"sync"
++	"xianyu-go/internal/money"
++	"xianyu-go/internal/nccontract"
++)
++
++// NCReceipt 是受信任适配器确认已发送邮件之后提交的订单事实，不含邮箱和服务器凭据。
++type NCReceipt struct {
++	// CookieID、BuyerID、ItemID 分别绑定店铺、买家和已售出的商品。
++	CookieID string `json:"cookie_id"`
++	BuyerID  string `json:"buyer_id"`
++	ItemID   string `json:"item_id"`
++	// SpecName 与 SpecValue 必须与实际成交的完整规格一致。
++	SpecName  string `json:"spec_name"`
++	SpecValue string `json:"spec_value"`
++	// Amount 是实付金额的整数分。
++	Amount int64 `json:"amount_cents"`
++	// Revision 为 NC 已持久化的发货结果版本。
++	Revision int64 `json:"revision"`
++	// Delivery 只允许明确的邮件发送成功回执。
++	Delivery string `json:"delivery"`
++}
++
++// NCOrderPort 复用订单所有权检查、平台刷新及原有补偿能力。
++type NCOrderPort interface {
++	Get(context.Context, int64, string) (*Order, error)
++	RefreshSingle(context.Context, int64, string) (SingleRefreshResult, error)
++	ManualShip(context.Context, ManualShipRequest) (ManualShipResult, error)
++}
++
++// ErrNCReview 表示不具备确认条件或结果不确定，要求人工复核。
++var ErrNCReview = errors.New("请核实平台订单，禁止重复发货")
++
++// ncConsignLock 防止同一进程内并发确认；跨进程由适配器单实例持久化控制。
++var ncConsignLock sync.Mutex
++
++// matches 比对完整的单件实付快照，不接受议价或跨账号改挂。
++func (n NCReceipt) matches(o *Order, id string) bool {
++	if o == nil || o.OrderID != id || n.Delivery != "sent" || n.Revision < 1 || n.CookieID == "" || n.BuyerID == "" || n.ItemID == "" || n.Amount <= 0 {
++		return false
++	}
++	// cents、err 将原始实付金额精确转换为分。
++	cents, err := money.ParseOrderAmountCents(o.Amount)
++	return err == nil && cents == n.Amount && o.Quantity == "1" && o.IsBargain == 0 && o.CookieID == n.CookieID && o.ItemID == n.ItemID && o.BuyerID == n.BuyerID && o.SpecName == n.SpecName && o.SpecValue == n.SpecValue
++}
++
++// ConfirmNC 按用户归属核对本地与实时订单，只确认平台状态，绝不触发发卡。
++func ConfirmNC(ctx context.Context, p NCOrderPort, userID int64, id string, n NCReceipt) (string, error) {
++	if !ncConsignLock.TryLock() {
++		return "", ErrNCReview
++	}
++	defer ncConsignLock.Unlock()
++	ctx = nccontract.Background(ctx)
++	// o、err 是当前用户可见的订单快照及访问结果。
++	o, err := p.Get(ctx, userID, id)
++	if err != nil || !n.matches(o, id) {
++		return "", ErrNCReview
++	}
++	// status 同时接受平台数字状态与规范文本。
++	status := NormalizeOrderStatus(o.OrderStatus)
++	if status == "shipped" || status == "completed" {
++		return "already_shipped", nil
++	}
++	if status != "pending_ship" || o.SystemShipped {
++		return "", ErrNCReview
++	}
++	// fresh 是平台刷新结果，拒绝用旧状态填补缺失字段。
++	fresh, err := p.RefreshSingle(ctx, userID, id)
++	if err != nil || !fresh.Success {
++		return "", ErrNCReview
++	}
++	// d 是本次平台返回的实际交易详情。
++	d := fresh.Detail
++	// amount、parseErr 验证最新成交金额未发生变化。
++	amount, parseErr := money.ParseOrderAmountCents(d.Amount)
++	if parseErr != nil || amount != n.Amount || d.Quantity != "1" || d.SpecName != n.SpecName || d.SpecValue != n.SpecValue || NormalizeOrderStatus(d.OrderStatus) != "pending_ship" {
++		return "", ErrNCReview
++	}
++	// result 为单次平台确认及本地补偿结果，不自动重放。
++	result, err := p.ManualShip(ctx, ManualShipRequest{UserID: userID, OrderIDs: []string{id}, ShipMode: "status_only", NC: &n})
++	if err != nil || len(result.Results) != 1 || !result.Results[0].Success || result.Results[0].OrderID != id || result.Results[0].Status != "succeeded" {
++		return "", ErrNCReview
++	}
++	return "shipped", nil
++}
+diff --git a/internal/application/orders/nc_consign_test.go b/internal/application/orders/nc_consign_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..88cbb6c87e7e717fe93afe7c4f4016db43fb2deb
+--- /dev/null
++++ b/internal/application/orders/nc_consign_test.go
+@@ -0,0 +1,35 @@
++package orders
++
++import "testing"
++
++// TestNCManualGuard 验证最终调用前重新核实账号、买家和发卡台账。
++func TestNCManualGuard(t *testing.T) {
++	// order 为已完成邮箱交付且尚未在平台确认的模拟订单。
++	order := &Order{OrderID: "1", CookieID: "c", BuyerID: "b", ItemID: "i", Amount: "72", Quantity: "1", OrderStatus: "2"}
++	// repo 与 runtime 分别记录本地状态和模拟外部确认。
++	repo := &manualShipRepositoryFake{orders: map[string]*Order{"1": order}, ownedIDs: []string{"c"}}
++	// runtime 不会连接外部服务。
++	runtime := &manualShipRuntimeFake{accountRunning: true, mtopAvailable: true, consign: ConsignResult{Success: true}}
++	// service 是复用的状态确认用例。
++	service := NewManualShipService(repo, runtime)
++	// request 只允许本单已验证的状态更新。
++	request := ManualShipRequest{UserID: 7, OrderIDs: []string{"1"}, ShipMode: "status_only", NC: &NCReceipt{Delivery: "sent", Revision: 2, Amount: 7200, CookieID: "c", BuyerID: "b", ItemID: "i"}}
++	// check 通过写入次数和错误判断是否发生非预期发货。
++	check := func(ok bool) {
++		// result、err 表示单次确认返回的成功数和拒绝原因。
++		result, err := service.ManualShip(t.Context(), request)
++		if (err == nil && result.SuccessCount == 1) != ok || (!ok && repo.upsertID != "") {
++			t.Fatal(result, err)
++		}
++	}
++	repo.saleRecords = 1
++	check(false)
++	repo.saleRecords = 0
++	order.BuyerID = "bad"
++	check(false)
++	order.BuyerID = "b"
++	runtime.accountRunning = false
++	check(false)
++	runtime.accountRunning = true
++	check(true)
++}
+diff --git a/internal/auth/api_key_scope.go b/internal/auth/api_key_scope.go
+index ce864adafb9981c3fd5cb41c784188bb8ecccd1e..e876cf7c382ff7354a169036a413d95c322efa60 100644
+--- a/internal/auth/api_key_scope.go
++++ b/internal/auth/api_key_scope.go
+@@ -53,6 +53,8 @@ func itemScope(method, path string) (string, bool) {
+ 	switch {
+ 	case (method == http.MethodGet || method == http.MethodPut) && exactSegments("/api/v1/items/", 3) && strings.HasSuffix(path, "/ai-settings"):
+ 		return apikey.ScopeRepliesManage, true
++	case method == http.MethodPut && exactSegments("/api/v1/items/", 3) && strings.HasSuffix(path, "/nc-specs"):
++		return apikey.ScopeNCSpecs, true
+ 	case method == http.MethodGet && exactSegments("/api/v1/items/", 3) && strings.HasSuffix(path, "/stock"):
+ 		return apikey.ScopeItemsRead, true
+ 	case method == http.MethodPut && exactSegments("/api/v1/items/", 3) && (strings.HasSuffix(path, "/stock") || strings.HasSuffix(path, "/multi-spec") || strings.HasSuffix(path, "/multi-quantity-delivery")):
+@@ -75,6 +77,8 @@ func itemScope(method, path string) (string, bool) {
+ // 刷新、手动发货、改价、补发赠品与归属审批等写操作一律不对外部令牌开放。
+ func orderScope(method, path string) (string, bool) {
+ 	switch {
++	case method == http.MethodPost && exactPathSegments(path, "/api/v1/orders/", 2) && strings.HasSuffix(path, "/nc-consign"):
++		return apikey.ScopeNCConsign, true
+ 	case method == http.MethodGet && (path == "/api/v1/orders" || exactPathSegments(path, "/api/v1/orders/", 1)):
+ 		return apikey.ScopeOrdersRead, true
+ 	case method == http.MethodGet && exactPathSegments(path, "/api/v1/orders/", 2) && strings.HasSuffix(path, "/delivered-cards"):
+diff --git a/internal/nccontract/catalog.go b/internal/nccontract/catalog.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..3904b4c44ec5aab2802585d90fd3d8b5259c6d75
+--- /dev/null
++++ b/internal/nccontract/catalog.go
+@@ -0,0 +1,83 @@
++// Package nccontract 定义 NC 单维档期变更和后台调用标记，独立于平台实现。
++package nccontract
++
++import (
++	"context"
++	"strings"
++	"time"
++)
++
++// Row 表示更新前的完整规格，或尚未分配平台键的新档期。
++type Row struct {
++	// Key 是平台已有规格键，新增行必须留空。
++	Key string `json:"key"`
++	// Value 是买家看到的起租日期，禁止使用相对日期。
++	Value string `json:"value"`
++	// Price 是人民币分，使用整数避免浮点比较。
++	Price int64 `json:"price_cents"`
++	// Quantity 区分明确的零库存与缺失字段。
++	Quantity *int `json:"quantity"`
++}
++
++// Catalog 只传输预期快照和显式增删，无法用缺失行隐式删除。
++type Catalog struct {
++	// Expected 是编辑前的全部规格行。
++	Expected []Row `json:"expected"`
++	// Add 为待添加的日期。
++	Add []Row `json:"add"`
++	// Remove 为已清零的过期规格键。
++	Remove []string `json:"remove"`
++}
++
++// Valid 校验快照完整性、日期唯一性、库存和剩余可售行。
++func (c *Catalog) Valid() bool {
++	if c == nil || len(c.Expected) < 2 || len(c.Expected) > 1500 || len(c.Add)+len(c.Remove) == 0 {
++		return false
++	}
++	// keys 存放未删除的已有行，days 防止相同日期重复上架。
++	keys, days := map[string]int{}, map[string]bool{}
++	// active 保存变更后仍可购买的规格数量。
++	active := 0
++	// index、row 依次遍历快照和新增行，校验明确的零库存。
++	for index, row := range append(append([]Row{}, c.Expected...), c.Add...) {
++		// day、err 验证专属前缀和包含年份的真实日期。
++		day, err := time.Parse("2006-01-02", strings.TrimPrefix(row.Value, "NC·"))
++		if err != nil || row.Value != "NC·"+day.Format("2006-01-02") || days[row.Value] || row.Quantity == nil || *row.Quantity < 0 || *row.Quantity > 999999 || row.Price <= 0 || row.Price > 1000000000 {
++			return false
++		}
++		days[row.Value] = true
++		if index < len(c.Expected) {
++			// exists 用于拒绝重复平台键。
++			if _, exists := keys[row.Key]; exists || strings.TrimSpace(row.Key) == "" {
++				return false
++			}
++			keys[row.Key] = *row.Quantity
++		} else if row.Key != "" || *row.Quantity == 0 {
++			return false
++		}
++		if *row.Quantity > 0 {
++			active++
++		}
++	}
++	// key 必须唯一且库存为零，避免删掉仍可购买的档期。
++	for _, key := range c.Remove {
++		// stock、exists 来自同一次完整快照。
++		stock, exists := keys[key]
++		if !exists || stock != 0 {
++			return false
++		}
++		delete(keys, key)
++	}
++	return active > 0 && len(keys)+len(c.Add) >= 2 && len(keys)+len(c.Add) <= 1500
++}
++
++// backgroundKey 仅用于标记 NC 后台请求，不携带身份。
++type backgroundKey struct{}
++
++// Background 为平台适配层提供后台节流提示，保留调用方取消信号。
++func Background(ctx context.Context) context.Context {
++	return context.WithValue(ctx, backgroundKey{}, true)
++}
++
++// IsBackground 仅匹配带 NC 标记的请求，不改变手工操作的节流策略。
++func IsBackground(ctx context.Context) bool { return ctx.Value(backgroundKey{}) == true }
+diff --git a/internal/server/item_stock_handlers.go b/internal/server/item_stock_handlers.go
+index dbfb9005289a52cfff02ddccf2157601c755d97a..7e246fed8d96d35ce5d2cdc62c0c3b7e5f698b86 100644
+--- a/internal/server/item_stock_handlers.go
++++ b/internal/server/item_stock_handlers.go
+@@ -9,6 +9,7 @@ import (
+ 	"github.com/go-chi/chi/v5"
+ 
+ 	itemapp "xianyu-go/internal/application/items"
++	"xianyu-go/internal/nccontract"
+ )
+ 
+ // ItemStockPort 定义当前用户读取和修改自己闲鱼商品库存的最小用例能力。
+@@ -128,7 +129,7 @@ func (s *Server) getItemStock(w http.ResponseWriter, r *http.Request) {
+ 		return
+ 	}
+ 	// snapshot、err 保存读取到的库存与错误。
+-	snapshot, err := s.itemStockApplication().GetStock(r.Context(), userID, cookieID, itemID)
++	snapshot, err := s.itemStockApplication().GetStock(stockContext(r), userID, cookieID, itemID)
+ 	if err != nil {
+ 		writeItemStockError(w, r, err)
+ 		return
+@@ -164,7 +165,7 @@ func (s *Server) updateItemStock(w http.ResponseWriter, r *http.Request) {
+ 		update.SKUs = append(update.SKUs, itemapp.StockSKUChange{Key: row.Key, Quantity: row.Quantity, ExpectedQuantity: row.ExpectedQuantity})
+ 	}
+ 	// outcome、err 保存修改结果和错误。
+-	outcome, err := s.itemStockApplication().UpdateStock(r.Context(), userID, cookieID, itemID, update)
++	outcome, err := s.itemStockApplication().UpdateStock(stockContext(r), userID, cookieID, itemID, update)
+ 	if err != nil {
+ 		if errors.Is(err, itemapp.ErrStockSessionPersistence) {
+ 			logInternalFailure(r.Context(), http.StatusBadGateway, err)
+@@ -203,3 +204,11 @@ func writeItemStockError(w http.ResponseWriter, r *http.Request, err error) {
+ 		writeInternalErr(w, r, http.StatusBadGateway, "闲鱼平台请求失败，请稍后重试；如刚提交过修改，请先刷新确认库存", err)
+ 	}
+ }
++
++// stockContext 仅允许客户端请求更严格的后台节流，不放宽账号级限制。
++func stockContext(r *http.Request) context.Context {
++	if r.Header.Get("X-NC-Background") == "1" {
++		return nccontract.Background(r.Context())
++	}
++	return r.Context()
++}
+diff --git a/internal/server/nc_handlers.go b/internal/server/nc_handlers.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..2f4f431fccb9eac8e2fb6bbef0ec392534cc6108
+--- /dev/null
++++ b/internal/server/nc_handlers.go
+@@ -0,0 +1,80 @@
++package server
++
++import (
++	"github.com/go-chi/chi/v5"
++	"net/http"
++	itemapp "xianyu-go/internal/application/items"
++	orderapp "xianyu-go/internal/application/orders"
++	"xianyu-go/internal/auth"
++	"xianyu-go/internal/nccontract"
++)
++
++// ncResult 不回显交易明细、凭据或平台报错原文。
++type ncResult struct {
++	// Success 表示操作已成功且无待补偿写入。
++	Success bool `json:"success"`
++	// Status 区分首次确认、平台已发货与档期已提交。
++	Status string `json:"status"`
++}
++
++// ncConsign 仅接受专用令牌，保留原账号自动发货和确认发货开关。
++func (s *Server) ncConsign(w http.ResponseWriter, r *http.Request) {
++	setNoStore(w)
++	if auth.APIKeyFromContext(r.Context()) == nil {
++		writeErr(w, 403, "需要专用接口令牌")
++		return
++	}
++	// body 为外部适配器已核实的单笔订单。
++	var body orderapp.NCReceipt
++	if decodeJSON(r, &body) != nil || body.CookieID == "" {
++		writeErr(w, 400, "订单信息不完整")
++		return
++	}
++	// account、ok 用于复核当前令牌的账号所有权及开关。
++	account, ok := s.requireCookieOwner(w, r, body.CookieID)
++	if !ok {
++		return
++	}
++	if !account.AutoConfirm || !account.AutoConsign {
++		writeErr(w, 409, "请检查账号发货设置")
++		return
++	}
++	// status、err 为单笔应用用例结果，确认失败一律人工复核。
++	status, err := orderapp.ConfirmNC(r.Context(), s.orders().services, account.UserID, chi.URLParam(r, "order_id"), body)
++	if err != nil {
++		writeErr(w, 409, "订单状态或发货结果需核实")
++		return
++	}
++	writeJSON(w, 200, ncResult{Success: true, Status: status})
++}
++
++// ncSpecs 只将通过身份检查的档期增删交给原有平台编辑用例。
++func (s *Server) ncSpecs(w http.ResponseWriter, r *http.Request) {
++	setNoStore(w)
++	if auth.APIKeyFromContext(r.Context()) == nil {
++		writeErr(w, 403, "需要专用接口令牌")
++		return
++	}
++	// shop、item、user、ok 分别为店铺和商品标识、用户及归属验证结果。
++	shop, item, user, ok := s.itemStockIdentity(w, r)
++	if !ok {
++		return
++	}
++	// change 对应读取时的完整快照和显式变更。
++	var change nccontract.Catalog
++	if decodeJSON(r, &change) != nil || !change.Valid() {
++		writeErr(w, 400, "档期变更不合法")
++		return
++	}
++	// outcome、err 区分成功、平台风险和写入失败。
++	outcome, err := s.itemStockApplication().UpdateStock(r.Context(), user, shop, item, itemapp.StockUpdate{Catalog: &change})
++	if err != nil {
++		writeItemStockError(w, r, err)
++		return
++	}
++	if !outcome.CookiePersisted || outcome.ItemID != item {
++		writeErr(w, 502, "请复核商品库存")
++		return
++	}
++	writeJSON(w, 200, ncResult{Success: true, Status: "updated"})
++}
+diff --git a/internal/server/nc_handlers_test.go b/internal/server/nc_handlers_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..38069236757e4f1dffa1256dbb78999430ebe211
+--- /dev/null
++++ b/internal/server/nc_handlers_test.go
+@@ -0,0 +1,103 @@
++package server
++
++import (
++	"context"
++	"encoding/json"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"testing"
++	itemapp "xianyu-go/internal/application/items"
++	orders "xianyu-go/internal/application/orders"
++)
++
++// ncFakeOrders 仅允许测试触发获取详情、刷新与状态确认。
++type ncFakeOrders struct {
++	OrdersPort
++	// state 控制平台返回的实时状态。
++	state string
++	// calls 记录发货次数。
++	calls int
++}
++
++// Get 返回固定归属和规格的本地测试订单。
++func (p *ncFakeOrders) Get(context.Context, int64, string) (*orders.Order, error) {
++	return &orders.Order{OrderID: "001", CookieID: "acc1", BuyerID: "u1", ItemID: "item1", Quantity: "1", Amount: "72", OrderStatus: "pending_ship"}, nil
++}
++
++// RefreshSingle 演示订单在确认前变为退款中。
++func (p *ncFakeOrders) RefreshSingle(context.Context, int64, string) (orders.SingleRefreshResult, error) {
++	return orders.SingleRefreshResult{Success: true, Detail: orders.RefreshDetail{Quantity: "1", Amount: "72", OrderStatus: p.state}}, nil
++}
++
++// ManualShip 只允许逐单确认状态，拒绝其他模式。
++func (p *ncFakeOrders) ManualShip(_ context.Context, r orders.ManualShipRequest) (orders.ManualShipResult, error) {
++	p.calls++
++	if r.NC == nil || r.ShipMode != "status_only" || len(r.OrderIDs) != 1 || r.OrderIDs[0] != "001" {
++		return orders.ManualShipResult{}, orders.ErrNCReview
++	}
++	return orders.ManualShipResult{Results: []orders.ManualShipItemResult{{OrderID: "001", Status: "succeeded", Success: true}}}, nil
++}
++
++// TestNCContract 通过真实路由、令牌和临时库验证权限边界与成功契约。
++func TestNCContract(t *testing.T) {
++	// srv、store、cleanup 绑定隔离服务器、数据库和资源释放函数。
++	srv, store, cleanup := newTestServer(t)
++	defer cleanup()
++	// fake 只记录调用，不连接平台。
++	fake := &ncFakeOrders{state: "pending_ship"}
++	srv.applications.orders = fake
++	srv.applications.itemStock = &itemStockPortStub{outcome: itemapp.StockUpdateOutcome{ItemID: "item1", CookiePersisted: true}}
++	// h、cookie 是完整路由和签发测试令牌的管理员会话。
++	h := srv.Router()
++	// cookie 仅用于创建限定权限的令牌。
++	cookie := loginHelper(t, h)
++	// err 对应临时测试账号开关设置结果。
++	if _, err := store.DB.ExecContext(t.Context(), `UPDATE cookies SET auto_confirm=1,auto_consign=1 WHERE id='acc1'`); err != nil {
++		t.Fatal(err)
++	}
++	// issue 使用测试管理界面为指定权限签发令牌。
++	issue := func(scopes string) string {
++		// rr 保存测试令牌的创建响应。
++		rr := libraryRequest(t, h, cookie, http.MethodPost, "/api/v1/access-tokens", "application/json", []byte(`{"name":"test","scopes":`+scopes+`,"expires_in_days":1,"write_limit_per_hour":50}`))
++		// token 是只在测试内存中使用的凭据。
++		var token apiAccessTokenCreatedResponse
++		if json.Unmarshal(rr.Body.Bytes(), &token) != nil || token.Token == "" {
++			t.Fatal(rr.Code)
++		}
++		return token.Token
++	}
++	// call 校验指定令牌请求的 HTTP 状态及 OpenAPI 响应。
++	call := func(token, method, path, body string, code int) {
++		// req 为无浏览器会话的请求。
++		req := httptest.NewRequest(method, path, strings.NewReader(body))
++		req.Header.Set("Authorization", "Bearer "+token)
++		req.Header.Set("Content-Type", "application/json")
++		// rr 记录完整中间件处理结果。
++		rr := httptest.NewRecorder()
++		h.ServeHTTP(rr, req)
++		if rr.Code != code {
++			t.Fatalf("%s %d %s", path, rr.Code, rr.Body.String())
++		}
++		if code == 200 {
++			assertOpenAPISuccessResponse(t, req, rr)
++		}
++	}
++	// old、key 分别代表普通权限和显式授权的新增能力。
++	old, key := issue(`["orders:read","items:manage"]`), issue(`["nc:consign","nc:specs"]`)
++	// ship、specs 为测试专用接口路径。
++	const ship, specs = "/api/v1/orders/001/nc-consign", "/api/v1/items/acc1/item1/nc-specs"
++	// receipt 是虚构的发货回执。
++	const receipt = `{"cookie_id":"acc1","item_id":"item1","buyer_id":"u1","spec_name":"","spec_value":"","revision":3,"delivery":"sent","amount_cents":7200}`
++	call(old, "POST", ship, receipt, 403)
++	call(old, "PUT", specs, "{}", 403)
++	call(key, "POST", ship, strings.Replace(receipt, "7200", "7000", 1), 409)
++	fake.state = "refunding"
++	call(key, "POST", ship, receipt, 409)
++	fake.state = "pending_ship"
++	call(key, "POST", ship, receipt, 200)
++	if fake.calls != 1 {
++		t.Fatal(fake.calls)
++	}
++	call(key, "PUT", specs, `{"expected":[{"key":"a","quantity":1,"price_cents":7200,"value":"NC·2027-01-02"},{"key":"b","quantity":1,"price_cents":7200,"value":"NC·2027-01-03"}],"add":[{"quantity":1,"price_cents":7200,"value":"NC·2027-01-04"}],"remove":[]}`, 200)
++}
+diff --git a/internal/server/openapi_response_contract_test.go b/internal/server/openapi_response_contract_test.go
+index a4463c92d4a9ac0386d67c3ef593d0ae07507e2e..66bd30224e3ffb2da3efeec07aea02d7f9116d47 100644
+--- a/internal/server/openapi_response_contract_test.go
++++ b/internal/server/openapi_response_contract_test.go
+@@ -40,6 +40,7 @@ func TestOpenAPISuccessContractCoverage(t *testing.T) {
+ 		{name: "conversation-handoff", run: TestConversationHandoffHandlerContract},
+ 		{name: "item-platform-unpublish", run: TestItemPlatformUnpublishHandlerContract},
+ 		{name: "item-stock", run: TestItemStockHandlerContract},
++		{name: "nc-bridge", run: TestNCContract},
+ 		{name: "versioned-account", run: TestVersionedAccountRoutesPreserveLegacyContracts},
+ 		{name: "versioned-account-credentials", run: TestVersionedAccountCredentialRoutesPreserveLegacyContracts},
+ 		{name: "versioned-account-settings", run: TestVersionedAccountSettingsRoutesPreserveLegacyContracts},
+diff --git a/internal/server/versioned_item_routes.go b/internal/server/versioned_item_routes.go
+index b47d63a922b2c1cc671f048671590471c877628a..0902b5570b7b7214d4e15eaa7987d602025f774e 100644
+--- a/internal/server/versioned_item_routes.go
++++ b/internal/server/versioned_item_routes.go
+@@ -17,6 +17,7 @@ func (s *Server) mountVersionedItems(r chi.Router) {
+ 		r.Get("/api/v1/items/{cookie_id}/{item_id}", s.getItem)
+ 		r.Post("/api/v1/items/{cookie_id}/{item_id}/unpublish", s.unpublishItem)
+ 		r.Get("/api/v1/items/{cookie_id}/{item_id}/stock", s.getItemStock)
++		r.Put("/api/v1/items/{cookie_id}/{item_id}/nc-specs", s.ncSpecs)
+ 		r.Put("/api/v1/items/{cookie_id}/{item_id}/stock", s.updateItemStock)
+ 		r.Get("/api/v1/items/{cookie_id}/{item_id}/ai-settings", s.getItemAISettings)
+ 		r.Post("/api/v1/items/{cookie_id}", s.createItem)
+diff --git a/internal/server/versioned_order_routes.go b/internal/server/versioned_order_routes.go
+index 0228528c6bde15a3b60695133751c0c716899c74..318ba806e99b43ba4e35963e4c8952ad9a26efbb 100644
+--- a/internal/server/versioned_order_routes.go
++++ b/internal/server/versioned_order_routes.go
+@@ -17,6 +17,7 @@ func (s *Server) mountVersionedOrders(r chi.Router) {
+ 		r.Put("/api/v1/orders/{order_id}", s.updateOrder)
+ 		r.Delete("/api/v1/orders/{order_id}", s.deleteOrder)
+ 		s.mountOrderRefreshJobRoutes(r, "/api/v1")
++		r.Post("/api/v1/orders/{order_id}/nc-consign", s.ncConsign)
+ 		r.Post("/api/v1/orders/manual-ship", s.manualShipOrders)
+ 		r.Post("/api/v1/orders/import", s.importOrders)
+ 		r.Post("/api/v1/orders/{order_id}/refresh", s.refreshSingleOrder)
+diff --git a/internal/xianyu/mtop/item_edit.go b/internal/xianyu/mtop/item_edit.go
+index 650e99f06b3c853dc592683122902952bfe41441..dcd80590093e32f1458167a0180a77d45b572268 100644
+--- a/internal/xianyu/mtop/item_edit.go
++++ b/internal/xianyu/mtop/item_edit.go
+@@ -14,6 +14,7 @@ import (
+ 	"strconv"
+ 	"strings"
+ 	"time"
++	"xianyu-go/internal/nccontract"
+ 
+ 	"xianyu-go/internal/orderspec"
+ )
+@@ -87,6 +88,8 @@ type ItemStockSKUEdit struct {
+ 
+ // ItemStockEditRequest 描述一次库存修改。单规格填 Quantity/ExpectedQuantity，多规格填 SKUs（必须覆盖全部规格行）。
+ type ItemStockEditRequest struct {
++	// Catalog 仅由 NC 档期专用接口设置，与普通库存修改互斥。
++	Catalog *nccontract.Catalog
+ 	// ItemID 是要修改的商品 ID。
+ 	ItemID string
+ 	// Quantity 是单规格商品的新库存，范围 1..itemStockMax。
+@@ -391,6 +394,12 @@ func ruleSpecFromPairs(pairs []orderSpecPair, expected int) (string, string) {
+ 
+ // validateItemStockEditShape 在发起任何平台请求前校验请求自身：范围、规格行重复。
+ func validateItemStockEditShape(itemID string, req ItemStockEditRequest) error {
++	if req.Catalog != nil {
++		if itemID == "" || len(req.SKUs) != 0 || req.Quantity != 0 || req.ExpectedQuantity != 0 || !req.Catalog.Valid() {
++			return ErrItemStockInvalid
++		}
++		return nil
++	}
+ 	if itemID == "" {
+ 		return fmt.Errorf("%w: 商品 ID 不能为空", ErrItemStockInvalid)
+ 	}
+@@ -446,6 +455,9 @@ var (
+ 
+ // buildItemStockEditPayload 校验请求与最新快照一致后，生成只改库存字段的全量覆盖载荷。
+ func buildItemStockEditPayload(detail *ItemEditDetail, itemID string, req ItemStockEditRequest) (map[string]any, error) {
++	if req.Catalog != nil {
++		return buildNCCatalog(detail, itemID, req.Catalog)
++	}
+ 	if detail.ItemID != itemID {
+ 		return nil, ErrItemEditDetailUnusable
+ 	}
+diff --git a/internal/xianyu/mtop/nc_catalog.go b/internal/xianyu/mtop/nc_catalog.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..bbfdea23ab4229bce6bd1514a3d59ac5797cecd5
+--- /dev/null
++++ b/internal/xianyu/mtop/nc_catalog.go
+@@ -0,0 +1,65 @@
++package mtop
++
++import (
++	"strconv"
++	"xianyu-go/internal/nccontract"
++)
++
++// buildNCCatalog 复核实时快照，只允许已有单维纯文本日期商品增删行，保留原始 SKU 标识。
++func buildNCCatalog(detail *ItemEditDetail, itemID string, change *nccontract.Catalog) (map[string]any, error) {
++	if !change.Valid() || detail == nil || detail.ItemID != itemID || !detail.MultiSpec || len(detail.SKUs) != len(change.Expected) {
++		return nil, ErrItemStockChanged
++	}
++	// payload、err 为平台编辑详情的深拷贝及构造结果。
++	payload, err := cloneItemEditPayload(detail, itemID)
++	if err != nil {
++		return nil, err
++	}
++	// images 保护规格图关系，图文规格不支持此操作。
++	images, _ := payload["propertyImageList"].([]any)
++	// rows 是完整的原始平台行，不能用仅含库存的应用模型覆盖。
++	rows, _ := payload["itemSkuList"].([]any)
++	if len(images) != 0 || len(rows) != len(detail.SKUs) {
++		return nil, ErrItemStockInvalid
++	}
++	// byKey 和 drop 分别用于核对全部现有行与显式移除清单。
++	byKey, drop := map[string]nccontract.Row{}, map[string]bool{}
++	// row 表示客户端读取过的单行库存。
++	for _, row := range change.Expected {
++		byKey[row.Key] = row
++	}
++	// key 是要移除的已清零档期。
++	for _, key := range change.Remove {
++		drop[key] = true
++	}
++	// next 按原顺序保留尚有效的全部规格。
++	next := make([]any, 0, len(rows)+len(change.Add))
++	// raw 是深拷贝后的规格原文。
++	for _, raw := range rows {
++		// fields 存放某一档期的底层属性。
++		fields := mapFromAny(raw)
++		// props 用于验证规格为单维且能无损重建。
++		props, _ := fields["propertyList"].([]any)
++		// view 是从最新编辑详情重新解析的规格值、价格与数量。
++		view := parseItemStockSKU(fields)
++		// expected、ok 将原始平台键与读取时的快照精确匹配。
++		expected, ok := byKey[view.Key]
++		if !ok || len(props) != 1 || view.SpecName != "起租日期" || view.SpecValue != expected.Value || mtopString(mapFromAny(props[0])["valueText"]) != expected.Value || view.PriceCents != expected.Price || mtopString(fields["quantity"]) != strconv.Itoa(*expected.Quantity) {
++			return nil, ErrItemStockChanged
++		}
++		delete(byKey, view.Key)
++		if !drop[view.Key] {
++			next = append(next, raw)
++		}
++	}
++	if len(byKey) != 0 {
++		return nil, ErrItemStockChanged
++	}
++	// row 是需要由平台分配新标识的档期，不能复制其他规格的 skuId。
++	for _, row := range change.Add {
++		next = append(next, map[string]any{"quantity": *row.Quantity, "priceInCent": strconv.FormatInt(row.Price, 10), "propertyList": []any{map[string]any{"propertyText": "起租日期", "valueText": row.Value}}})
++	}
++	payload["itemSkuList"] = next
++	payload["itemProperties"] = rebuildItemProperties(next)
++	return payload, nil
++}
+diff --git a/internal/xianyu/mtop/nc_catalog_test.go b/internal/xianyu/mtop/nc_catalog_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..aa4834966ec055386559e2353c099ae967cd2da4
+--- /dev/null
++++ b/internal/xianyu/mtop/nc_catalog_test.go
+@@ -0,0 +1,49 @@
++package mtop
++
++import (
++	"errors"
++	"testing"
++	"xianyu-go/internal/nccontract"
++)
++
++// TestNCEditDates 使用本机平台模拟服务验证真实编辑载荷和并发冲突。
++func TestNCEditDates(t *testing.T) {
++	// detail 为两个已发布日期的完整模拟快照。
++	const detail = `{"itemId":"i","quantity":"1","itemSkuList":[
++ {"skuId":"a","priceInCent":"7200","quantity":"0","propertyList":[{"propertyText":"起租日期","valueText":"NC·2027-01-02"}]},
++ {"skuId":"b","priceInCent":"7200","quantity":"2","propertyList":[{"propertyText":"起租日期","valueText":"NC·2027-01-03"}]}]}`
++	// client、rec 为仅指向测试服务的协议客户端和请求记录器。
++	client, rec := newItemEditServer(t, itemEditOK(detail), itemEditOK(`{}`))
++	// zero、two 区分明确的零库存与字段缺失。
++	zero, two := 0, 2
++	// change 清除首行、保留第二行，同时追加新日期。
++	change := &nccontract.Catalog{Expected: []nccontract.Row{
++		{Key: "sku:a", Value: "NC·2027-01-02", Quantity: &zero, Price: 7200},
++		{Key: "sku:b", Value: "NC·2027-01-03", Quantity: &two, Price: 7200}},
++		Add: []nccontract.Row{{Value: "NC·2027-01-04", Quantity: &two, Price: 7200}}, Remove: []string{"sku:a"}}
++	// request 为只操作专用档期的编辑请求。
++	request := ItemStockEditRequest{ItemID: "i", Catalog: change}
++	// err 是模拟编辑的结果。
++	if _, err := client.EditItemStock(t.Context(), itemEditTestCookies, request); err != nil {
++		t.Fatal(err)
++	}
++	// rows 是模拟平台收到的实际规格列表。
++	rows := rec.edits[0]["itemSkuList"].([]any)
++	if len(rows) != 2 || mapFromAny(rows[0])["skuId"] != "b" || mapFromAny(rows[1])["skuId"] != nil || parseItemStockSKU(mapFromAny(rows[1])).SpecValue != "NC·2027-01-04" {
++		t.Fatal(rows)
++	}
++	change.Expected[1].Price++
++	// err 必须是快照冲突，不能发起第二次平台写入。
++	if _, err := client.EditItemStock(t.Context(), itemEditTestCookies, request); !errors.Is(err, ErrItemStockChanged) || len(rec.edits) != 1 {
++		t.Fatal(err)
++	}
++	change.Remove = []string{"sku:b"}
++	if change.Valid() {
++		t.Fatal("禁止删除在售档期")
++	}
++	change.Remove = []string{"sku:a"}
++	change.Expected[0].Quantity = nil
++	if change.Valid() {
++		t.Fatal("缺失数量不能解释为零")
++	}
++}
+diff --git a/skills/ydxianyu-operator/references/commands.md b/skills/ydxianyu-operator/references/commands.md
+index a3ea05bffafe35633dcc377e1cb66ad32acbe1eb..1d2419915d8624ae91c40906d76be5b725410855 100644
+--- a/skills/ydxianyu-operator/references/commands.md
++++ b/skills/ydxianyu-operator/references/commands.md
+@@ -499,3 +499,10 @@ echo '{"name":"资源名称","type":"text","text_content":"新链接","descripti
+ `/api/v1/security/violations` 与 `/api/v1/security/violations/detail` 没有对应命令，每次调用都会请求闲鱼。详情接口（参数 `cookie_id`、`punish_id`）只用于查询用户指定的某一条违规，不要按列表逐条批量或并发调用；返回 `platform_risk_verification`、`platform_session_expired` 或 `platform_query_paused` 时立即停止，不要重试。
+ 
+ 其余接口的对应命令依次是 `accounts list`、`items list --cookie_id`、`cards get`、`replies default list`，后四条是旧版关键词接口，用 `replies keywords *`。其中 `POST /api/v1/reply-rules/{cid}` 会整体替换账号的关键词规则，不要用它做增量修改。
++
++### NC 专用接口（仅授权的后台桥接服务调用）
++
++| 方法 | 路径 | 权限 |
++| --- | --- | --- |
++| POST | `/api/v1/orders/{order_id}/nc-consign` | `nc:consign` |
++| PUT | `/api/v1/items/{cookie_id}/{item_id}/nc-specs` | `nc:specs` |

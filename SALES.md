@@ -1,6 +1,12 @@
-# NC 销售与客服 V1.5
+# NC 销售与客服 V1.6
 
 开发分支为 `codex/nc-sales-20261228`。开发前基线为 `028e24b1f16e23feac48ff9fcd767a4fed4cfb41`，保存在 `backup/nc-before-sales-20261228`。V1.0 的提交为 `1f0d7d924602621f813ea004eafb9b617d39345c`。
+
+## V1.6　闲鱼发货确认与档期管理
+
+[接入指南](YDISKS.md) · [Ydisks 源码补丁与构建说明](integrations/ydisks/README.md)
+
+独立适配器可选开启已交付订单的平台确认、自动补货和预订日期规格增删。默认关闭。仅使用模拟店铺验证，未部署。
 
 ## V1.5　独立适配器
 

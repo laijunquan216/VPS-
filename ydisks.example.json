@@ -3,6 +3,7 @@
   "ydisks_origin": "https://ydisks.example.invalid",
   "cookie_id": "shop1",
   "since": "2099-01-01T00:00:00+08:00",
+  "calendars": [],
   "bindings": [
     {
       "item_id": "10001",

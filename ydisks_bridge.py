@@ -2,7 +2,7 @@
 import argparse
 from collections import defaultdict
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import hashlib
 import json
@@ -61,10 +61,13 @@ class Client:
 
     def __call__(self, method, path, data=None):
         headers = {'Authorization': 'Bearer ' + self.token, 'Content-Type': 'application/json'}
+        background = path.endswith(('/stock', '/nc-specs', '/nc-consign'))
+        if background:
+            headers['X-NC-Background'] = '1'
         body = json.dumps(data).encode() if data is not None else None
         req = Request(self.root + path, body, headers, method=method)
         try:
-            with self.opener.open(req, timeout=10) as response:
+            with self.opener.open(req, timeout=120 if background else 10) as response:
                 raw = response.read(4_194_305)
                 require(len(raw) <= 4_194_304)
                 return json.loads(raw.decode())
@@ -86,12 +89,19 @@ def quantity(n):
     return n
 
 
-def stock_plan(item, bindings, counts):
-    """Only decrease stock. Always send the full SKU list with expected quantities."""
+def day(ts):
+    return 'NC·' + datetime.fromtimestamp(ts, timezone(timedelta(hours=8))).date().isoformat()
+
+
+def stock_plan(item, bindings, counts, caps=None):
+    """Always submit full quantities. Increases require an explicitly approved cap."""
+    def target(old, sku):
+        return min(max(old, (caps or {}).get(sku, 0)), counts.get(sku, 0))
+
     if item['multi_spec'] is False:
         require(len(bindings) == 1 and '' in bindings and not item['skus'], 'spec_mismatch')
         old = quantity(item['quantity'])
-        new = min(old, counts.get(bindings['']['sku'], 0))
+        new = target(old, bindings['']['sku'])
         require(new > 0, 'manual_delist')
         return dict(expected_quantity=old, quantity=new) if old != new else None
     require(item['multi_spec'] is True and '' not in bindings, 'spec_mismatch')
@@ -104,7 +114,7 @@ def stock_plan(item, bindings, counts):
         if key in bindings:
             b = bindings[key]
             require(spec(row) == spec(b) and row['price_cents'] == b['amount_cents'], 'spec_mismatch')
-            new = min(old, counts.get(b['sku'], 0))
+            new = target(old, b['sku'])
         else:
             require(spec(row) not in [spec(b) for b in bindings.values()], 'ambiguous_spec')
         changes.append(dict(key=key, quantity=new, expected_quantity=old))
@@ -137,6 +147,15 @@ class Bridge:
                     'invalid_binding')
             group[key] = b
             skus.add(b['sku'])
+        self.calendars = {}
+        for c in cfg.get('calendars', []):
+            item, gid = ident(c['item_id']), c['group_id']
+            require(type(gid) is int and gid > 0 and item not in self.bindings and
+                    type(c['amount_cents']) is int and 0 < c['amount_cents'] <= 10**9 and
+                    all(v['group_id'] != gid for v in self.calendars.values()) and
+                    not any(k.startswith('%d/future/' % gid) for k in skus), 'invalid_calendar')
+            self.calendars[item] = c
+            self.bindings[item] = {}
         if db is not None:
             require(self.bindings, 'bindings_required')
             db.isolation_level = None
@@ -146,6 +165,14 @@ class Bridge:
                 CREATE TABLE IF NOT EXISTS jobs(
                   num TEXT PRIMARY KEY, buyer TEXT, item TEXT, sku TEXT, cents INTEGER,
                   chat TEXT, result TEXT, revision INTEGER, acked INTEGER, done INTEGER DEFAULT 0);
+                CREATE TABLE IF NOT EXISTS consign(num TEXT PRIMARY KEY, state TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS date_map(
+                  item TEXT,value TEXT,sku TEXT,cents INTEGER,PRIMARY KEY(item,value));
+                CREATE TABLE IF NOT EXISTS pending_dates(
+                  item TEXT PRIMARY KEY, wanted TEXT NOT NULL, dropped TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS observed(
+                  item TEXT,sku TEXT,platform_key TEXT,base INTEGER,candidate INTEGER,since REAL,
+                  PRIMARY KEY(item,sku));
                 CREATE TABLE IF NOT EXISTS prompts(
                   num TEXT, stage TEXT, code TEXT, mid INTEGER, fingerprint TEXT, PRIMARY KEY(num,stage));
             """)
@@ -167,7 +194,84 @@ class Bridge:
                 digest(json.dumps(rows, sort_keys=True)) == snap['version'], 'invalid_inventory')
         counts = {r['sku']: quantity(r['quantity']) for r in rows}
         require(len(rows) == len(counts), 'duplicate_sku')
+        for item, c in self.calendars.items():
+            self.map_dates(item, c, rows)
         return counts
+
+    def map_dates(self, item, cfg, rows):
+        # Keep sold dates for paid reservations that still await their delivery date.
+        prefix = '%d/future/' % cfg['group_id']
+        cents = cfg['amount_cents']
+        mapped = {}
+        if self.db is not None:
+            for old in self.db.execute('SELECT * FROM date_map WHERE item=?', (item,)):
+                require(old['sku'].startswith(prefix) and old['cents'] == cents, 'calendar_changed')
+                mapped[old['value']] = old['sku']
+        for row in rows:
+            if not row['sku'].startswith(prefix):
+                continue
+            start, end = row['starts'], row['ends']
+            require(row['kind'] == 'future' and type(start) is int and type(end) is int and
+                    0 < start < end < 253402214400 and row['sku'] == prefix + f'{start}/{end}',
+                    'invalid_date')
+            value = day(start)
+            require(mapped.setdefault(value, row['sku']) == row['sku'], 'ambiguous_date')
+        if self.db is not None:
+            self.db.executemany('INSERT OR IGNORE INTO date_map VALUES(?,?,?,?)',
+                                [(item, v, sku, cents) for v, sku in mapped.items()])
+        self.bindings[item] = {v: dict(sku=sku, amount_cents=cents, spec_name='起租日期',
+                                       spec_value=v) for v, sku in mapped.items()}
+
+    def calendar_plan(self, item, data, counts):
+        require(data['multi_spec'] is True and len(data['skus']) >= 2, 'calendar_template')
+        price = self.calendars[item]['amount_cents']
+        known, group, seen, expected, remove = self.bindings[item], {}, set(), [], []
+        for row in data['skus']:
+            key, value, qty = row['key'], row['spec_value'], quantity(row['quantity'])
+            require(row['spec_name'] == '起租日期' and row['price_cents'] == price and
+                    re.fullmatch(r'NC·[0-9]{4}-[0-9]{2}-[0-9]{2}', value) and
+                    datetime.strptime(value[3:], '%Y-%m-%d') and key and key not in group and
+                    value not in seen, 'calendar_mismatch')
+            seen.add(value)
+            expected.append(dict(key=key, value=value, price_cents=price, quantity=qty))
+            if value in known:
+                group[key] = known[value]
+            else:
+                require(qty == 0, 'unknown_active_date')
+                group[key] = dict(sku='', spec_name='起租日期', spec_value=value, amount_cents=price)
+            if qty == 0 and value < day(self.clock()) and not counts.get(group[key]['sku']):
+                remove.append(key)
+        add = [dict(value=v, price_cents=price, quantity=counts[b['sku']])
+               for v, b in sorted(known.items()) if v not in seen and counts.get(b['sku'])
+               and int(b['sku'].split('/')[2]) > self.clock()]
+        remove = remove[:len(expected) + len(add) - 2]
+        return group, dict(expected=expected, add=add, remove=remove)
+
+    def restock_caps(self, item, data, group, counts):
+        # A platform-only drop can be an order not yet imported. Never refill that gap.
+        caps = {}
+        rows = data['skus'] if data['multi_spec'] else [dict(key='', quantity=data['quantity'])]
+        for row in rows:
+            key, old = row['key'], quantity(row['quantity'])
+            sku = group.get(key, {}).get('sku')
+            if not sku:
+                continue
+            n = counts.get(sku, 0)
+            prev = self.db.execute('SELECT * FROM observed WHERE item=? AND sku=?', (item, sku)).fetchone()
+            base, candidate, since = None, None, self.clock()
+            if n == old:
+                base = n
+            elif n > old and prev and prev['platform_key'] == key and prev['base'] == old:
+                base, candidate = old, n
+                if prev['candidate'] == n:
+                    since = prev['since']
+                    if self.clock() - since >= 60:
+                        caps[sku] = n
+            elif n > old:
+                self.emit('check_stock_gap', item=item, sku=sku)
+            self.db.execute('INSERT OR REPLACE INTO observed VALUES(?,?,?,?,?,?)',
+                            (item, sku, key, base, candidate, since))
+        return caps
 
     def sync(self, item, counts, write):
         path = '/items/%s/%s/stock' % (self.shop, item)
@@ -177,9 +281,55 @@ class Bridge:
             rows = [{k: row[k] for k in ('key', 'spec_name', 'spec_value', 'price_cents', 'quantity')}
                     for row in r['data']['skus']]
             self.emit('platform_stock', item=item, quantity=r['data']['quantity'], skus=rows)
-        plan = stock_plan(r['data'], self.bindings[item], counts)
+        data, group = r['data'], self.bindings[item]
+        if item in self.calendars:
+            group, change = self.calendar_plan(item, data, counts)
+            if self.db is not None:
+                pending = self.db.execute('SELECT * FROM pending_dates WHERE item=?', (item,)).fetchone()
+                if pending:
+                    seen = {r['value'] for r in change['expected']}
+                    require(seen.issuperset(json.loads(pending['wanted'])) and
+                            seen.isdisjoint(json.loads(pending['dropped'])), 'dates_uncertain')
+                    self.db.execute('DELETE FROM pending_dates WHERE item=?', (item,))
+                    self.emit('dates_verified', item=item)
+            if change['add'] or change['remove']:
+                self.emit('dates_preview', item=item, plan=change)
+                # Lower stale quantities before publishing more dates when possible.
+                existing = [(r['quantity'], counts.get(group[r['key']]['sku'], 0))
+                            for r in data['skus']]
+                remaining = any(min(a, b) > 0 for a, b in existing)
+                reduce_first = remaining and any(a > b for a, b in existing)
+                if self.manage_dates and not reduce_first and (change['add'] or remaining):
+                    require(self.inventory() == counts, 'inventory_changed')
+                    wanted = [r['value'] for r in change['add']]
+                    dropped = [r['value'] for r in change['expected'] if r['key'] in change['remove']]
+                    self.db.execute('INSERT INTO pending_dates VALUES(?,?,?)',
+                                    (item, json.dumps(wanted), json.dumps(dropped)))
+                    try:
+                        updated = self.yd('PUT', path[:-5] + 'nc-specs', change)
+                        require(updated['success'] is True and updated['status'] == 'updated')
+                    except (Hold, OSError, ValueError, KeyError, TypeError):
+                        raise Hold('dates_uncertain') from None
+                    self.emit('dates_updated', item=item)
+                    return  # Platform allocates new keys. Reread on the next cycle.
+        if self.restock:
+            # Validate keys, prices and quantities before recording a baseline.
+            try:
+                stock_plan(data, group, counts)
+            except Hold as exc:
+                if str(exc) != 'manual_delist':
+                    raise
+            caps = self.restock_caps(item, data, group, counts)
+        else:
+            caps = {}
+        plan = stock_plan(data, group, counts, caps)
         if plan and write:
             require(self.db is not None)
+            if caps or item in self.calendars:
+                require(self.inventory() == counts, 'inventory_changed')
+            if caps:
+                self.db.executemany('DELETE FROM observed WHERE item=? AND sku=?',
+                                    [(item, sku) for sku in caps])
             r = self.yd('PUT', path, plan)
             require(r['success'] is True and r['data']['item_id'] == item)
             self.emit('stock_updated', item=item)
@@ -287,6 +437,43 @@ class Bridge:
         if check and any(m['id'] > check['mid'] and m['content'] == '确认 ' + check['code'] for m in inbox):
             return address
 
+    def finish_shipment(self, job, detail):
+        num = job['num']
+        state = self.db.execute('SELECT state FROM consign WHERE num=?', (num,)).fetchone()
+        if not state or not self.enroll:
+            self.emit('check_platform_shipment', order=num)
+            return
+        require(state[0] == 'ready', 'shipment_uncertain')
+        if not self.auto_ship:
+            self.emit('shipment_deferred', order=num)
+            return
+        binding = self.binding(detail)
+        require(detail['buyer_id'] == job['buyer'] and detail['item_id'] == job['item'] and
+                binding['sku'] == job['sku'] and binding['amount_cents'] == job['cents'], 'order_changed')
+        who = dict(order_no=num, buyer_id=job['buyer'])
+        current = self.panel('status', who)['order']
+        fields = dict(who, sku=job['sku'], amount_cents=job['cents'], state='confirmed',
+                      delivery='sent', payment='paid', revision=job['revision'])
+        require(current['review'] is False and all(current[k] == v for k, v in fields.items()),
+                'check_delivery')
+        # Reserve before sending. A crash or ambiguous response requires manual inspection.
+        changed = self.db.execute("UPDATE consign SET state='uncertain' WHERE num=? AND state='ready'",
+                                  (num,))
+        require(changed.rowcount == 1, 'shipment_uncertain')
+        self.auto_ship = False  # at most one remote confirmation per round
+        name, value = spec(detail)
+        body = dict(cookie_id=self.shop, item_id=job['item'], buyer_id=job['buyer'],
+                    spec_name=name, spec_value=value, revision=job['revision'],
+                    delivery='sent', amount_cents=job['cents'])
+        try:
+            result = self.yd('POST', '/orders/' + num + '/nc-consign', body)
+            require(result['success'] is True and result['status'] in ('shipped', 'already_shipped'))
+        except (Hold, OSError, ValueError, KeyError, TypeError):
+            raise Hold('shipment_uncertain') from None
+        self.db.execute("UPDATE jobs SET result='closed' WHERE num=?", (num,))
+        self.db.execute("UPDATE consign SET state='confirmed' WHERE num=?", (num,))
+        self.emit('platform_confirmed', order=num)
+
     def process(self, num):
         job = self.db.execute('SELECT * FROM jobs WHERE num=?', (num,)).fetchone()
         if job and job['result'] == 'blocked':
@@ -296,9 +483,10 @@ class Bridge:
                 o = self.detail(num)
                 if o['status'] in ('shipped', 'completed') and o['buyer_id'] == job['buyer']:
                     self.db.execute("UPDATE jobs SET result='closed' WHERE num=?", (num,))
+                elif o['status'] == 'pending_ship':
+                    self.finish_shipment(job, o)
                 else:
-                    self.emit('check_platform_shipment' if o['status'] == 'pending_ship'
-                              else 'check_after_sale', order=num)
+                    self.emit('check_after_sale', order=num)
             return
         o = self.detail(num)
         who = dict(order_no=num, buyer_id=o['buyer_id'])
@@ -308,6 +496,8 @@ class Bridge:
             b = self.binding(o)
             self.db.execute('INSERT INTO jobs(num,buyer,item,sku,cents) VALUES(?,?,?,?,?)',
                             (num, o['buyer_id'], o['item_id'], b['sku'], b['amount_cents']))
+            if self.enroll:
+                self.db.execute("INSERT INTO consign VALUES(?,'ready')", (num,))
             job = self.db.execute('SELECT * FROM jobs WHERE num=?', (num,)).fetchone()
 
         def order(route, **fields):
@@ -357,7 +547,6 @@ class Bridge:
                 payable(self.detail(num))
                 self.prompt(num, 'receipt', params,
                             '订单尾号 %s 的发货邮件已提交发送，请查收并查看垃圾邮件文件夹。' % num[-6:])
-                self.emit('check_platform_shipment', order=num)
             else:
                 self.emit('check_delivery', order=num, status=state)
             if job['acked'] == data['revision']:
@@ -368,12 +557,17 @@ class Bridge:
             order('ack', revision=data['revision'])
             if state == 'sent':
                 self.db.execute('UPDATE jobs SET done=1 WHERE num=?', (num,))
+                self.finish_shipment(dict(job, revision=data['revision']), self.detail(num))
             else:
                 self.db.execute('UPDATE jobs SET acked=revision WHERE num=?', (num,))
         else:
             require(state in ('waiting', 'queued', 'sending', 'retry'), 'unknown_delivery')
 
-    def run(self, write_stock=False):
+    def run(self, write_stock=False, *, auto_ship=False, manage_dates=False, restock=False):
+        require(self.db is not None or not (write_stock or auto_ship), 'apply_required')
+        require(write_stock or not (manage_dates or restock), 'write_stock_required')
+        self.enroll = self.auto_ship = auto_ship
+        self.manage_dates, self.restock = manage_dates, restock
         counts = self.inventory()
         if self.db is None:
             self.emit('nc_inventory', counts=counts)
@@ -397,6 +591,8 @@ class Bridge:
                 attempt(lambda: self.process(num), order=num)
             counts = self.inventory()
         for item in self.bindings:
+            if errors:
+                self.manage_dates = self.restock = False
             attempt(lambda: self.sync(item, counts, write_stock), item=item)
         return errors
 
@@ -406,8 +602,15 @@ def main():
     parser.add_argument('config')
     parser.add_argument('--apply', action='store_true', help='process orders and chat')
     parser.add_argument('--write-stock', action='store_true', help='enable downward adjustments')
+    parser.add_argument('--auto-ship', action='store_true', help='confirm new sent orders via nc:consign')
+    parser.add_argument('--manage-dates', action='store_true', help='edit dedicated NC dates via nc:specs')
+    parser.add_argument('--restock', action='store_true', help='allow verified NC stock increases')
     parser.add_argument('--state', help='private persistent SQLite file for one shop')
     args = parser.parse_args()
+    if (args.manage_dates or args.restock) and not args.write_stock:
+        parser.error('--manage-dates and --restock require --write-stock')
+    if args.auto_ship and not args.apply:
+        parser.error('--auto-ship requires --apply')
     if bool(args.state) != args.apply or (args.write_stock and not args.apply):
         parser.error('--apply requires --state, --write-stock requires --apply')
     with open(args.config, encoding='utf-8') as stream:
@@ -421,7 +624,9 @@ def main():
     with open(args.state + '.lock', 'a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with closing(sqlite3.connect(args.state)) as db:
-            return int(bool(Bridge(cfg, nc, yd, db).run(args.write_stock)))
+            return int(bool(Bridge(cfg, nc, yd, db).run(
+                args.write_stock, auto_ship=args.auto_ship,
+                manage_dates=args.manage_dates, restock=args.restock)))
 
 
 if __name__ == '__main__':
