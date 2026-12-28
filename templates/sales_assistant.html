@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% set title = 'AI 智能客服' %}
+{% set active = 'sales' %}
+{% block content %}
+<style>
+#assistant{line-height:1.65;overflow-wrap:anywhere}
+#assistant h1,#assistant h2,#assistant p{margin:0}
+#assistant h1{font-size:25px}
+#assistant h2{font-size:18px}
+#assistant .line{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+#assistant .apart{justify-content:space-between}
+#assistant .panes{display:grid;grid-template-columns:1fr 1fr;align-items:start;gap:18px;margin-top:18px}
+#assistant .panel{min-width:0;padding:22px}
+#assistant .stack{display:grid;gap:14px;min-width:0}
+#assistant small,#assistant p{font-size:13px;color:var(--muted)}
+#assistant .badge{border-radius:6px;padding:3px 9px;font-size:13px;color:#42536c;background:#edf1f8}
+#assistant .ok{color:#12653f;background:#e5f7ed}
+#assistant .warn{color:#97430e;background:#fff0dd}
+#assistant textarea,#assistant select{width:100%;margin-top:6px;box-sizing:border-box}
+#assistant textarea{min-height:100px;resize:vertical}
+#assistant input[type=checkbox]{width:auto}
+#assistant .line button{width:auto;margin:0;font-size:13px;padding:6px 12px}
+#assistant .answer{border-left:3px solid #3466d6;padding:10px 14px;white-space:pre-wrap;background:rgba(57,100,208,.07)}
+#assistant article{border-top:1px solid var(--border);padding-top:14px}
+#assistant .empty{padding:34px 12px;text-align:center;background:rgba(83,111,160,.05);border-radius:8px}
+@media(max-width:950px){ #assistant .panes{grid-template-columns:minmax(0,1fr)}#assistant .panel{padding:16px}}
+</style>
+<div id="assistant">
+  <div class="line apart">
+    <div class="line"><h1>AI 智能客服</h1><span class="badge {{ 'ok' if enabled }}">{{ '自动回复已开启' if enabled else '自动回复已关闭' }}</span></div>
+    <div class="line"><a class="button-link secondary" href="{{ url_for('sales_desk') }}">销售与客服</a>
+      <a class="button-link secondary" href="{{ url_for('sales_settings') }}">知识库与接入设置</a>
+      <a class="button-link" href="{{ url_for('sales_console') }}">自动销售</a></div>
+  </div>
+  <div class="panes">
+    <section class="panel stack">
+      <div><h2>模拟买家提问</h2><p>只预览回复，不发消息、不创建订单。个人租期需要真实会话验证，预览时会转人工。</p></div>
+      <form class="stack" method="post">
+        {{ csrf_input() }}
+        {% if items %}
+        <label>已绑定的商品 ID<select name="item">{% for item in items %}<option {% if item == selected %}selected{% endif %}>{{ item }}</option>{% endfor %}</select></label>
+        {% else %}<p>请先在「自动销售」保存商品绑定，再试库存与报价。现在可试问站规和使用教程。</p>{% endif %}
+        <div class="line">
+          {% for q in ['现在有货吗？','现货能用到几号？','我的租期还剩多久？','馒头能刷吗？','怎么买？','VT 打不开','转人工'] %}
+          <button type="button" class="secondary" data-sample>{{ q }}</button>
+          {% endfor %}
+        </div>
+        <label>买家问题<textarea name="question" id="question" maxlength="300" required placeholder="输入问题或点上面的例句">{{ question or '' }}</textarea></label>
+        <label class="line"><input type="checkbox" name="model" value="1">本次允许 AI 辅助识别</label>
+        <p>本地无法回答时，勾选后可将问句和候选标题发给已启用的模型。请勿输入隐私或凭据。</p>
+        <button name="action" value="preview">预览回复</button>
+      </form>
+      {% if preview %}
+      <div class="line"><b>{{ preview.topic }}</b><span class="badge">{{ 'AI 选答' if preview.engine == 'ai' else '本地处理' }}</span>
+        {% if preview.manual %}<span class="badge warn">将转人工</span>{% endif %}</div>
+      <div class="answer" role="status">{{ preview.text }}</div>
+      {% endif %}
+    </section>
+    <section class="panel stack">
+      <div class="line apart"><h2>会话与人工接管</h2><a href="{{ url_for('sales_assistant') }}">刷新会话</a></div>
+      <p>请在 Ydisks 按会话 ID 查看原文、人工回复。接管仅暂停该会话的 NC 客服，订单与发货流程独立运行。恢复后只处理新消息，平台暂停需另行解除。</p>
+      {% for r in chats %}
+      {% set held = r.state in ('manual','unknown','sending') %}
+      <article>
+        <div class="line apart"><div class="line"><b>{{ r.topic }}</b><span class="badge {{ 'warn' if held else 'ok' if r.state=='sent' }}">{{ states[r.state] }}</span></div>
+          {% if r.state != 'sending' %}
+          <form method="post">{{ csrf_input() }}<input type="hidden" name="id" value="{{ r.id }}">
+            <input type="hidden" name="revision" value="{{ r.revision }}">
+            <button class="secondary" name="action" value="{{ 'resume' if held else 'take' }}">{{ '核实后恢复' if held else '人工接管' }}</button>
+          </form>
+          {% endif %}
+        </div>
+        <div>会话 {{ r.chat }} · 商品 {{ r.item }}</div>
+        <small>北京时间 {{ date(r.stamp) }}{% if r.state=='unknown' %} · 请核实原会话，系统不会自动重发。{% endif %}</small>
+      </article>
+      {% else %}
+      <div class="empty"><b>当前店铺暂无客服记录</b><p>在「自动销售」打开「客服自动回复」并启用真实联动后，新咨询会出现在这里。</p></div>
+      {% endfor %}
+    </section>
+  </div>
+</div>
+<script>
+document.querySelectorAll('#assistant [data-sample]').forEach(button=>button.addEventListener('click',()=>{
+  const field=document.getElementById('question');
+  field.value=button.textContent;
+  field.focus();
+}));
+</script>
+{% endblock %}

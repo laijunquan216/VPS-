@@ -99,6 +99,9 @@ func (p *ncPanelShop) RequestSessionIdentity(chat.Session) {}
 // SendText 模拟买家回复邮箱和二次确认，拒绝在聊天内发送机器信息。
 func (p *ncPanelShop) SendText(_ context.Context, in chat.OutgoingInput) (*chat.Message, error) {
 	p.sent++
+	if p.session.LastMessageAt > 0 && (!strings.Contains(in.Text, "现货") || !strings.Contains(in.Text, "72.00") || !strings.Contains(in.Text, "RS1000")) {
+		return nil, chat.ErrSend
+	}
 	if in.Session.ChatID != "demo" || in.Session.PeerUserID != "u1" || in.Session.ItemID != "item1" || strings.Contains(in.Text, "192.0.2.") || strings.Contains(in.Text, "secret-password") {
 		return nil, chat.ErrSend
 	}
@@ -116,7 +119,7 @@ func (p *ncPanelShop) SendText(_ context.Context, in chat.OutgoingInput) (*chat.
 
 // TestNCPanelHTTP 仅由 NC 的测试脚本通过 Go overlay 注入，不编入生产程序。
 func TestNCPanelHTTP(t *testing.T) {
-	for _, scenario := range []string{"success", "failure", "price", "handoff"} {
+	for _, scenario := range []string{"success", "failure", "price", "handoff", "assistant"} {
 		t.Run(scenario, func(t *testing.T) {
 			// srv、store 和 cleanup 使用独立 SQLite 与无账号运行时的测试服务器。
 			srv, store, cleanup := newTestServer(t)
@@ -125,6 +128,11 @@ func TestNCPanelHTTP(t *testing.T) {
 			p := &ncPanelShop{OrdersPort: srv.applications.orders, ChatPort: srv.applications.chat, qty: 3,
 				session: chat.Session{AccountID: "acc1", AccountRole: "seller", ChatID: "demo", PeerUserID: "u1", BuyerUserID: "u1", RoleItemID: "item1", ItemID: "item1", Handoff: &chat.Handoff{Explicit: scenario == "handoff", Paused: scenario == "handoff"}},
 				dates:   []items.StockSKU{{Key: "a", SpecName: "起租日期", SpecValue: "NC·2026-12-01", PriceCents: 7200}, {Key: "b", SpecName: "起租日期", SpecValue: "NC·2026-12-02", PriceCents: 7200}}}
+			if scenario == "assistant" {
+				p.session.LastMessageAt = 1798430400001
+				p.session.LastMessage = "现在有货吗？"
+				p.messages = []chat.Message{{ID: 1, AccountID: "acc1", ChatID: "demo", SenderID: "u1", Direction: "incoming", Status: "received", MessageType: "text", Content: p.session.LastMessage, SentAt: p.session.LastMessageAt}}
+			}
 			srv.applications.orders, srv.applications.chat, srv.applications.itemStock = p, p, p
 			// amount 控制成交价异常场景。
 			amount := "72"
@@ -163,7 +171,7 @@ func TestNCPanelHTTP(t *testing.T) {
 				t.Fatal("库存或档期未同步")
 			}
 			// want 是各场景应触发的聊天次数和平台确认次数。
-			want := map[string][2]int{"success": {3, 1}, "failure": {2, 0}, "price": {0, 0}, "handoff": {0, 0}}
+			want := map[string][2]int{"success": {3, 1}, "failure": {2, 0}, "price": {0, 0}, "handoff": {0, 0}, "assistant": {1, 0}}
 			if [2]int{p.sent, p.shipped} != want[scenario] {
 				t.Fatalf("消息 %d，发货 %d", p.sent, p.shipped)
 			}

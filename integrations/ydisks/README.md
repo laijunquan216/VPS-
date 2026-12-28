@@ -1,4 +1,4 @@
-# Ydisks × NC V1.8
+# Ydisks V1.8 × NC V1.9
 
 从 NC 开发分支的源码根目录执行。首次使用先做隔离联调。安装 Ydisks 不会替你启用 NC 自动销售。上游原版镜像没有 NC 的两个专用权限。
 
@@ -30,6 +30,9 @@ bash integrations/ydisks/manage.sh verify ../ydisks-nc
 | failure | 模拟发信失败，禁止确认平台发货 |
 | price | 72.00 元商品实付 72.01 元，拦截接单与发信 |
 | handoff | 人工接管会话，不自动发消息或邮件 |
+| assistant | 只开客服，买家询问现货。核对商品型号与价格，多轮仅发送一条聊天消息，不发邮件、不确认发货 |
+
+客服复用 V1.8 的本地会话查询和文本发送接口，无须新增 Ydisks 补丁。详见 [客服使用与权限](../../YDISKS.md)。
 
 ## Docker 安装与更新
 

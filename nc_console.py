@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 from flask import flash, jsonify, redirect, render_template, request, url_for
 
+import nc_assistant
 import nc_delivery
 import nc_orders
 import nc_ydisks as api
@@ -40,6 +41,7 @@ REASONS = dict(invalid_binding='商品、规格或 NC 档期重复，请检查�
 
 
 def schema(db):
+    nc_assistant.schema(db)
     db.execute("""CREATE TABLE IF NOT EXISTS nc_console(
         id INTEGER PRIMARY KEY CHECK(id=1), rev INTEGER NOT NULL DEFAULT 0,
         settings TEXT NOT NULL DEFAULT '{}', secret TEXT NOT NULL DEFAULT '',
@@ -100,6 +102,7 @@ def parse(form, old, choices, now):
     require(flags['write_stock'] or not (flags['manage_dates'] or flags['restock']), '请先开启库存同步。')
     require(flags['process_orders'] or not flags['auto_ship'], '请先开启自动接单与邮件发货。')
     settings = dict(origin=origin, cookie_id=shop, bindings=[], calendars=[], flags=flags)
+    settings.update(assistant=form.get('assistant') == '1', service_model=form.get('service_model') == '1')
     columns = [form.getlist(k) for k in ('item', 'target', 'price', 'key', 'name', 'value')]
     require(len({len(col) for col in columns}) == 1 and len(columns[0]) <= 50, '每店最多配置 50 条完整绑定。')
     for fields in zip(*columns):
@@ -126,7 +129,7 @@ def describe(code):
 
 def ready(panel, db, cfg, secret, now, items):
     require(cfg.get('cookie_id') and cfg.get('origin') and secret, '请配置店铺、Ydisks 地址和令牌。')
-    require(bindings(cfg) and any(cfg['flags'].values()), '请保存商品绑定并开启至少一项功能。')
+    require(bindings(cfg) and (cfg.get('assistant') or any(cfg['flags'].values())), '请保存商品绑定并开启至少一项功能。')
     if cfg['flags']['process_orders']:
         require(db.execute("""SELECT 1 FROM global_config WHERE notify_email_enabled=1
                           AND trim(smtp_host)<>'' AND trim(smtp_from)<>''""").fetchone(), '请先配置并开启邮件通知。')
@@ -202,7 +205,11 @@ def tick(panel):
                                     lambda: nc_orders.clock(panel).timestamp())
                     # A paused shop may have been manually restocked or sold meanwhile.
                     ledger.execute('DELETE FROM observed WHERE since < ?', (bridge.since,))
-                    errors = bridge.run(rotate_stock=True, sync_stock=flags['write_stock'], **flags)
+                    errors = 0
+                    if flags['write_stock'] or flags['process_orders']:
+                        errors = bridge.run(rotate_stock=True, sync_stock=flags['write_stock'], **flags)
+                    if cfg.get('assistant'):
+                        errors += nc_assistant.poll(panel, db, ledger, cfg, row['started'], yd, emit)
         except Exception as exc:
             errors = 1
             notes.append(describe(str(exc)) if isinstance(exc, Hold) else type(exc).__name__)
@@ -214,6 +221,8 @@ def tick(panel):
 
 
 def install(panel):
+    nc_assistant.install(panel)
+
     @panel.app.route('/sales/console', methods=['GET', 'POST'])
     def sales_console():
         simulation = None

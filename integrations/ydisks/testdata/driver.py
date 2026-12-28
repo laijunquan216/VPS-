@@ -49,6 +49,15 @@ class EndToEnd(YdisksFixture, unittest.TestCase):
         self.assertEqual(self.step()['turn']['item'], 'item1')
         self.assertEqual(self.step()['totals']['dates_verified'], 1)
         self.action('pause')
+        if scenario == 'assistant':
+            self.action('save', shop='acc1', origin=url, item='item1', target=self.sku,
+                        price='72', key='', name='', value='', assistant=1)
+            self.action('activate', confirm='yes')
+            self.assertEqual(self.step()['totals'].get('service_sent'), 1, self.row()['report'])
+            self.step()
+            self.send.assert_not_called()
+            self.action('pause')
+            return
         self.action('save', shop='acc1', origin=url, item='item1', target=self.sku, price='72',
                     key='', name='', value='', process_orders=1, auto_ship=1)
         self.action('activate', confirm='yes')
