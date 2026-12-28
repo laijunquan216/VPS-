@@ -563,7 +563,10 @@ class Bridge:
         else:
             require(state in ('waiting', 'queued', 'sending', 'retry'), 'unknown_delivery')
 
-    def run(self, write_stock=False, *, auto_ship=False, manage_dates=False, restock=False):
+    def run(self, write_stock=False, *, auto_ship=False, manage_dates=False, restock=False,
+            process_orders=True, sync_stock=True):
+        require(process_orders or not auto_ship, 'orders_required')
+        require(sync_stock or not write_stock, 'stock_required')
         require(self.db is not None or not (write_stock or auto_ship), 'apply_required')
         require(write_stock or not (manage_dates or restock), 'write_stock_required')
         self.enroll = self.auto_ship = auto_ship
@@ -582,7 +585,7 @@ class Bridge:
                 reason = str(exc) if isinstance(exc, Hold) else type(exc).__name__
                 self.emit('attention', reason=reason, **context)
 
-        if self.db is not None:
+        if self.db is not None and process_orders:
             # Keep polling queued reservations even when they leave the paid list.
             tracked = dict.fromkeys(row[0] for row in self.db.execute(
                 "SELECT num FROM jobs WHERE done=0 OR result='sent' ORDER BY done,rowid"))
@@ -590,6 +593,8 @@ class Bridge:
             for num in tracked:
                 attempt(lambda: self.process(num), order=num)
             counts = self.inventory()
+        if not sync_stock:
+            return errors
         for item in self.bindings:
             if errors:
                 self.manage_dates = self.restock = False

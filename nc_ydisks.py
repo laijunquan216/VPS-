@@ -91,6 +91,10 @@ def check_data(action):
         data = json.loads(request.get_data().decode('utf-8'), object_pairs_hook=unique_fields)
     except (ValueError, RecursionError):
         raise Rejected('invalid_json', 400)
+    return validate(action, data)
+
+
+def validate(action, data):
     if not isinstance(data, dict) or set(data) != set(FIELDS[action]):
         raise Rejected('invalid_fields', 400)
     for k, value in data.items():

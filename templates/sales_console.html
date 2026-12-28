@@ -1,0 +1,238 @@
+{% extends "base.html" %}
+{% set title = '自动销售' %}
+{% set active = 'sales' %}
+{% block content %}
+<style>
+#console{max-width:1220px;margin:auto;line-height:1.55;overflow-wrap:anywhere}
+#console h1,#console h2,#console p{margin:0}
+#console h1{font-size:26px}#console h2{font-size:18px}
+#console p,#console small,#console summary{font-size:13px;color:var(--muted)}
+#console small{display:block;font-weight:400}
+#console .line{display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:space-between}
+#console .head{margin-bottom:18px}
+#console .pill{padding:4px 10px;background:var(--surface);color:var(--muted);border-radius:20px;font-size:13px}
+#console .on{background:var(--ok-soft);color:var(--ok-text)}
+#console .layout{display:grid;grid-template-columns:minmax(0,1.9fr) minmax(310px,1fr);gap:18px}
+#console fieldset{padding:0;margin:0;border:0;min-width:0}
+#console .card{margin-top:16px;border:1px solid var(--border);padding:14px;border-radius:14px}
+#console .inputs{display:grid;grid-template-columns:1.2fr 2fr .8fr;gap:12px;margin:12px 0}
+#console .specs{grid-template-columns:repeat(3,1fr)}
+#console label{display:flex;flex-direction:column;gap:6px;min-width:0;font-size:14px}
+#console input:not([type=checkbox]),#console select{width:100%;min-width:0}
+#console .inline{display:flex;justify-content:space-between;border-top:1px solid var(--border);padding:12px 0}
+#console .inline:last-child{padding-bottom:0}#console .inline input:checked{background:var(--primary)}
+#console .inline:first-of-type{margin-top:12px}
+#console .mutebtn{padding:2px 8px;color:var(--bad-text);background:none;min-height:30px}
+#console .hint{background:var(--primary-soft);color:var(--text-secondary);padding:12px 14px;border-radius:12px;margin-top:14px}
+#console .empty{padding:28px 12px;text-align:center;border:1px dashed var(--border-strong);margin-top:16px;border-radius:12px}
+#console #rows:not(:empty)+.empty{display:none}
+#console .preview{display:flex;gap:7px;flex-wrap:wrap;margin-top:10px}
+#console .preview span{background:var(--primary-soft);color:var(--primary);padding:4px 9px;font-size:13px;border-radius:8px}
+#console .preview:empty{display:none}
+#console .tools{margin:12px 0 0;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+#console .tools select{flex:1;min-width:135px}
+#console summary{cursor:pointer;color:var(--primary)}
+#console .warn{color:var(--bad-text)}
+#console .wide{width:100%;margin-top:12px}
+#console ol{font-size:14px;padding-left:22px;margin-bottom:0}
+#console li+li{margin-top:8px}#console li::marker{color:var(--primary);font-weight:bold}
+#console .short{font-size:13px;min-height:32px;padding:5px 10px}
+#console .left,#console .right{min-width:0}
+#console [hidden]{display:none!important}
+@media(max-width:940px){ #console .layout{grid-template-columns:100%;gap:0}}
+@media(max-width:640px){ #console .inputs{grid-template-columns:minmax(0,1fr)}#console .panel{padding:15px}#console .card{padding:12px}}
+</style>
+{% macro binding(b) %}
+{% set selection = target(b) if b else '' %}
+<article class="card">
+  <div class="line"><b>商品绑定 <span class="idx"></span></b>
+    {% if not running %}<button type="button" class="mutebtn" data-remove>移除</button>{% endif %}
+  </div>
+  <div class="inputs">
+    <label>闲鱼商品 ID<input name="item" value="{{ b.get('item_id','') }}" required maxlength="80" placeholder="商品详情中的 ID"></label>
+    <label>NC 库存或动态档期
+      <select name="target" required>
+        <option value="">选择型号和档期</option>
+        {% if selection and selection not in choices %}<option selected value="{{ selection }}">暂不可售 · {{ selection }}</option>{% endif %}
+        {% for k,v in choices.items() %}<option value="{{ k }}" {% if selection==k %}selected{% endif %}>{{ v }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>单价（元）<input name="price" value="{{ '%.2f'|format(b.amount_cents/100) if b else '' }}" inputmode="decimal" required pattern="[0-9]{1,7}([.][0-9]{1,2})?" placeholder="72.00"></label>
+  </div>
+  <div class="preview"></div>
+  <p data-dates hidden>仅适用于「起租日期」单维商品。须已有至少两行 NC·年-月-日 规格，统一售价，不带规格图。</p>
+  <details {% if b.get('stock_key') %}open{% endif %} data-spec>
+    <summary>绑定已有规格 · 单规格商品留空</summary>
+    {% if saved and not running %}
+    <div class="tools"><button type="button" class="secondary short" data-read>读取真实商品规格</button>
+      <select aria-label="选择平台规格" data-pick hidden></select><small role="status"></small></div>
+    {% endif %}
+    <div class="inputs specs">
+      <label>平台规格键<input maxlength="256" name="key" value="{{ b.get('stock_key','') }}"></label>
+      <label>规格名<input maxlength="256" name="name" value="{{ b.get('spec_name','') }}"></label>
+      <label>规格值<input maxlength="256" name="value" value="{{ b.get('spec_value','') }}"></label>
+    </div>
+  </details>
+</article>
+{% endmacro %}
+<div id="console">
+  <div class="line head">
+    <div class="line"><h1>自动销售</h1><b class="pill {{ 'on' if running }}">{{ '真实联动中' if running else '已暂停' }}</b></div>
+    <div class="line"><a href="{{ url_for('sales_desk') }}">销售与客服</a><a href="{{ url_for('sales_orders') }}">订单管理</a><a href="{{ url_for('sales_console') }}">刷新状态</a></div>
+  </div>
+  <form id="settings" method="post" autocomplete="off">{{ csrf_input() }}<input name="rev" type="hidden" value="{{ rev }}"><input type="hidden" name="action" value="save"></form>
+  <div class="layout">
+    <div class="left">
+      <section class="panel">
+        <div class="line"><h2>商品与档期</h2>
+          {% if not running %}<button type="button" id="add" class="secondary short">＋ 添加绑定</button>{% endif %}
+        </div>
+        <p>按北京时间显示可售数量。选单个档期固定销售，选动态档期按分组更新预订日期。</p>
+        <fieldset {% if running %}disabled{% endif %}>
+          <div id="rows">{% for b in rows %}{{ binding(b) }}{% endfor %}</div>
+          <div class="empty"><b>还没有绑定商品</b><p>可以先用示例商品运行模拟联调，无需连接店铺。</p></div>
+        </fieldset>
+        <template id="new-row">{{ binding({}) }}</template>
+      </section>
+      <section class="panel">
+        <div class="line"><h2>店铺连接</h2><span class="pill">{{ '已保存令牌' if saved else '未配置令牌' }}</span></div>
+        <fieldset {% if running %}disabled{% endif %}>
+          <div class="inputs specs">
+            <label>店铺 ID<input name="shop" value="{{ cfg.get('cookie_id','') }}" maxlength="80" placeholder="Ydisks 的 cookie_id"></label>
+            <label>Ydisks 地址<input name="origin" value="{{ cfg.get('origin','') }}" type="url" maxlength="300" placeholder="https://主机名"></label>
+            <label>Ydisks 令牌<input name="token" type="password" maxlength="2048" autocomplete="new-password" placeholder="{{ '留空保持原令牌' if saved else '仅真实联动需要' }}"></label>
+          </div>
+          {% if saved and not running %}<label class="inline">清除已保存令牌<input type="checkbox" name="forget" value="1"></label>{% endif %}
+        </fieldset>
+        <p>单店模式。令牌加密保存，地址不含 API 路径。读取真实规格会访问已保存的店铺。</p>
+      </section>
+      <section class="panel" id="simulation">
+        <div class="line"><h2>模拟联调</h2><span class="pill">离线 · {{ '已保存的绑定' if rows else '示例商品' }}</span></div>
+        <p>{{ '按已保存的开关，用第一条可售绑定模拟成交。' if rows else '用示例商品和全部开关演示。' }}平台、订单和邮件均为模拟，不扣库存。</p>
+        <form class="tools" method="post" action="#simulation">{{ csrf_input() }}
+          <input type="hidden" name="rev" value="{{ rev }}">
+          <select aria-label="模拟场景" name="scenario">{% for v,t in [('success','正常成交'),('price','成交价不符'),('failure','邮件发送失败')] %}
+            <option value="{{ v }}" {% if request.form.get('scenario')==v %}selected{% endif %}>{{ t }}</option>{% endfor %}</select>
+          <button name="action" value="simulate" class="secondary">运行模拟</button>
+        </form>
+        {% if simulation %}
+        <ol>{% for step in simulation.steps %}<li>{{ step }}</li>{% endfor %}</ol>
+        {% for error in simulation.errors %}<p class="warn">{{ error }}</p>{% endfor %}
+        {% endif %}
+      </section>
+    </div>
+    <div class="right">
+      <section class="panel">
+        <h2>自动化设置</h2>
+        <fieldset {% if running %}disabled{% endif %}>
+          {% for k,labels in switches.items() %}
+          <label class="inline"><span>{{ labels[0] }}<small>{{ labels[1] }}</small></span>
+            <input type="checkbox" role="switch" name="{{ k }}" value="1" {% if cfg.get('flags',{}).get(k) %}checked{% endif %}></label>
+          {% endfor %}
+        </fieldset>
+        {% if not running %}
+          <button form="settings" disabled id="save" class="wide">保存配置</button>
+          <p style="margin-top:8px" id="dirty" role="status">保存后仍暂停，需单独启用真实联动。</p>
+        {% else %}<p class="hint">暂停后可修改配置。已排队的邮件请到订单管理核对。</p>{% endif %}
+      </section>
+      <section class="panel">
+        <div class="line"><h2>真实联动</h2><small>每分钟一次</small></div>
+        {% if running %}
+          <form method="post">{{ csrf_input() }}<button name="action" value="pause" class="wide">暂停联动</button></form>
+        {% else %}
+          <p class="hint">开启后按保存的设置处理新订单和真实库存。请先停用旧适配器和重复发货规则。档期增删和闲鱼确认需配套 Ydisks 补丁。</p>
+          <form method="post">{{ csrf_input() }}<input type="hidden" name="rev" value="{{ rev }}">
+            <label class="inline">确认使用已保存的配置<input type="checkbox" name="confirm" value="yes" required></label>
+            <button name="action" value="activate" class="wide secondary" {% if not saved or not rows %}disabled{% endif %}>启用真实联动</button>
+          </form>
+        {% endif %}
+        {% if summary %}
+          <div class="hint"><b>{{ summary.stamp }} · {{ '需要核对' if summary.errors or summary.notes else '巡检完成' }}</b>
+          {% for k,t in [('email_submitted','邮箱提交'),('platform_confirmed','确认发货'),('stock_updated','库存调整'),('dates_updated','档期提交'),('dates_verified','档期核实')] %}
+            {% if summary.totals.get(k) %}<p>{{ t }} {{ summary.totals[k] }} 次</p>{% endif %}
+          {% endfor %}
+          {% for note in summary.notes %}<p class="warn">{{ note }}</p>{% endfor %}</div>
+        {% endif %}
+      </section>
+    </div>
+  </div>
+</div>
+<script>
+(() => {
+  const root=document.getElementById('console'), rows=root.querySelector('#rows');
+  const inventory={{ items|tojson }};
+  const byName=(name, parent=root)=>parent.querySelector('[name="'+name+'"]');
+  function preview(row) {
+    const source=byName('target',row).value, dynamic=source.startsWith('g:');
+    row.querySelector('[data-dates]').hidden=!dynamic;
+    row.querySelector('[data-spec]').hidden=dynamic;
+    const box=row.querySelector('.preview');
+    box.replaceChildren();
+    for(const entry of inventory) {
+      if(dynamic ? !entry.sku.startsWith(source.slice(2)+'/future/') : source!==entry.sku) continue;
+      const date=new Date((entry.starts||entry.ends)*1000).toLocaleDateString('zh-CN',{timeZone:'Asia/Shanghai'});
+      const chip=document.createElement('span');
+      chip.textContent=(entry.starts?'起租 ':'现货至 ')+date+' · '+entry.quantity+' 台';
+      box.append(chip);
+    }
+    if(source&&!box.childNodes.length) box.textContent='暂无可售库存';
+  }
+  function refresh() {
+    root.querySelectorAll('fieldset [name]').forEach(input=>input.setAttribute('form','settings'));
+    [...rows.children].forEach((row,i)=>{row.querySelector('.idx').textContent=i+1;preview(row)});
+  }
+  function clearUnusedCalendar() {
+    const targets=rows.querySelectorAll('[name=target]');
+    if(![...targets].some(input=>input.value.startsWith('g:'))) byName('manage_dates').checked=false;
+  }
+  function dirty() {
+    const tip=root.querySelector('#dirty');
+    if(tip) tip.textContent='有未保存的修改。请先保存，再联调或启用。';
+    root.querySelectorAll('button[value=activate],button[value=simulate]').forEach(el=>el.disabled=true);
+  }
+  refresh();
+  if(!root.querySelector('#add')) return;
+  root.querySelector("#save").disabled=false;
+  root.querySelectorAll('fieldset').forEach(el=>el.addEventListener('input',dirty));
+  root.querySelector('#add').onclick=()=>{
+    rows.append(root.querySelector('#new-row').content.cloneNode(true));
+    refresh();dirty();byName('item',rows.lastElementChild).focus();
+  };
+  rows.onchange=e=>{
+    if(e.target.name!=='target') return;
+    const row=e.target.closest('article');
+    if(e.target.value.startsWith('g:')) for(const key of ['key','name','value']) byName(key,row).value='';
+    clearUnusedCalendar();preview(row);
+  };
+  rows.onclick=async e=>{
+    const row=e.target.closest('article');
+    if(e.target.matches('[data-remove]')){row.remove();refresh();clearUnusedCalendar();dirty();return}
+    if(!e.target.matches('[data-read]')) return;
+    const btn=e.target, pick=row.querySelector('[data-pick]'), hint=pick.nextElementSibling;
+    const item=byName('item',row).value;
+    btn.disabled=true;hint.textContent='正在读取…';pick.hidden=true;
+    try {
+      const resp=await panelFetch({{ url_for('console_specs')|tojson }},{method:'POST',body:new URLSearchParams({item,rev:'{{ rev }}'})});
+      const result=await resp.json();
+      if(!resp.ok) throw new Error();
+      pick.replaceChildren(new Option('选择平台规格',''));
+      result.skus.forEach((s,i)=>pick.add(new Option(s.spec_name+' · '+s.spec_value+' · '+s.quantity+' 件',i)));
+      pick.hidden=!result.skus.length;
+      hint.textContent=pick.hidden?'单规格商品，请留空下方三项。':'';
+      pick.onchange=()=>{
+        const data=result.skus[pick.value];
+        if(!data||byName('item',row).value!==item){hint.textContent='请重新读取规格';return}
+        for(const [key,v] of Object.entries({key:data.key,name:data.spec_name,value:data.spec_value,price:(data.price_cents/100).toFixed(2)}))
+          byName(key,row).value=v;
+        dirty();
+      };
+    } catch {hint.textContent='读取失败，请检查已保存的店铺、令牌权限和商品 ID。'}
+    finally {btn.disabled=false}
+  };
+  for(const [child,parent] of [['manage_dates','write_stock'],['restock','write_stock'],['auto_ship','process_orders']]){
+    byName(child).addEventListener('change',e=>{if(e.target.checked)byName(parent).checked=true});
+    byName(parent).addEventListener('change',e=>{if(!e.target.checked)byName(child).checked=false});
+  }
+})();
+</script>
+{% endblock %}

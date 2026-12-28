@@ -5,6 +5,7 @@ import tenant_portal
 import nc_orders
 import nc_delivery
 import nc_ydisks
+import nc_console
 import json
 import logging
 import os
@@ -899,6 +900,7 @@ def init_db():
         nc_orders.schema(conn)
         nc_delivery.schema(conn)
         nc_ydisks.schema(conn)
+        nc_console.schema(conn)
         migrate_plaintext_credentials(conn)
         conn.commit()
 
@@ -2999,6 +3001,7 @@ def restore_backup_payload(payload):
         nc_orders.restore(conn, payload.get("sales_orders"), nc_orders.clock(sys.modules[__name__]))
         nc_delivery.restore(conn, payload.get("sales_delivery", []))
         nc_ydisks.restore(conn, payload.get("sales_ydisks", []))
+        nc_console.pause(conn)
         conn.commit()
     configure_detailed_logging(
         bool(int(global_cfg.get("detailed_log_enabled", 0) or 0)),
@@ -5911,6 +5914,7 @@ def check_scheduled_jobs():
 
 tenant_portal.install(sys.modules[__name__])
 nc_ydisks.install(sys.modules[__name__])
+nc_console.install(sys.modules[__name__])
 
 
 @public_app.route("/")
@@ -7896,10 +7900,13 @@ def start_scheduler():
         executors={
             "default": ThreadPoolExecutor(1),  # 核心重任务串行，避免资源竞争
             "light": ThreadPoolExecutor(2),    # 轻量定时任务
+            "ydisks": ThreadPoolExecutor(1),
             "orders": ThreadPoolExecutor(1),  # 独立发货，不占用重置和巡检线程
             "sampling": ThreadPoolExecutor(1), # SCP流量采样独立线程池，不占用重置/轻任务线程
         },
     )
+    scheduler.add_job(nc_console.tick, "cron", args=[sys.modules[__name__]], minute="*", second=20,
+                      max_instances=1, coalesce=True, executor="ydisks")
     scheduler.add_job(nc_delivery.run, "cron", args=[sys.modules[__name__]], minute="*",
                       max_instances=1, coalesce=True, executor="orders")
     scheduler.add_job(check_scheduled_reset_jobs, "cron", minute="*", max_instances=1, coalesce=True, executor="default")

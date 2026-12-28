@@ -20,6 +20,7 @@
     <h1>Ydisks 接入</h1>
     <div class="row">
       <a class="button-link secondary" href="{{ url_for('sales_desk') }}">销售与客服</a>
+      <a class="button-link" href="{{ url_for('sales_console') }}">自动销售</a>
       <a class="button-link secondary" href="{{ url_for('sales_orders') }}">订单管理</a>
     </div>
   </div>
@@ -54,7 +55,7 @@
       <li>接收订单并锁定档期，按店铺和买家 ID 核对付款，再提交买家确认的邮箱。</li>
       <li>拉取发货结果，保存后确认回执。只有「已发货」才表示邮件已提交成功。</li>
     </ol>
-    <small>接口字段和错误处理见仓库 SALES.md。需另行配置 Ydisks 适配程序。</small>
+    <small>接口字段和错误处理见仓库 SALES.md。可在「自动销售」配置内置适配器。同一店铺请勿同时运行外部适配器和内置任务。</small>
   </section>
 </div>
 {% endblock %}
