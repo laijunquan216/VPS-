@@ -158,6 +158,8 @@ def receive(panel, db, now, shop, data, row):
             raise Rejected('order_conflict')
         return
     args = (shop, data['order_no'])
+    if db.execute("SELECT 1 FROM nc_renewals WHERE shop=? AND number=?", args).fetchone():
+        raise Rejected('order_conflict')
     if db.execute("SELECT 1 FROM nc_orders WHERE channel='闲鱼' AND shop=? AND number=?", args).fetchone():
         raise Rejected('order_conflict')
     slot = next((key for code, key, _ in available(panel, db, now) if code == sku), None)

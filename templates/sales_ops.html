@@ -20,7 +20,7 @@
 </style>
 <div id="ops">
 <header class="row split"><h1>异常处理中心</h1>
-<div class="row"><a href="{{ url_for('sales_console') }}">自动销售</a><a href="{{ url_for('sales_orders') }}">订单管理</a><a href="{{ url_for('sales_assistant') }}">人工接管</a><a href="{{ url_for('sales_ops') }}">刷新</a></div></header>
+<div class="row"><a href="{{ url_for('sales_console') }}">自动销售</a><a href="{{ url_for('sales_orders') }}">订单管理</a><a href="{{ url_for('sales_renewals') }}">续租与到期</a><a href="{{ url_for('sales_assistant') }}">人工接管</a><a href="{{ url_for('sales_ops') }}">刷新</a></div></header>
 <nav>{% for k,v in labels.items() %}<a class="{{ 'selected' if k==stage }}" href="?stage={{ k }}">{{ v }}<strong class="{{ 'warn' if k=='attention' and counts[k] }}">{{ counts[k] }}</strong></a>{% endfor %}</nav>
 <section class="panel">
 <div class="row split"><h2>{{ '已核实' if history else '待核实告警' }}</h2>
@@ -30,7 +30,8 @@
 <article class="row split"><div><b>{{ describe(a.code) }}</b><br>
 <small>#{{ a.id }} · 店铺 {{ a.shop }} · {{ a.kind }} {{ a.ref }} · 最近 {{ date(a.seen) }} {{ a.notified }}</small></div>
 <form class="row" method="post">{{ csrf_input() }}
-{% if a.kind in ('平台订单','NC 订单') %}<a href="{{ url_for('sales_orders',oid=a.ref) if a.kind=='NC 订单' else url_for('sales_orders',q=a.ref) }}">核对订单</a>{% endif %}
+{% if a.ref in renewal_numbers and a.kind=='平台订单' %}<a href="{{ url_for('sales_renewals',number=a.ref) }}">核对续租流水</a>
+{% elif a.kind in ('平台订单','NC 订单') %}<a href="{{ url_for('sales_orders',oid=a.ref) if a.kind=='NC 订单' else url_for('sales_orders',q=a.ref) }}">核对订单</a>{% endif %}
 <input type="hidden" name="id" value="{{ a.id }}"><input type="hidden" name="seen" value="{{ a.seen }}"><input type="hidden" name="ack" value="{{ a.ack or '' }}">
 <button class="secondary" name="action" value="{{ 'reopen' if history else 'ack' }}">{{ '重新打开' if history else '标记已核实' }}</button></form></article>
 {% else %}<article>暂无记录</article>{% endfor %}

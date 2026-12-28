@@ -37,6 +37,13 @@ def schema(db):
         FOREIGN KEY(customer_id,channel,shop) REFERENCES nc_customers(id,channel,shop))""")
     db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS nc_active_slot ON nc_orders(server_id,ends)
                   WHERE state IN ('held','confirmed')""")
+    db.execute("""CREATE TABLE IF NOT EXISTS nc_renewals(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, shop TEXT NOT NULL, number TEXT NOT NULL,
+        item TEXT NOT NULL, cents INTEGER NOT NULL CHECK(cents>0), created INTEGER NOT NULL,
+        order_id INTEGER REFERENCES nc_orders(id), previous INTEGER, ends INTEGER, reason TEXT NOT NULL,
+        UNIQUE(shop,number), UNIQUE(order_id,previous),
+        CHECK((order_id IS NULL AND previous IS NULL AND ends IS NULL AND reason!='')
+           OR (order_id IS NOT NULL AND previous IS NOT NULL AND ends IS NOT NULL AND ends>previous AND reason='')))""")
     db.execute("CREATE INDEX IF NOT EXISTS nc_history ON nc_orders(customer_id,id)")
 
 
@@ -87,14 +94,16 @@ def unavailable(panel, row, now):
     return row['held'] or row['is_renewed'] or panel.is_before_renew_until(row, now)
 
 
-def options(panel, db, now, *, checking=False):
+def options(panel, db, now, *, checking=False, renewal_sid=None):
     servers = rows(db, admin=True)
     addresses = Counter(s['address'] for s in servers)
     active = {} if checking else locks(db, now)
     ts = int(now.timestamp())
     result = {}
     for s in servers:
-        if unavailable(panel, s, now) or not s['address'] or addresses[s['address']] > 1:
+        # Only the current tenant can pay again during the last protected cycle.
+        extending = renewal_sid == s['id'] and s['is_rented'] and not s['held'] and not s['is_renewed']
+        if (not extending and unavailable(panel, s, now)) or not s['address'] or addresses[s['address']] > 1:
             continue
         if not s['is_rented'] and s['contact']:
             continue
@@ -130,6 +139,9 @@ def create(panel, db, now, data):
     cents = int(Decimal(amount) * 100) if amount else None
     if channel not in CHANNELS or any(re.search(r'\s', v) for v in (shop, buyer, number)):
         raise Conflict('请选择渠道，店铺 ID、买家 ID 和订单号中不能有空格。')
+    if channel == '闲鱼' and db.execute('SELECT 1 FROM nc_renewals WHERE shop=? AND number=?',
+                                        (shop, number)).fetchone():
+        raise Conflict('该订单号已登记为续租单，请到续租管理核对。')
     old = db.execute("""SELECT o.id,o.slot,o.cents,c.buyer FROM nc_orders o JOIN nc_customers c ON c.id=o.customer_id
                         WHERE o.channel=? AND o.shop=? AND o.number=?""", (channel, shop, number)).fetchone()
     if old:
@@ -262,12 +274,14 @@ def conflicts(db, now, sid=None, *, scope='all', name=None, email=None, edits=No
 
 def backup(db):
     return {table: [dict(r) for r in db.execute(f'SELECT * FROM {table} ORDER BY id')]
-            for table in ('nc_customers', 'nc_orders')}
+            for table in ('nc_customers', 'nc_orders', 'nc_renewals')}
 
 
 def restore(db, data, now):
     previous = backup(db)
-    if previous['nc_orders'] or previous['nc_customers']:
+    if isinstance(data, dict) and 'nc_renewals' not in data:
+        data = dict(data, nc_renewals=[])
+    if any(previous.values()):
         if previous != data:
             raise Conflict('备份与现有销售记录不同。请在空库恢复并核对订单，避免丢失新订单。')
     elif data is not None:
@@ -283,6 +297,13 @@ def restore(db, data, now):
                 db.execute(f"INSERT INTO {table} VALUES({','.join('?' for _ in cols)})", tuple(row[c] for c in cols))
     if db.execute('PRAGMA foreign_key_check(nc_orders)').fetchone():
         raise Conflict('销售订单缺少对应客户。')
+    if db.execute("""SELECT 1 FROM nc_renewals r LEFT JOIN nc_orders o ON o.id=r.order_id
+                     WHERE (r.order_id IS NOT NULL AND (o.id IS NULL OR o.shop!=r.shop OR o.channel!='闲鱼'
+                       OR o.starts>=r.previous OR o.ends<r.ends OR (o.ends!=r.ends AND NOT EXISTS
+                       (SELECT 1 FROM nc_renewals n WHERE n.order_id=r.order_id AND n.previous=r.ends))))
+                     OR EXISTS(SELECT 1 FROM nc_orders x WHERE x.channel='闲鱼' AND x.shop=r.shop
+                             AND x.number=r.number)""").fetchone():
+        raise Conflict('续租流水与原订单不一致。')
     for sid, spans in locks(db, now).items():
         server = db.execute('SELECT * FROM servers WHERE id=?', (sid,)).fetchone()
         seen = {}

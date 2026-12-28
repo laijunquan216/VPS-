@@ -15,6 +15,6 @@ json.dump({'Replace': {target: sys.argv[2] + '/testdata/nc_panel_test.go'}}, sys
 PY
 cd "$src"
 go test -count=1 -timeout 180s -overlay="$tmp/overlay.json" -run '^TestNCPanelHTTP$' -v ./internal/server | tee "$tmp/results"
-for scenario in success failure price handoff assistant; do
+for scenario in success failure price handoff assistant renewal; do
   grep -Fq -- "--- PASS: TestNCPanelHTTP/$scenario " "$tmp/results"
 done

@@ -13,6 +13,11 @@ import nc_orders
 LABELS = dict(attention='待核实', address='等待邮箱', reserved='等待预订档期', deploy='等待部署',
               sending='待发货', sent='已交付', held='库存锁定')
 REASONS = dict(
+    renew_match='找不到唯一对应的在租订单，需人工核对买家与机型。',
+    renew_conflict='续租档期冲突、临近重置或服务器状态变化，未自动延期。',
+    renew_detail='续租单时间、规格、金额或付款信息异常，未自动延期。',
+    renew_review='续租后发现退款或订单异常，未缩短租期，请核实。',
+    due_soon='租期将在 24 小时内结束，请核实续租或交接。',
     check_payment='平台付款或商品信息不符，已暂停邮件发送，请核实订单。',
     ownership_or_status='订单归属或状态不一致，请核对平台记录。',
     changed_address='邮箱消息已变化，请核实买家身份及最新地址。',
@@ -113,9 +118,16 @@ def tick(panel):
         with db:
             db.execute('BEGIN IMMEDIATE')
             active = set()
+            console = panel.nc_console.state(db)
+            settings = json.loads(console['settings'])
             for o in orders(db, ts):
-                if o['code']:
-                    key = (o['shop'], str(o['id']), o['code'])
+                code = o['code']
+                if (not code and o['stage']=='sent' and o['ends']-ts <= 86400
+                        and settings.get('expiry_alert') and settings.get('cookie_id') == o['shop']
+                        and o['channel']=='闲鱼' and o['payment']=='paid'):
+                    code = 'due_soon'
+                if code:
+                    key = (o['shop'], str(o['id']), code)
                     active.add(key)
                     issue(db, ts, key[0], key[1], 'NC 订单', key[2])
             for r in db.execute("SELECT * FROM nc_incidents WHERE kind='NC 订单'").fetchall():
@@ -165,11 +177,13 @@ def install(panel):
             page = max(1, min(100000, request.args.get('page', 1, type=int)))
             alerts = db.execute("""SELECT * FROM nc_incidents WHERE (ack IS NOT NULL)=?
                                    ORDER BY created DESC,id DESC LIMIT 31 OFFSET ?""", (history, 30*(page-1))).fetchall()
+            renewal_numbers = {r['ref'] for r in alerts if r['kind']=='平台订单' and db.execute(
+                'SELECT 1 FROM nc_renewals WHERE shop=? AND number=?', (r['shop'],r['ref'])).fetchone()}
             data = list(orders(db, ts))
             counts = {k: sum(o['stage'] == k for o in data) for k in LABELS}
             stage = request.args.get('stage')
             return render_template('sales_ops.html', alerts=alerts[:30], more=len(alerts)>30,
                 page=page, history=history, rows=[o for o in data if not stage or o['stage']==stage],
-                labels=LABELS, counts=counts, stage=stage, enabled=bool(telegram_config()),
+                renewal_numbers=renewal_numbers, labels=LABELS, counts=counts, stage=stage, enabled=bool(telegram_config()),
                 describe=panel.nc_console.describe,
                 date=lambda t: datetime.fromtimestamp(t, panel.TIMEZONE).strftime('%m-%d %H:%M'))

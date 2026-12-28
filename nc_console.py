@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 from flask import flash, jsonify, redirect, render_template, request, url_for
 
 import nc_ops
+import nc_renewal
 import nc_assistant
 import nc_delivery
 import nc_orders
@@ -120,6 +121,7 @@ def parse(form, old, choices, now):
             b.update(sku=source, stock_key=key, spec_name=name, spec_value=value)
             require(source in choices or b in cfg.get('bindings', []), '该档期已不可售，请刷新库存。')
             settings['bindings'].append(b)
+    nc_renewal.configure(form, settings, choices)
     if flags['manage_dates']:
         require(settings['calendars'], '请先绑定至少一个动态档期分组。')
     Bridge(dict(settings, cookie_id=shop or 'demo', since=now.isoformat()), None, None)
@@ -132,7 +134,7 @@ def describe(code):
 
 def ready(panel, db, cfg, secret, now, items):
     require(cfg.get('cookie_id') and cfg.get('origin') and secret, '请配置店铺、Ydisks 地址和令牌。')
-    require(bindings(cfg) and (cfg.get('assistant') or any(cfg['flags'].values())), '请保存商品绑定并开启至少一项功能。')
+    require(bindings(cfg) and (cfg.get('auto_renew') or cfg.get('assistant') or any(cfg['flags'].values())), '请保存商品绑定并开启至少一项功能。')
     if cfg['flags']['process_orders']:
         require(db.execute("""SELECT 1 FROM global_config WHERE notify_email_enabled=1
                           AND trim(smtp_host)<>'' AND trim(smtp_from)<>''""").fetchone(), '请先配置并开启邮件通知。')
@@ -227,6 +229,8 @@ def tick(panel):
                     errors = 0
                     if flags['write_stock'] or flags['process_orders']:
                         errors = bridge.run(rotate_stock=True, sync_stock=flags['write_stock'], **flags)
+                    if cfg.get('auto_renew'):
+                        errors += nc_renewal.poll(panel, db, bridge, cfg, rev)
                     if cfg.get('assistant'):
                         errors += nc_assistant.poll(panel, db, ledger, cfg, row['started'], yd, emit)
         except Exception as exc:
@@ -249,6 +253,7 @@ def tick(panel):
 
 def install(panel):
     nc_assistant.install(panel)
+    nc_renewal.install(panel)
 
     @panel.app.route('/sales/console', methods=['GET', 'POST'])
     def sales_console():

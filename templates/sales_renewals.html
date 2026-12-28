@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% set title = '续租与到期' %}
+{% set active = 'sales' %}
+{% block content %}
+<style>
+#lease{max-width:1100px;margin:auto;line-height:1.6;overflow-wrap:anywhere}
+#lease header,#lease article,#lease nav{display:flex;align-items:center;gap:12px;flex-wrap:wrap;justify-content:space-between}
+#lease h1,#lease h2,#lease p{margin:0}
+#lease h1{font-size:25px}#lease h2{font-size:18px}
+#lease article{margin-top:12px;padding-top:12px;border-top:1px solid var(--border)}
+#lease .panel{margin:16px 0}#lease small,#lease p{color:var(--muted);font-size:13px}
+#lease .soon{color:var(--bad-text)}#lease .eligible{color:var(--ok-text)}
+</style>
+<div id="lease">
+<header><h1>续租与到期</h1><nav><a href="{{ url_for('sales_console') }}">配置续租商品</a><a href="{{ url_for('sales_ops') }}">异常处理中心</a><a href="{{ url_for('sales_orders') }}">订单管理</a></nav></header>
+<section class="panel">
+<header><h2>{{ shop or '尚未配置店铺' }} · 自动续租{{ '已开启' if running else '已停用' }}</h2>
+<b>管理员到期提醒{{ '已开启' if alerts else '已关闭' }}</b></header>
+<p>自动续租保留原机和邮箱。付款时重新检查下一期档期，距重置不足或等于 10 分钟请人工核实。延期成功后仍需在闲鱼确认发货。</p>
+<p>原有邮件提醒提前天数为 {{ notice or '未设置' }}，按原有邮件和重置设置执行。管理员提醒只进入异常中心和已配置的 Telegram。</p>
+</section>
+<section class="panel"><h2>在租与近 7 天到期订单 · 北京时间</h2>
+{% for o in rows %}
+<article><div><a href="{{ url_for('sales_orders',oid=o.id) }}">#{{ o.id }} · {{ o.model }}</a><p>{{ o.shop }} · {{ date(o.ends) }} 到期</p></div>
+<div>{% if 0 < o.left <= 86400 %}<b class="soon">24 小时内到期 · </b>{% endif %}<b class="{{ 'eligible' if o.status=='可自动续租' }}">{{ o.status }}</b>
+{% if o.next_end %}<p>可续至 {{ o.next_end.strftime('%Y-%m-%d %H:%M') }}</p>{% endif %}</div></article>
+{% else %}<article>暂无在租或近期到期的销售订单</article>{% endfor %}
+</section>
+<section class="panel"><h2>续租流水</h2>
+{% if number %}<a href="{{ url_for('sales_renewals') }}">查看全部流水</a>{% endif %}
+{% for r in history %}
+<article><div><b>{{ r.shop }} / {{ r.number }}</b><p>{{ date(r.created) }} · 商品 {{ r.item }} · 配置价 ¥{{ '%.2f'|format(r.cents/100) }}</p></div>
+{% if r.reason %}<span class="soon">{{ describe(r.reason) }}</span>{% else %}<div><a href="{{ url_for('sales_orders',oid=r.order_id) }}">原订单 #{{ r.order_id }}</a> · 已延期<p>{{ date(r.previous) }} → {{ date(r.ends) }}</p></div>{% endif %}</article>
+{% else %}<article>暂无续租记录</article>{% endfor %}
+<nav>{% if page>1 %}<a href="{{ url_for('sales_renewals',page=page-1, number=number) }}">上一页</a>{% endif %}{% if more %}<a href="{{ url_for('sales_renewals',page=page+1, number=number) }}">下一页</a>{% endif %}</nav>
+</section></div>
+{% endblock %}

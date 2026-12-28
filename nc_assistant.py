@@ -10,6 +10,7 @@ from urllib.parse import urlencode
 from flask import abort, flash, redirect, render_template, request, url_for
 
 import nc_orders
+import nc_renewal
 import nc_sales
 import nc_support
 import nc_ydisks
@@ -130,8 +131,18 @@ def personal(panel, db, cfg, item, buyer, now, delivery):
     days, hours = divmod(remaining // 3600, 24)
     duration = ('剩余' if r['starts'] <= now.timestamp() else '预订时长') + (
         f'约 {days} 天 {hours} 小时' if remaining >= 3600 else '不足 1 小时')
+    guidance = '如需续租，请提前在原订单联系卖家确认。'
+    listing = cfg.get('renewals', {}).get(str(r['gid']))
+    if listing and cfg.get('auto_renew') and panel.nc_console.state(db)['active']:
+        try:
+            _, end = nc_renewal.candidate(panel, db, r['shop'], buyer, r['gid'], now, int(now.timestamp()))
+            guidance = (f"按当前档期可续至 {end:%Y-%m-%d %H:%M}。请在本店拍 1 件对应的续租商品"
+                        f"（商品 ID {listing['item_id']}，¥{listing['amount_cents']/100:.2f}）。"
+                        "付款时会再次核对档期，请勿重复下单。")
+        except Hold:
+            guidance = '当前无法自动续租，请先联系卖家核实档期，暂勿下单。'
     return result('本人租期', f"该商品已付款（{duration}，北京时间）\n{r['model']} · "
-                  f"{when(panel, r['starts'])} 至 {when(panel, r['ends'])}。\n如需续租，请提前在原订单联系卖家确认。")
+                  f"{when(panel, r['starts'])} 至 {when(panel, r['ends'])}。\n{guidance}")
 
 
 def reply(panel, db, cfg, item, question, buyer=None, allow_model=False):

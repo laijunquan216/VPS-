@@ -119,7 +119,7 @@ func (p *ncPanelShop) SendText(_ context.Context, in chat.OutgoingInput) (*chat.
 
 // TestNCPanelHTTP 仅由 NC 的测试脚本通过 Go overlay 注入，不编入生产程序。
 func TestNCPanelHTTP(t *testing.T) {
-	for _, scenario := range []string{"success", "failure", "price", "handoff", "assistant"} {
+	for _, scenario := range []string{"success", "failure", "price", "handoff", "assistant", "renewal"} {
 		t.Run(scenario, func(t *testing.T) {
 			// srv、store 和 cleanup 使用独立 SQLite 与无账号运行时的测试服务器。
 			srv, store, cleanup := newTestServer(t)
@@ -146,6 +146,11 @@ func TestNCPanelHTTP(t *testing.T) {
 			if _, err := store.DB.ExecContext(t.Context(), `INSERT INTO orders(order_id,item_id,buyer_id,order_status,cookie_id,chat_id,quantity,amount,created_at) VALUES('001','item1','u1','pending_ship','acc1','demo','1',?,'2026-12-28 04:00:00')`, amount); err != nil {
 				t.Fatal(err)
 			}
+			if scenario == "renewal" {
+				if _, err := store.DB.ExecContext(t.Context(), `INSERT INTO orders(order_id,item_id,buyer_id,order_status,cookie_id,chat_id,quantity,amount,created_at) VALUES('002','renew','u1','pending_ship','acc1','demo','1','72','2026-12-28 04:00:00')`); err != nil {
+					t.Fatal(err)
+				}
+			}
 			// h、cookie 仅在进程内签发短期测试令牌。
 			h := srv.Router()
 			cookie := loginHelper(t, h)
@@ -171,7 +176,7 @@ func TestNCPanelHTTP(t *testing.T) {
 				t.Fatal("库存或档期未同步")
 			}
 			// want 是各场景应触发的聊天次数和平台确认次数。
-			want := map[string][2]int{"success": {3, 1}, "failure": {2, 0}, "price": {0, 0}, "handoff": {0, 0}, "assistant": {1, 0}}
+			want := map[string][2]int{"success": {3, 1}, "failure": {2, 0}, "price": {0, 0}, "handoff": {0, 0}, "assistant": {1, 0}, "renewal": {3, 1}}
 			if [2]int{p.sent, p.shipped} != want[scenario] {
 				t.Fatalf("消息 %d，发货 %d", p.sent, p.shipped)
 			}

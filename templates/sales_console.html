@@ -106,6 +106,21 @@
         </fieldset>
         <p>单店模式。令牌加密保存，地址不含 API 路径。读取真实规格会访问已保存的店铺。</p>
       </section>
+      <section class="panel">
+        <div class="line"><h2>续租专用商品</h2><a href="{{ url_for('sales_renewals') }}">查看到期与续租流水</a></div>
+        <p>先绑定普通商品。每个机型另建一个无规格的续租商品，填入商品 ID 和单周期价格。不提供续租的机型留空。</p>
+        <fieldset {% if running %}disabled{% endif %}>
+          {% for key, title in choices.items() if key.startswith('g:') %}
+          {% set entry = cfg.get('renewals',{}).get(key[2:],{}) %}
+          <div class="inputs">
+            <div><input type="hidden" name="renew_group" value="{{ key[2:] }}">{{ title.split(' · ',1)[-1] }}</div>
+            <label>续租商品 ID<input name="renew_item" maxlength="80" value="{{ entry.get('item_id','') }}"></label>
+            <label>单价（元）<input name="renew_price" inputmode="decimal" value="{{ '%.2f'|format(entry.amount_cents/100) if entry else '' }}"></label>
+          </div>
+          {% else %}<p>请先在服务器管理中建立分组。</p>{% endfor %}
+        </fieldset>
+        <p>同一买家同机型仅有一台在租且下一期空闲时，按原重置日延长一个周期。多台、临近重置或预订冲突请人工处理。续租单需人工在闲鱼确认发货。</p>
+      </section>
       <section class="panel" id="simulation">
         <div class="line"><h2>模拟联调</h2><span class="pill">离线 · {{ '已保存的绑定' if rows else '示例商品' }}</span></div>
         <p>{{ '按已保存的开关，用第一条可售绑定模拟成交。' if rows else '用示例商品和全部开关演示。' }}平台、订单和邮件均为模拟，不扣库存。</p>
@@ -129,7 +144,7 @@
           <label class="inline"><span>{{ labels[0] }}<small>{{ labels[1] }}</small></span>
             <input type="checkbox" role="switch" name="{{ k }}" value="1" {% if cfg.get('flags',{}).get(k) %}checked{% endif %}></label>
           {% endfor %}
-          {% for key, label, note in [('check_online','检查账号在线状态','需 accounts:read 权限。掉线时暂停本轮联动，恢复后重查待发货订单。'),('follow_up','邮箱纠错与提醒','需自动接单。格式错误提示一次，10 分钟提醒，30 分钟转人工。')] %}
+          {% for key, label, note in [('auto_renew','付款后自动续租','仅处理续租专用商品，按原重置日延长一次，不重发密码。'),('expiry_alert','到期前 24 小时提醒管理员','保存后生效，暂停联动期间仍在异常中心提醒。'),('check_online','检查账号在线状态','需 accounts:read 权限。掉线时暂停本轮联动，恢复后重查待发货订单。'),('follow_up','邮箱纠错与提醒','需自动接单。格式错误提示一次，10 分钟提醒，30 分钟转人工。')] %}
           <label class="inline"><span>{{ label }}<small>{{ note }}</small></span>
             <input type="checkbox" role="switch" form="settings" name="{{ key }}" value="1" {% if cfg.get(key) %}checked{% endif %}></label>
           {% endfor %}
@@ -157,7 +172,7 @@
         {% if summary %}
           <div class="hint"><b>{{ summary.stamp }} · {{ '需要核对' if summary.errors or summary.notes else '巡检完成' }}</b>
           {% if summary.turn %}<p>本轮商品 {{ summary.turn.item }}（{{ summary.turn.position }}/{{ summary.turn.total }}）</p>{% endif %}
-          {% for k,t in [('email_submitted','邮箱提交'),('platform_confirmed','确认发货'),('stock_updated','库存调整'),('dates_updated','档期提交'),('dates_verified','档期核实'),('service_sent','客服已回复'),('service_manual','转人工'),('service_uncertain','客服发送待核实')] %}
+          {% for k,t in [('renewed','成功续租'),('email_submitted','邮箱提交'),('platform_confirmed','确认发货'),('stock_updated','库存调整'),('dates_updated','档期提交'),('dates_verified','档期核实'),('service_sent','客服已回复'),('service_manual','转人工'),('service_uncertain','客服发送待核实')] %}
             {% if summary.totals.get(k) %}<p>{{ t }} {{ summary.totals[k] }} 次</p>{% endif %}
           {% endfor %}
           {% for note in summary.notes %}<p class="warn">{{ note }}</p>{% endfor %}</div>

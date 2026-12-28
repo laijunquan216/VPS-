@@ -342,13 +342,13 @@ class Bridge:
         elif plan:
             self.emit('stock_preview', item=item, plan=plan)
 
-    def discover(self):
+    def discover(self, items=None):
         for page in range(1, 21):
             q = urlencode(dict(cookie_id=self.shop, status='pending_ship', page=page, page_size=50))
             r = self.yd('GET', '/orders?' + q)
             require(r['success'] is True and r['page'] == page and isinstance(r['data'], list))
             for row in r['data']:
-                if row['cookie_id'] == self.shop and row['item_id'] in self.bindings:
+                if row['cookie_id'] == self.shop and row['item_id'] in (self.bindings if items is None else items):
                     yield ident(row['order_id'])
             if page >= r['total_pages']:
                 return

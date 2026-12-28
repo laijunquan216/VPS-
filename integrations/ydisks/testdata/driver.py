@@ -77,13 +77,24 @@ class EndToEnd(YdisksFixture, unittest.TestCase):
         nc_delivery.run(self.a, self.now)
         self.assertEqual(self.send.call_args.args[1], 'demo@example.invalid')
         report = self.step()
-        event = 'platform_confirmed' if scenario == 'success' else 'check_delivery'
+        event = 'platform_confirmed' if scenario in ('success','renewal') else 'check_delivery'
         self.assertEqual(report['totals'].get(event), 1, report)
         self.step()
         nc_delivery.run(self.a, self.now)
         self.send.assert_called_once()
         self.assertNotIn('demo@example.invalid', self.row()['report'])
         self.action('pause')
+        if scenario == 'renewal':
+            before = self.call('status', self.who)['order']['ends']
+            self.action('save', shop='acc1', origin=url, item='item1', target=self.sku, price='72',
+                        key='', name='', value='', auto_renew=1, renew_group='1', renew_price='72', renew_item='renew')
+            self.action('activate', confirm='yes')
+            result = self.step()
+            self.assertEqual(result['totals'].get('renewed'), 1, result)
+            self.step()
+            self.assertEqual(self.call('status', self.who)['order']['ends'], before+31*86400)
+            self.send.assert_called_once()
+            self.action('pause')
 
 
 if __name__ == '__main__':

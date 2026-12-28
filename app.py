@@ -5989,7 +5989,7 @@ def detailed_request_log(response):
         "http_request",
         method=request.method,
         path=request.path,
-        query="" if request.blueprint in {"sales_api", "ydisks_api"} or request.endpoint == "sales_orders" else request.query_string.decode("utf-8", errors="ignore"),
+        query="" if request.blueprint in {"sales_api", "ydisks_api"} or request.endpoint in {"sales_orders", "sales_renewals"} else request.query_string.decode("utf-8", errors="ignore"),
         endpoint=request.endpoint,
         status=response.status_code,
         duration_ms=duration_ms,
