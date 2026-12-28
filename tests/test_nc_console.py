@@ -111,6 +111,23 @@ class ConsoleTests(YdisksFixture, unittest.TestCase):
         self.remote.assert_not_called()
         self.send.assert_not_called()
 
+    def test_stock_rotates_past_unreachable_listing(self):
+        self.add(2, 1)
+        with self.a.monitor.db() as db:
+            db.execute("UPDATE servers SET auto_reset=1 WHERE id=2")
+        self.post('save', write_stock='1', item=['a', 'b'], target=[self.sku, 'g:2'],
+                  key=['', ''], name=['', ''], value=['', ''], price=['72', '72'], manage_dates='1')
+        self.activate()
+        self.remote.side_effect = TimeoutError()
+        for pos, item in [(1, 'a'), (2, 'b'), (1, 'a')]:
+            console.tick(self.a)
+            report = json.loads(self.config()['report'])
+            self.assertEqual(report['turn'], dict(position=pos, item=item, total=2))
+            self.assertEqual(report['errors'], 1)
+            self.assertEqual(self.remote.call_args.args, ('GET', '/items/shop1/' + item + '/stock', None))
+        self.assertEqual(self.remote.call_count, 3)
+        self.send.assert_not_called()
+
     def test_stock_only_and_pause(self):
         self.post('save', write_stock='1')
         self.activate()

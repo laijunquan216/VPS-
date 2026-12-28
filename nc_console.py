@@ -169,10 +169,12 @@ def tick(panel):
             return
         cfg, rev = json.loads(row['settings']), row['rev']
         flags = cfg['flags']
-        notes, totals = [], {}
+        notes, totals, turn = [], {}, {}
 
         def emit(event, **details):
             totals[event] = totals.get(event, 0) + 1
+            if event == 'stock_turn':
+                turn.update(details)
             if event in ('attention', 'check_delivery', 'check_stock_gap', 'check_after_sale',
                          'check_platform_shipment', 'shipment_deferred') and len(notes) < 10:
                 notes.append(' '.join([details.get('item', ''), details.get('order', ''),
@@ -200,12 +202,12 @@ def tick(panel):
                                     lambda: nc_orders.clock(panel).timestamp())
                     # A paused shop may have been manually restocked or sold meanwhile.
                     ledger.execute('DELETE FROM observed WHERE since < ?', (bridge.since,))
-                    errors = bridge.run(sync_stock=flags['write_stock'], **flags)
+                    errors = bridge.run(rotate_stock=True, sync_stock=flags['write_stock'], **flags)
         except Exception as exc:
             errors = 1
             notes.append(describe(str(exc)) if isinstance(exc, Hold) else type(exc).__name__)
         summary = dict(stamp=nc_orders.clock(panel).strftime('%m-%d %H:%M:%S'), errors=errors,
-                       notes=notes, totals=totals)
+                       notes=notes, totals=totals, turn=turn)
         with db:
             db.execute('UPDATE nc_console SET report=? WHERE id=1 AND rev=? AND active=1',
                        (json.dumps(summary), rev))

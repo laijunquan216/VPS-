@@ -13,7 +13,7 @@ import sqlite3
 import time
 from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from nc_delivery import mailbox
 
@@ -57,7 +57,9 @@ class Client:
                  uri.hostname in ('127.0.0.1', '::1'))), 'invalid_origin_or_token')
         self.root = origin.rstrip('/') + prefix
         self.token = token
-        self.opener = build_opener(NoRedirect())
+        # Local Docker publishing must never transit an environment HTTP proxy.
+        local = uri.hostname in ('127.0.0.1', '::1')
+        self.opener = build_opener(NoRedirect(), ProxyHandler({})) if local else build_opener(NoRedirect())
 
     def __call__(self, method, path, data=None):
         headers = {'Authorization': 'Bearer ' + self.token, 'Content-Type': 'application/json'}
@@ -162,6 +164,8 @@ class Bridge:
             db.row_factory = sqlite3.Row
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS shop(id INTEGER PRIMARY KEY CHECK(id=1), name TEXT);
+                CREATE TABLE IF NOT EXISTS stock_cursor(
+                  id INTEGER PRIMARY KEY CHECK(id=1), last_item TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS jobs(
                   num TEXT PRIMARY KEY, buyer TEXT, item TEXT, sku TEXT, cents INTEGER,
                   chat TEXT, result TEXT, revision INTEGER, acked INTEGER, done INTEGER DEFAULT 0);
@@ -564,7 +568,7 @@ class Bridge:
             require(state in ('waiting', 'queued', 'sending', 'retry'), 'unknown_delivery')
 
     def run(self, write_stock=False, *, auto_ship=False, manage_dates=False, restock=False,
-            process_orders=True, sync_stock=True):
+            process_orders=True, sync_stock=True, rotate_stock=False):
         require(process_orders or not auto_ship, 'orders_required')
         require(sync_stock or not write_stock, 'stock_required')
         require(self.db is not None or not (write_stock or auto_ship), 'apply_required')
@@ -595,7 +599,15 @@ class Bridge:
             counts = self.inventory()
         if not sync_stock:
             return errors
-        for item in self.bindings:
+        targets = list(self.bindings)
+        if rotate_stock and self.db is not None and targets:
+            # Persist before making a call so a single invalid listing cannot starve others.
+            previous = self.db.execute('SELECT last_item FROM stock_cursor WHERE id=1').fetchone()
+            index = (targets.index(previous[0])+1) % len(targets) if previous and previous[0] in targets else 0
+            self.db.execute('INSERT OR REPLACE INTO stock_cursor VALUES(1,?)', (targets[index],))
+            self.emit('stock_turn', item=targets[index], position=index+1, total=len(targets))
+            targets = [targets[index]]
+        for item in targets:
             if errors:
                 self.manage_dates = self.restock = False
             attempt(lambda: self.sync(item, counts, write_stock), item=item)
@@ -630,7 +642,7 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with closing(sqlite3.connect(args.state)) as db:
             return int(bool(Bridge(cfg, nc, yd, db).run(
-                args.write_stock, auto_ship=args.auto_ship,
+                args.write_stock, auto_ship=args.auto_ship, rotate_stock=True,
                 manage_dates=args.manage_dates, restock=args.restock)))
 
 

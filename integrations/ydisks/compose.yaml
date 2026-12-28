@@ -1,0 +1,21 @@
+services:
+  ydisks:
+    image: "${NC_YD_IMAGE:?请通过 manage.sh 启动}"
+    pull_policy: never
+    init: true
+    environment:
+      XIANYU_CONTINUE_AFTER_UNCERTAIN: "0"
+    restart: unless-stopped
+    stop_grace_period: 60s
+    ports:
+      - "127.0.0.1:59188:59188"
+    volumes:
+      - "${NC_YD_HOME:?}/data:/app/data"
+      - "${NC_YD_HOME:?}/browser_data:/app/browser_data"
+    command: ["/app/xianyu-server", "-addr", ":59188", "-db", "/app/data/xianyu_data.db", "-data-key-file", "/app/data/key"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:59188/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 30s

@@ -1,6 +1,10 @@
-# NC 销售与客服 V1.7
+# NC 销售与客服 V1.8
 
 开发分支为 `codex/nc-sales-20261228`。开发前基线为 `028e24b1f16e23feac48ff9fcd767a4fed4cfb41`，保存在 `backup/nc-before-sales-20261228`。V1.0 的提交为 `1f0d7d924602621f813ea004eafb9b617d39345c`。
+
+## V1.8　Ydisks 双系统联调
+
+[构建、隔离测试、更新与回退](integrations/ydisks/README.md)。NC 仍默认暂停。后台库存每轮巡检一件商品，记录进度并轮换。单维起租档期增删须新旧规格同价。独立 Ydisks 开发版支持 NC 的确认发货和日期管理权限。订单处理和暂停须遵守[后台开关说明](YDISKS.md)。
 
 ## V1.7　后台自动销售与模拟联调
 

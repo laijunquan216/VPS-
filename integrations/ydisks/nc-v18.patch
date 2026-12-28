@@ -1,0 +1,109 @@
+diff --git a/docs/architecture/refactoring-master-plan.md b/docs/architecture/refactoring-master-plan.md
+index 3c3d70f..5911274 100644
+--- a/docs/architecture/refactoring-master-plan.md
++++ b/docs/architecture/refactoring-master-plan.md
+@@ -16,6 +16,8 @@
+ 
+ ## 当前状态
+ 
++2026-12-28（NC V1.8 独立补丁）增删档期前校验新旧规格同价。沿用已有接口和权限，无数据库变更，六阶段状态不变。
++
+ 2026-12-28（NC V1.6 独立补丁）：原六阶段状态不变。新增两个独立外部令牌权限。单订单先复查平台再确认状态，单商品先读再提交专用日期规格，分别最多两次业务请求，均沿用账号后台节流，无新轮询或重试。外部适配器每轮最多确认一笔和同步一个商品，风控、会话及提交结果不明时停止等待人工核实。无数据库迁移。
+ 
+ 2026-12-27（擦亮中断与续跑，分支 fix/polish-interrupt-resume）：独立于六阶段计划的缺陷修复，六阶段状态未变。起因是擦亮报 `context canceled`：手动擦亮绑定在 HTTP 请求上，页面等待 120 秒或关闭即中断；服务停止也会中断定时擦亮。中断后运行记为 `needs_review`，当天剩余商品不再处理。修复：手动评价、求花与擦亮都由调度器拥有的后台协程执行，同一账号的同类任务不重复启动，最近结果保存在内存并由运行记录接口的 `manual_tasks` 返回（`manualTaskGroup`，以调度器 Context 为取消源，`Scheduler.Run` 退出前等待），请求最多等待 20 秒，之后返回 `in_progress`；中断时用补偿上下文保存进度，不消耗重试次数，当天由定时扫描继续，手动运行通过 `resume_pending` 续跑；重试与续跑跳过已完成商品；取消后不再请求备用接口。评价与求花在平台返回结果后使用补偿上下文落库；服务停止时，评价可重领（重复评价按“已评价”收口），求花只有在节流排队阶段被取消（`mtop.ErrRequestNotSent`，确定未发出）才可重领，可能已发出的不再重试。同一账号的手动任务、定时扫描与续跑由 `accountTaskSlots` 串行执行，避免各自的 Cookie 会话互相作废；凭证在执行中被登录或续期更新时按普通失败延后重试。启动时 `recoverOrphanedPolish` 恢复本进程启动前遗留的执行中擦亮；`resume_pending` 保留到成功、转人工核对或次数用尽。手动任务不解除用户点击之后才登记的风控阻断。新增迁移 00089（三方言对齐，`account_task_runs` 增加 `total_count`、`completed_targets`、`resume_pending`），OpenAPI 增加 `total_count`、`in_progress` 与运行记录的 `limit` 参数。MTOP 约束不变：仍标记后台节流，每账号每天一条运行，单次上限为 20 页列表加剩余商品数，遇风控、会话失效或 Token 耗尽立即终止，续跑前检查账号暂停、风控与会话阻断。
+diff --git a/docs/wiki/Admin-API.md b/docs/wiki/Admin-API.md
+index 8faa0ce..a084037 100644
+--- a/docs/wiki/Admin-API.md
++++ b/docs/wiki/Admin-API.md
+@@ -118,11 +118,11 @@ The existing outbound Agent HTTP protocol (v1), request/response fields, `workin
+ 
+ Related: [Configuration Reference](Configuration-Reference), [System and AI](System-and-AI).
+ 
+-## NC V1.6
++## NC V1.8
+ 
+ Grant these separate scopes only to a trusted service that verifies NC mail delivery. Ordinary tokens and browser sessions cannot invoke these operations.
+ 
+ - `nc:consign` accepts one sent receipt via `POST /api/v1/orders/{order_id}/nc-consign`. Enable automatic delivery and confirmation on an online account. Disable other delivery rules for the product. Rechecks platform details and rejects bargains, ownership or amount changes and prior card sales. Confirms status only.
+-- `nc:specs` uses `PUT /api/v1/items/{cookie_id}/{item_id}/nc-specs` with a full snapshot of existing single-axis date listings (起租日期, NC·YYYY-MM-DD). Remove only zero-stock dates. Keep at least two dates and one available row.
++- `nc:specs` uses `PUT /api/v1/items/{cookie_id}/{item_id}/nc-specs` with a full snapshot of existing single-axis date listings (起租日期, NC·YYYY-MM-DD). All existing and new dates must share one price. Remove only zero-stock dates. Keep at least two dates and one available row.
+ 
+ Each operation uses at most one platform read and one submission under background pacing. Stop for manual verification on ambiguous outcomes or platform challenges. See OpenAPI for fields.
+diff --git "a/docs/wiki/\347\256\241\347\220\206API.zh-CN.md" "b/docs/wiki/\347\256\241\347\220\206API.zh-CN.md"
+index cbe5f85..e7d2126 100644
+--- "a/docs/wiki/\347\256\241\347\220\206API.zh-CN.md"
++++ "b/docs/wiki/\347\256\241\347\220\206API.zh-CN.md"
+@@ -154,7 +154,9 @@ curl -fsS -X PUT "$YDISKS_BASE_URL/api/v1/agent-replies/$COOKIE_ID" -H "Authoriz
+ - `orders:read` 会返回订单 DTO 中已有的收件人姓名、电话和地址，签发该权限前应确认外部系统确有读取这些个人信息的必要。
+ - 下架真实平台结果仍待真实账号验收；不得以本地 Mock PASS 代替平台验收。
+ 
+-## NC V1.6
++## NC V1.8
++
++增删档期时，已有规格和新增规格的价格必须全部相同。
+ 
+ 仅授权给已验证 NC 邮件结果的可信服务。新增权限需单独签发。普通令牌和浏览器会话不开放该操作。
+ 
+diff --git a/internal/nccontract/catalog.go b/internal/nccontract/catalog.go
+index 3904b4c..33902da 100644
+--- a/internal/nccontract/catalog.go
++++ b/internal/nccontract/catalog.go
+@@ -42,7 +42,7 @@ func (c *Catalog) Valid() bool {
+ 	for index, row := range append(append([]Row{}, c.Expected...), c.Add...) {
+ 		// day、err 验证专属前缀和包含年份的真实日期。
+ 		day, err := time.Parse("2006-01-02", strings.TrimPrefix(row.Value, "NC·"))
+-		if err != nil || row.Value != "NC·"+day.Format("2006-01-02") || days[row.Value] || row.Quantity == nil || *row.Quantity < 0 || *row.Quantity > 999999 || row.Price <= 0 || row.Price > 1000000000 {
++		if err != nil || row.Value != "NC·"+day.Format("2006-01-02") || days[row.Value] || row.Quantity == nil || *row.Quantity < 0 || *row.Quantity > 999999 || row.Price <= 0 || row.Price > 1000000000 || row.Price != c.Expected[0].Price {
+ 			return false
+ 		}
+ 		days[row.Value] = true
+diff --git a/internal/nccontract/catalog_test.go b/internal/nccontract/catalog_test.go
+new file mode 100644
+index 0000000..63c327a
+--- /dev/null
++++ b/internal/nccontract/catalog_test.go
+@@ -0,0 +1,30 @@
++package nccontract
++
++import "testing"
++
++// TestNCUniformPrice 确认专用商品不能夹带异价的新档期或旧档期。
++func TestNCUniformPrice(t *testing.T) {
++	// zero、two 分别对应已售罄和可售档期的库存。
++	zero, two := 0, 2
++	// catalog 用新增的一行替换原有的零库存行。
++	catalog := Catalog{
++		Expected: []Row{
++			{Key: "a", Value: "NC·2027-01-01", Quantity: &zero, Price: 7200},
++			{Key: "b", Value: "NC·2027-01-02", Quantity: &two, Price: 7200},
++		},
++		Add:    []Row{{Value: "NC·2027-01-03", Quantity: &two, Price: 7200}},
++		Remove: []string{"a"},
++	}
++	if !catalog.Valid() {
++		t.Fatal("同价变更应通过")
++	}
++	catalog.Add[0].Price++
++	if catalog.Valid() {
++		t.Fatal("禁止新增异价档期")
++	}
++	catalog.Add[0].Price--
++	catalog.Expected[0].Price++
++	if catalog.Valid() {
++		t.Fatal("禁止变更原有异价商品")
++	}
++}
+diff --git a/internal/xianyu/mtop/nc_catalog_test.go b/internal/xianyu/mtop/nc_catalog_test.go
+index aa48349..4af869a 100644
+--- a/internal/xianyu/mtop/nc_catalog_test.go
++++ b/internal/xianyu/mtop/nc_catalog_test.go
+@@ -32,6 +32,9 @@ func TestNCEditDates(t *testing.T) {
+ 	if len(rows) != 2 || mapFromAny(rows[0])["skuId"] != "b" || mapFromAny(rows[1])["skuId"] != nil || parseItemStockSKU(mapFromAny(rows[1])).SpecValue != "NC·2027-01-04" {
+ 		t.Fatal(rows)
+ 	}
++	// 整份快照同价但已过期，须继续验证平台冲突。
++	change.Expected[0].Price++
++	change.Add[0].Price++
+ 	change.Expected[1].Price++
+ 	// err 必须是快照冲突，不能发起第二次平台写入。
+ 	if _, err := client.EditItemStock(t.Context(), itemEditTestCookies, request); !errors.Is(err, ErrItemStockChanged) || len(rec.edits) != 1 {

@@ -136,11 +136,11 @@
         {% else %}<p class="hint">暂停后可修改配置。已排队的邮件请到订单管理核对。</p>{% endif %}
       </section>
       <section class="panel">
-        <div class="line"><h2>真实联动</h2><small>每分钟一次</small></div>
+        <div class="line"><h2>真实联动</h2><small>每分钟巡检一轮</small></div>
         {% if running %}
           <form method="post">{{ csrf_input() }}<button name="action" value="pause" class="wide">暂停联动</button></form>
         {% else %}
-          <p class="hint">开启后按保存的设置处理新订单和真实库存。请先停用旧适配器和重复发货规则。档期增删和闲鱼确认需配套 Ydisks 补丁。</p>
+          <p class="hint">开启后按保存的设置处理新订单和真实库存。每轮依次检查一件商品的库存，同一商品的规格一起处理。请先停用旧适配器和重复发货规则。档期增删和闲鱼确认需配套 Ydisks 补丁。</p>
           <form method="post">{{ csrf_input() }}<input type="hidden" name="rev" value="{{ rev }}">
             <label class="inline">确认使用已保存的配置<input type="checkbox" name="confirm" value="yes" required></label>
             <button name="action" value="activate" class="wide secondary" {% if not saved or not rows %}disabled{% endif %}>启用真实联动</button>
@@ -148,6 +148,7 @@
         {% endif %}
         {% if summary %}
           <div class="hint"><b>{{ summary.stamp }} · {{ '需要核对' if summary.errors or summary.notes else '巡检完成' }}</b>
+          {% if summary.turn %}<p>本轮商品 {{ summary.turn.item }}（{{ summary.turn.position }}/{{ summary.turn.total }}）</p>{% endif %}
           {% for k,t in [('email_submitted','邮箱提交'),('platform_confirmed','确认发货'),('stock_updated','库存调整'),('dates_updated','档期提交'),('dates_verified','档期核实')] %}
             {% if summary.totals.get(k) %}<p>{{ t }} {{ summary.totals[k] }} 次</p>{% endif %}
           {% endfor %}

@@ -1,2 +1,2 @@
 # Unified diff context lines begin with one mandatory space.
-nc-v16.patch -text whitespace=-blank-at-eol,-space-before-tab
+nc-v1[68].patch -text whitespace=-blank-at-eol,-space-before-tab
