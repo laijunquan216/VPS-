@@ -4,6 +4,7 @@ import delivery_template
 import tenant_portal
 import nc_orders
 import nc_delivery
+import nc_ydisks
 import json
 import logging
 import os
@@ -897,6 +898,7 @@ def init_db():
         monitor.schema(conn)
         nc_orders.schema(conn)
         nc_delivery.schema(conn)
+        nc_ydisks.schema(conn)
         migrate_plaintext_credentials(conn)
         conn.commit()
 
@@ -2675,6 +2677,7 @@ def export_backup_payload():
         conn.execute("BEGIN")
         sales_backup = nc_orders.backup(conn)
         delivery_backup = nc_delivery.backup(conn)
+        ydisks_backup = nc_ydisks.backup(conn)
         monitor_backup = monitor.backup(conn)
         servers = [dict(row) for row in conn.execute("SELECT * FROM servers ORDER BY sort_order ASC, id ASC").fetchall()]
         logs = [dict(row) for row in conn.execute("SELECT * FROM job_logs ORDER BY id").fetchall()]
@@ -2706,6 +2709,7 @@ def export_backup_payload():
         "monitor": monitor_backup,
         "sales_orders": sales_backup,
         "sales_delivery": delivery_backup,
+        "sales_ydisks": ydisks_backup,
         "task_queue": queued_tasks,
         "notification_batches": notification_batches,
         "notification_batch_items": notification_batch_items,
@@ -2994,6 +2998,7 @@ def restore_backup_payload(payload):
         monitor.restore(conn, payload.get("monitor") or {})
         nc_orders.restore(conn, payload.get("sales_orders"), nc_orders.clock(sys.modules[__name__]))
         nc_delivery.restore(conn, payload.get("sales_delivery", []))
+        nc_ydisks.restore(conn, payload.get("sales_ydisks", []))
         conn.commit()
     configure_detailed_logging(
         bool(int(global_cfg.get("detailed_log_enabled", 0) or 0)),
@@ -5905,6 +5910,7 @@ def check_scheduled_jobs():
 
 
 tenant_portal.install(sys.modules[__name__])
+nc_ydisks.install(sys.modules[__name__])
 
 
 @public_app.route("/")
@@ -5947,8 +5953,8 @@ def require_login():
                 if request.accept_mimetypes.best == "text/html":
                     return render_template("csrf_error.html", message=message), 403
                 return jsonify(error="csrf_origin_check_failed", message=message), 403
-    # This blueprint authenticates every request with its own scoped Bearer token.
-    if request.blueprint == "sales_api":
+    # These APIs authenticate requests with separate scoped Bearer tokens.
+    if request.blueprint in {"sales_api", "ydisks_api"}:
         return None
     if request.endpoint in public_endpoints:
         return None
@@ -5976,7 +5982,7 @@ def detailed_request_log(response):
         "http_request",
         method=request.method,
         path=request.path,
-        query="" if request.blueprint == "sales_api" or request.endpoint == "sales_orders" else request.query_string.decode("utf-8", errors="ignore"),
+        query="" if request.blueprint in {"sales_api", "ydisks_api"} or request.endpoint == "sales_orders" else request.query_string.decode("utf-8", errors="ignore"),
         endpoint=request.endpoint,
         status=response.status_code,
         duration_ms=duration_ms,

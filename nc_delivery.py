@@ -246,6 +246,10 @@ def claim(panel, oid, ts):
             db.execute("""UPDATE nc_delivery SET status='stopped',reason='订单未生效或已到期',
                           updated=?,revision=revision+1 WHERE order_id=?""", (ts, oid))
             return
+        if db.execute("SELECT 1 FROM nc_yd_orders WHERE order_id=? AND payment!='paid'", (oid,)).fetchone():
+            db.execute("""UPDATE nc_delivery SET status='stopped',reason='平台付款状态需核实',
+                          updated=?,revision=revision+1 WHERE order_id=?""", (ts, oid))
+            return
         sid = o['server_id']
         if db.execute("""SELECT 1 FROM task_queue WHERE server_id=? AND status IN ('queued','running','retrying')
                          UNION ALL SELECT 1 FROM monitor_tasks WHERE server_id=? AND status IN ('queued','running','retrying')
@@ -276,6 +280,9 @@ def finish(panel, oid, revision, ts, result, address):
             mark_sent(db, o, ts, address, panel.TIMEZONE, reason)
         else:
             due = ts
+            if status == 'retry' and db.execute(
+                    "SELECT 1 FROM nc_yd_orders WHERE order_id=? AND payment='refunded'", (oid,)).fetchone():
+                status, reason = 'stopped', '订单已退款，取消重试'
             if status == 'retry':
                 if d['failures'] < len(DELAYS):
                     due += DELAYS[d['failures']]

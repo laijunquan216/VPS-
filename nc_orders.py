@@ -174,13 +174,17 @@ def confirm(panel, db, now, order):
     return '订单已确认，已同步到出租管理。请核对交付安排。'
 
 
+def expire(db, ts):
+    db.execute("UPDATE nc_orders SET state='expired' WHERE state='held' AND expires<=?", (ts,))
+    db.execute("UPDATE nc_orders SET state='ended' WHERE state='confirmed' AND ends<=?", (ts,))
+
+
 def change(panel, data):
     with closing(panel.get_conn()) as db, db:
         db.execute('BEGIN IMMEDIATE')
         now = clock(panel)
         ts = int(now.timestamp())
-        db.execute("UPDATE nc_orders SET state='expired' WHERE state='held' AND expires<=?", (ts,))
-        db.execute("UPDATE nc_orders SET state='ended' WHERE state='confirmed' AND ends<=?", (ts,))
+        expire(db, ts)
         action = data.get('action')
         if action == 'create':
             return create(panel, db, now, data)
@@ -189,6 +193,10 @@ def change(panel, data):
         if not order or not oid.isdecimal():
             raise Conflict('未找到订单。')
         current = order['state']
+        remote = db.execute('SELECT payment FROM nc_yd_orders WHERE order_id=?', (oid,)).fetchone()
+        if remote and (action == 'confirm' or (remote['payment'] != 'paid' and
+                                               action not in ('cancel', 'close', 'resolve'))):
+            raise Conflict('请先核对 Ydisks 付款状态，未确认付款或退款后禁止发货。')
         if action == 'confirm' and current == 'held' and data.get('paid') == '1':
             message = confirm(panel, db, now, order)
             if data.get('email') or data.get('repeat_email') or data.get('verified'):
@@ -311,11 +319,12 @@ def install(panel):
             db.execute('BEGIN')
             choices = options(panel, db, now)
             query = """WITH ledger AS (
-                SELECT o.*,c.buyer,d.status AS delivery,d.masked,d.attempts,d.revision,d.reason,
+                SELECT o.*,c.buyer,y.payment,d.status AS delivery,d.masked,d.attempts,d.revision,d.reason,
                        d.due,d.sent,d.message_id,
                     CASE WHEN state='held' AND expires<=? THEN 'expired'
                          WHEN state='confirmed' AND ends<=? THEN 'ended' ELSE state END AS effective
                 FROM nc_orders o JOIN nc_customers c ON o.customer_id=c.id
+                LEFT JOIN nc_yd_orders y ON y.order_id=o.id
                 LEFT JOIN nc_delivery d ON d.order_id=o.id)
                 SELECT * FROM ledger WHERE 1=1"""
             params = [ts, ts]

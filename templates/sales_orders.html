@@ -82,6 +82,10 @@
         <span class="tag">{{ states[o.effective] }}</span>#{{ o.id }} · {{ o.channel }} / {{ o.shop }}
         <strong>{{ o.number }}{% if o.cents is not none %} · ¥{{ o.cents//100 }}.{{ '%02d'|format(o.cents%100) }}{% endif %}</strong>
         <a href="{{ url_for('sales_orders',customer=o.customer_id) }}">{{ o.label }}</a>
+        {% if o.payment %}
+          <small>Ydisks · {{ {'pending':'未付款','paid':'已付款','cancelled':'已取消','refunded':'已退款','paid_review':'付款异常，需人工核对'}[o.payment] }}</small>
+          {% if o.payment=='refunded' and o.confirmed_at %}<strong>请核实发件记录并人工处理退租</strong>{% endif %}
+        {% endif %}
         <small>买家 ID　{{ o.buyer }}</small>
         <small>创建于 {{ stamp(o.created) }}</small>
       </div>
@@ -103,12 +107,14 @@
           <strong>锁定至 {{ stamp(o.expires)[5:] }}</strong>
           <form method="post" action="{{ url_for('sales_orders') }}">
             {{ csrf_input() }}<input type="hidden" name="id" value="{{ o.id }}">
+            {% if not o.payment %}
             <details><summary>绑定邮箱并自动发货（可选）</summary>
               <small>现货确认后排队，预订等待重置交接。不填写则沿用原发货流程。</small>
               {{ mail.mailbox(true) }}
             </details>
             <label><input name="paid" type="checkbox" value="1" required>已核对买家、档期和付款</label>
-            <div class="tools"><button name="action" value="confirm">确认订单</button>
+            {% else %}<small>等待 Ydisks 同步，取消前先核对平台订单。</small>{% endif %}
+            <div class="tools">{% if not o.payment %}<button name="action" value="confirm">确认订单</button>{% endif %}
               <button name="action" value="cancel" class="secondary" formnovalidate>取消锁定</button></div>
           </form>
         {% else %}
@@ -116,7 +122,7 @@
           {% if o.closed_at %}<small>操作于 {{ stamp(o.closed_at) }}</small>{% endif %}
           {% if o.effective=='expired' %}<small>释放于 {{ stamp(o.expires) }}</small>{% endif %}
           {% if o.effective=='confirmed' %}
-            {{ mail.actions(o) }}
+            {% if not o.payment or o.payment=='paid' or o.delivery=='uncertain' %}{{ mail.actions(o) }}{% endif %}
             <details><summary>提前结束订单保护</summary>
               <form method="post" action="{{ url_for('sales_orders') }}">
                 {{ csrf_input() }}<input type="hidden" name="id" value="{{ o.id }}">

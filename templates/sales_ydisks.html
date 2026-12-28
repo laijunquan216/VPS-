@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% set title = 'Ydisks 接入' %}
+{% set active = 'sales' %}
+{% block content %}
+<style>
+#yd{line-height:1.65;overflow-wrap:anywhere;max-width:1050px;margin:auto}
+#yd h1,#yd h2{margin:0;font-size:24px}
+#yd h2{font-size:18px}
+#yd .row{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+#yd .panel{margin:16px 0}
+#yd form.row{align-items:end}
+#yd label{flex:1;min-width:min(220px,100%);margin:0}
+#yd input,#yd select{display:block;width:100%;margin-top:6px}
+#yd .client{border-top:1px solid var(--border);margin-top:12px;padding-top:12px}
+#yd small{color:var(--muted);font-size:14px}
+#yd .tag{color:var(--primary);background:var(--primary-soft);border-radius:8px;padding:5px 10px}
+</style>
+<div id="yd">
+  <div class="row">
+    <h1>Ydisks 接入</h1>
+    <div class="row">
+      <a class="button-link secondary" href="{{ url_for('sales_desk') }}">销售与客服</a>
+      <a class="button-link secondary" href="{{ url_for('sales_orders') }}">订单管理</a>
+    </div>
+  </div>
+  <section class="panel">
+    <h2>创建店铺密钥</h2>
+    <p>首次联调先选「仅库存」。订单权限可确认付款、占用库存和安排真实发货，请只交给可信的服务端程序。</p>
+    <form class="row" method="post">
+      {{ csrf_input() }}
+      <label>闲鱼店铺 ID<input name="shop" required maxlength="80" placeholder="填写固定 ID，勿填昵称" autocomplete="off"></label>
+      <label>权限<select name="scope"><option value="inventory">仅库存</option><option value="orders">订单与库存（可写）</option></select></label>
+      <button name="action" value="issue">创建密钥</button>
+    </form>
+  </section>
+  <section class="panel">
+    <h2>有效密钥 · {{ clients|length }}</h2>
+    {% for key in clients %}
+    <div class="row client">
+      <div><small>#{{ key.id }}</small>　<strong>{{ key.shop }}</strong></div>
+      <span class="tag">{{ '仅库存' if key.scope=='inventory' else '订单与库存' }}</span>
+      <form method="post">{{ csrf_input() }}<input type="hidden" name="id" value="{{ key.id }}">
+        <button class="secondary" name="action" value="revoke">撤销密钥</button>
+      </form>
+    </div>
+    {% else %}<p>尚未授权，Ydisks 无法读取库存或写入订单。</p>{% endfor %}
+    <p><small>撤销仅阻止后续请求。已排队的邮件仍会发送，停发请到订单管理处理。</small></p>
+  </section>
+  <section class="panel">
+    <h2>接入顺序</h2>
+    <p>在管理端 HTTPS 地址后加 <code>{{ prefix }}</code>，通过 Authorization 请求头传入 Bearer 密钥。不要将密钥放进链接或客服提示词。</p>
+    <ol>
+      <li>读取库存，按型号和起止时间绑定 SKU。现货和预订分开处理。</li>
+      <li>接收订单并锁定档期，按店铺和买家 ID 核对付款，再提交买家确认的邮箱。</li>
+      <li>拉取发货结果，保存后确认回执。只有「已发货」才表示邮件已提交成功。</li>
+    </ol>
+    <small>接口字段和错误处理见仓库 SALES.md。需另行配置 Ydisks 适配程序。</small>
+  </section>
+</div>
+{% endblock %}

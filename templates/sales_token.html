@@ -3,10 +3,10 @@
 {% set active = 'sales' %}
 {% block content %}
 <section class="panel" style="max-width:680px;margin:auto">
-  <h2>销售密钥已创建</h2>
+  <h2>{{ 'Ydisks' if ydisks else '销售' }}密钥已创建</h2>
   <p>完整密钥仅在此处显示。请保存在接入程序的私密配置中，遗失后可撤销并重新创建。</p>
   <input style="width:100%" aria-label="销售密钥" type="text" readonly autocomplete="off" id="sales-token" value="{{ token }}" onclick="this.select()">
-  <p><button type="button" id="copy-token">复制密钥</button> <a class="button-link secondary" href="{{ url_for('sales_settings', tab='api') }}">返回密钥列表</a></p>
+  <p><button type="button" id="copy-token">复制密钥</button> <a class="button-link secondary" href="{{ url_for('ydisks_settings') if ydisks else url_for('sales_settings', tab='api') }}">返回密钥列表</a></p>
 </section>
 <script>
 document.querySelector('#copy-token').onclick = async function () {
