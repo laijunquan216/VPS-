@@ -227,6 +227,24 @@ def change(panel, data):
         return message
 
 
+def reset_blocked(db, sid, now, trigger, batch):
+    """Only the matching scheduled handover may reset an active sales slot."""
+    ts = int(now.timestamp())
+    if delivery.protects(db, sid, now, 'all', None):
+        return True
+    rows = db.execute("""SELECT o.*,s.reserved_renter_name,y.payment FROM nc_orders o
+        JOIN servers s ON s.id=o.server_id LEFT JOIN nc_yd_orders y ON y.order_id=o.id
+        WHERE o.server_id=? AND o.starts<=? AND o.ends>? AND
+              (o.state='confirmed' OR (o.state='held' AND o.expires>?))""", (sid, ts, ts, ts))
+    for r in rows:
+        start = datetime.fromtimestamp(r['starts'], now.tzinfo)
+        if not (trigger == 'scheduled' and r['kind']=='future' and r['state']=='confirmed'
+                and r['payment'] in (None, 'paid') and r['reserved_renter_name']==r['label']
+                and (batch == start.strftime('%Y-%m-%d %H:%M') if batch else ts-r['starts'] < 3600)):
+            return True
+    return False
+
+
 def conflicts(db, now, sid=None, *, scope='all', name=None, email=None, edits=None, group=None, address=None):
     """Called inside the legacy writer's IMMEDIATE transaction."""
     if delivery.protects(db, sid, now, scope, email):
@@ -252,6 +270,9 @@ def conflicts(db, now, sid=None, *, scope='all', name=None, email=None, edits=No
             return False
         scope = 'current'
     ts = int(now.timestamp())
+    if scope == 'next' and db.execute("""SELECT 1 FROM nc_renewals r JOIN nc_orders o ON o.id=r.order_id
+           WHERE o.server_id=? AND o.state='confirmed' AND r.previous>?""", (sid, ts)).fetchone():
+        return True
     for r in active[sid]:
         if scope == 'all':
             return True

@@ -162,6 +162,23 @@ class RenewalTests(YdisksFixture, unittest.TestCase):
         self.assertEqual(self.status()['ends'],end)
         self.send.assert_called_once()
 
+    def test_disputed_previous_payment_blocks_next_period(self):
+        self.start()
+        self.run_shop()
+        extended = self.status()['ends']
+        with self.a.monitor.db() as db:
+            self.assertTrue(nc_orders.conflicts(db,self.now,1,scope='next',name=''))
+        self.detail.update(status='refunded',order_status='refunded')
+        self.run_shop()
+        self.now = datetime.fromtimestamp(self.before,self.a.TIMEZONE)+timedelta(days=1)
+        self.a.apply_monthly_rental_rollover_if_needed(self.now)
+        self.detail.update(order_id='new',status='pending_ship',order_status='pending_ship',
+                           created_at=self.now.isoformat())
+        self.run_shop()
+        self.assertEqual(self.status()['ends'],extended)
+        self.assertEqual(self.records()[-1]['reason'],'renew_conflict')
+        self.send.assert_called_once()
+
     def test_same_buyer_two_machines_and_chat(self):
         self.start()
         cfg = json.loads(self.state()['settings'])

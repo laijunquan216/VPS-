@@ -105,6 +105,21 @@ class ServiceTests(YdisksFixture, unittest.TestCase):
         self.assertNotIn('现在有货吗', str(self.chat()))
         self.assertNotIn('u1', str(self.chat()))
 
+    def test_sale_during_final_session_check_updates_quote(self):
+        self.enable()
+        self.incoming('现货多少钱')
+        reads = []
+        def changing(method, path, body):
+            if path.startswith('/chat/sessions?'):
+                reads.append(path)
+                if len(reads)==2:
+                    self.call('orders',self.order)
+            return self.remote(method,path,body)
+        self.api.side_effect = changing
+        self.step()
+        self.assertNotIn('72.50',self.sent[0])
+        self.assertIn('没有符合条件',self.sent[0])
+
     def test_dynamic_dates(self):
         self.add(2, 1)
         with self.a.monitor.db() as db:

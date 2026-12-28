@@ -38,10 +38,12 @@ def schema(db):
 
 
 def backup(db):
-    return [dict(r) for r in db.execute('SELECT * FROM nc_yd_orders ORDER BY order_id')]
+    return [dict(r) for r in db.execute('SELECT y.*,g.online FROM nc_yd_orders y LEFT JOIN nc_console_gate g USING(order_id) ORDER BY order_id')]
 
 
 def restore(db, rows):
+    if isinstance(rows, list):
+        rows = [dict({'online': None}, **r) if isinstance(r, dict) else r for r in rows]
     old = backup(db)
     if old == rows:
         return
@@ -49,9 +51,11 @@ def restore(db, rows):
         raise orders.Conflict('Ydisks 记录有差异，请在空库恢复后核对。')
     cols = ('order_id', 'payment', 'updated', 'acknowledged')
     for row in rows:
-        if not isinstance(row, dict) or set(row) != set(cols):
+        if not isinstance(row, dict) or set(row) != set(cols) | {'online'} or row['online'] not in (None, 0, 1):
             raise orders.Conflict('Ydisks 记录字段不完整。')
         db.execute('INSERT INTO nc_yd_orders VALUES(?,?,?,?)', tuple(row[k] for k in cols))
+        if row['online'] is not None:
+            db.execute('INSERT INTO nc_console_gate VALUES(?,?)', (row['order_id'],row['online']))
     if db.execute("""SELECT 1 FROM nc_yd_orders y LEFT JOIN nc_orders o ON o.id=y.order_id
                      LEFT JOIN nc_delivery d ON d.order_id=o.id
                      WHERE o.id IS NULL OR o.channel!='闲鱼' OR o.cents IS NULL OR o.cents<=0

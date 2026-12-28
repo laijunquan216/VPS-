@@ -68,8 +68,8 @@ def stock(panel, db, cfg, item, q, now, buy=False):
                 rows.append((row, b))
     model = re.findall(r'(?:rs|vps)\s*\d+|g\d+(?:\.\d+)?', q)
     if model:
-        rows = [(r, b) for r, b in rows if all(re.search(re.escape(nc_sales.norm(m)) + r'(?!\d)',
-                nc_sales.norm(r['model'])) for m in model)]
+        rows = [(r, b) for r, b in rows if all(re.search(re.escape(re.sub(r'\s+', '', m)) + r'(?!\d|\.\d)',
+                re.sub(r'\s+', '', r['model'].casefold())) for m in model)]
     day = re.search(r'(?:(\d{4})[年/-])?(\d{1,2})[月/-](\d{1,2})[号日]?', q)
     short = re.search(r'(?<!\d)(\d{1,2})[号日]', q)
     rel = next((n for n, word in enumerate(('今天', '明天', '后天')) if word in q), None)
@@ -147,8 +147,12 @@ def personal(panel, db, cfg, item, buyer, now, delivery):
 
 def reply(panel, db, cfg, item, question, buyer=None, allow_model=False):
     draft = compose(panel, db, cfg, item, question, buyer, allow_model)
+    return checked(draft)
+
+
+def checked(draft):
     if (len(draft['text']) > 800 or re.search(
-            r'@|(?:\d{1,3}\.){3}\d{1,3}|(?:passkey|token|password|密码|密钥|cookie|api[-_ ]?key)\s*[:=：]',
+            r'@|bearer\s+\S+|(?:[0-9a-f]{0,4}:){3,}|(?:\d{1,3}\.){3}\d{1,3}|(?:passkey|token|password|密码|密钥|cookie|api[-_ ]?key)\s*[:=：]',
             draft['text'], re.I)):
         return result('回复需复核')
     return draft
@@ -157,7 +161,7 @@ def reply(panel, db, cfg, item, question, buyer=None, allow_model=False):
 def compose(panel, db, cfg, item, question, buyer, allow_model):
     now = nc_orders.clock(panel)
     q = question.strip().casefold()
-    if ESCALATE.search(q) or SECRET.search(q) or re.search(r'[\x00-\x1f]', q):
+    if nc_support.CREDENTIAL.search(q) or ESCALATE.search(q) or SECRET.search(q) or re.search(r'[\x00-\x1f]', q):
         return result('人工核对')
     if re.fullmatch(r'(你好|您好|在吗|老板在吗|hi|hello)[！!？?。]*', q):
         return result('问候', '你好，我是自动客服。可以问我现货、起租日期、租期或站点规则。需要卖家回复请发「转人工」。')
@@ -359,6 +363,14 @@ def handle(panel, db, cfg, yd, emit, path, candidate):
             and again[0]['last_message'].strip() == q):
         claim('skipped', '会话已更新或被接管')
         return
+    if draft['topic'] in ('可售库存', '购买指引', '本人租期', '邮件已提交', '发货进度'):
+        # The platform read and optional model call may span a sale or a cancellation.
+        if draft.get('engine') == 'ai':
+            draft = stock(panel, db, cfg, item, q.casefold(), nc_orders.clock(panel), draft['topic']=='购买指引')
+            draft['engine'] = 'ai'
+            draft = checked(draft)
+        else:
+            draft = reply(panel, db, cfg, item, q, buyer)
     rev = claim('sending', draft['topic'])
     if rev is None:
         return

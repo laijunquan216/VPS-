@@ -114,8 +114,16 @@ class Quota:
             return True
 
 
+CREDENTIAL = re.compile(
+    r'私钥|口令|令牌|验证码|密码|密钥|密碼|(?:bearer|secret|password|passkey|cookie|token|api[ _-]?key)\b|'
+    r'::|(?:[0-9a-f]{1,4}:){3,}[0-9a-f:]{0,39}|@|(?:\d{1,3}\.){3}\d{1,3}|'
+    r'(?<!\d)(?:\d[ ]?){5,}\d(?!\d)|(?<!\d)\d{3}-\d{3}(?!\d)', re.I)
+
+
 def classify(panel, question, catalog, test=False):
     """Select one approved response. Never forward model-generated prose to a buyer."""
+    if CREDENTIAL.search(question):
+        return None
     if not MODEL_SLOTS.acquire(blocking=False):
         return None
     try:

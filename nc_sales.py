@@ -70,7 +70,7 @@ def stock_answer(question, groups, now):
     if tokens:
         def matches(group):
             name = re.sub(r'\s+', '', group['model'].lower())
-            return all(re.search(re.escape(t) + (r'(?!\d)' if t[-1].isdigit() else ''), name)
+            return all(re.search(re.escape(t) + (r'(?!\d|\.\d)' if t[-1].isdigit() else ''), name)
                        for t in tokens)
         groups = [g for g in groups if matches(g)]
     if not groups:
@@ -128,7 +128,7 @@ MANUAL = '人工核对'
 
 
 def private(q):
-    return PRIVATE.search(q) or (re.search(r'到期|几号重置|租期', q)
+    return support.CREDENTIAL.search(q) or PRIVATE.search(q) or (re.search(r'到期|几号重置|租期', q)
                                  and not re.search(r'现货|在售|现在租|现在买|现在的服务器', q))
 
 

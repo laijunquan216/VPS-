@@ -50,6 +50,17 @@ def schema(db):
         active INTEGER NOT NULL DEFAULT 0, started TEXT NOT NULL DEFAULT '',
         report TEXT NOT NULL DEFAULT '{}')""")
     db.execute('INSERT OR IGNORE INTO nc_console(id) VALUES(1)')
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='nc_console_gate'").fetchone():
+        db.execute("""CREATE TABLE nc_console_gate(
+            order_id INTEGER PRIMARY KEY REFERENCES nc_yd_orders(order_id),
+            online INTEGER NOT NULL CHECK(online IN (0,1)))""")
+        # Before v1.12 no origin marker existed. Protect pending orders of the configured shop.
+        cfg = json.loads(state(db)['settings'])
+        if cfg.get('cookie_id') and cfg.get('flags', {}).get('process_orders'):
+            db.execute("""INSERT INTO nc_console_gate(order_id,online)
+                SELECT o.id,? FROM nc_orders o JOIN nc_yd_orders y ON y.order_id=o.id
+                WHERE o.shop=? AND o.state IN ('held','confirmed')""",
+                (int(bool(cfg.get('check_online'))), cfg['cookie_id']))
 
 
 def pause(db):
@@ -160,6 +171,13 @@ def local_port(panel, shop, rev, allow_orders):
                 active(db, rev)
                 fields = api.validate(action, data if data is not None else {})
                 result = api.dispatch(panel, db, nc_orders.clock(panel), shop, action, fields)
+                if action in ('orders', 'email'):
+                    online = int(bool(json.loads(state(db)['settings']).get('check_online')))
+                    db.execute("""INSERT INTO nc_console_gate(order_id,online)
+                        SELECT o.id,? FROM nc_orders o JOIN nc_yd_orders y ON y.order_id=o.id
+                        WHERE o.shop=? AND o.channel='闲鱼' AND o.number=?
+                        ON CONFLICT(order_id) DO UPDATE SET online=max(online,excluded.online)""",
+                        (online, shop, fields['order_no']))
                 return dict(ok=True, **result)
         except api.Rejected as exc:
             return dict(ok=False, error=exc.code)
@@ -337,7 +355,13 @@ def before_delivery(panel, oid):
     with closing(panel.get_conn()) as db:
         row = state(db)
         cfg = json.loads(row['settings'])
-        if not cfg.get('check_online') or not cfg['flags']['process_orders']:
+        gate = db.execute("""SELECT g.online,o.shop FROM nc_console_gate g
+                             JOIN nc_orders o ON o.id=g.order_id WHERE g.order_id=?""", (oid,)).fetchone()
+        if gate and (not row['active'] or cfg.get('cookie_id') != gate['shop']
+                     or not cfg.get('flags', {}).get('process_orders')
+                     or (gate['online'] and not cfg.get('check_online'))):
+            return False
+        if not cfg.get('check_online') or not cfg.get('flags', {}).get('process_orders'):
             return True
         shop = cfg['cookie_id']
         o = db.execute(api.LEDGER + ' AND o.id=?', (shop, oid)).fetchone()

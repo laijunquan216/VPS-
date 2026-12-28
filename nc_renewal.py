@@ -7,6 +7,7 @@ import re
 
 from flask import render_template, request
 
+import nc_ops
 import nc_orders
 import nc_ydisks
 from ydisks_bridge import Hold, ident, require, spec, timestamp
@@ -45,6 +46,10 @@ def candidate(panel, db, shop, buyer, gid, now, created):
     o = rows[0]
     require(o['payment']=='paid' and o['delivery']=='sent' and o['sent'] and
             max(o['starts'], o['sent'], o['confirmed_at']) <= created, 'renew_match')
+    require(not db.execute("""SELECT 1 FROM nc_renewals r WHERE r.order_id=? AND
+        (r.previous>? OR EXISTS(SELECT 1 FROM nc_incidents i WHERE i.shop=r.shop
+          AND i.ref=r.number AND i.code='renew_review' AND i.ack IS NULL))""",
+        (o['id'], created)).fetchone(), 'renew_conflict')
     sid, prev = o['server_id'], o['ends']
     s = db.execute('SELECT * FROM servers WHERE id=?', (sid,)).fetchone()
     receipt = db.execute('SELECT address FROM nc_delivery WHERE order_id=?', (o['id'],)).fetchone()
@@ -122,6 +127,9 @@ def poll(panel, db, bridge, cfg, rev):
             if detail['status']=='pending_ship':
                 bridge.emit('check_platform_shipment', order=r['number'])
         except Hold:
+            # Persist first so another payment in this very poll cannot extend the disputed lease.
+            with db:
+                nc_ops.issue(db, int(bridge.clock()), bridge.shop, r['number'], '平台订单', 'renew_review')
             bridge.emit('attention', order=r['number'], reason='renew_review')
             errors += 1
     for num in dict.fromkeys(bridge.discover(targets)):

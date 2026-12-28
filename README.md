@@ -2,6 +2,12 @@
 
 轻量 Web 面板，用于统一管理多台 VPS 的定时重置、SSH 自动化任务、流量统计与通知。
 
+## NC 销售与客服 V1.12
+
+[管理员手册](SALES_ADMIN.md) · [功能和备份说明](SALES.md) · [Ydisks 联调](YDISKS.md)
+
+销售功能位于开发分支 `codex/nc-sales-20261228`。下方默认克隆命令获取主分支。升级前请核对实际分支，在源码目录运行 `bash install_panel.sh --check`，并按手册完成停服快照与核账。安装命令会重启服务。
+
 ## 快速安装
 
 ```bash

@@ -1,4 +1,12 @@
-# NC 销售与客服 V1.11
+# NC 销售与客服 V1.12
+
+[管理员手册与上线前检查](SALES_ADMIN.md)
+
+## V1.12　订单、重置与发货保护
+
+锁定中及已确认的当前销售档期会拦截手动重置、DD、API 重装和不匹配的定时重置。队列领取时复核。已完成的原机续租在旧重置点前受保护，续单出现未处理的退款争议后暂停后续自动延期。
+
+内置联动把店铺接单来源和在线检查要求随订单保存，业务备份中的 sales_ydisks 增加 online 字段。升级前请核实其他店铺和外部接入的历史待发订单。已确认的 Ydisks 订单即使未绑定邮箱也不再由原发货入口接管。店铺暂停、切换、验证不通过时，受保护邮件暂缓，已开始发送的邮件仍需核账。V1.11 回退基准为 `dd7c766ce4e4cecce9260332d176a9124d4310ca`。
 
 开发分支为 `codex/nc-sales-20261228`。开发前基线为 `028e24b1f16e23feac48ff9fcd767a4fed4cfb41`，保存在 `backup/nc-before-sales-20261228`。V1.0 的提交为 `1f0d7d924602621f813ea004eafb9b617d39345c`。
 
@@ -167,7 +175,7 @@ GET 无参数。POST 使用 `application/json` 和 Content-Length，正文最大
 
 默认目标为 `https://api.openai.com/v1/chat/completions`。自建服务须兼容 Chat Completions 的非流式 messages 请求和 choices[0].message.content 响应，能按提示返回 JSON 选择。管理员仅能在服务器设置完整目标地址，不接受客户端传入网址。使用 HTTPS，或仅在同一主机使用回环地址 HTTP。更换地址后会停用旧设置，必须重新输入密钥。
 
-如需自定义地址，在**隔离测试机**用 `systemctl edit vps-panel.service` 增加覆盖配置，将下面的示例地址替换为实际地址。重载 systemd 并重启测试服务后，在后台核对地址。不要把配置写入安装脚本会重建的 .env。
+如需自定义地址，在**隔离测试机**用 `systemctl edit vps-panel.service` 增加覆盖配置，将下面的示例地址替换为实际地址。重载 systemd 并重启测试服务后，在后台核对地址。V1.12 安装脚本会保留 .env 中的自定义项，避免同时在两处设置相同变量。
 
 ```ini
 [Service]

@@ -46,9 +46,10 @@ def record(db, oid):
 def owner(db, sid, ts, future=False):
     # A reservation must never block delivery to the previous tenant before handover.
     when = "o.starts>?" if future else "o.starts<=?"
-    return db.execute(f"""SELECT d.* FROM nc_delivery d JOIN nc_orders o ON d.order_id=o.id
+    return db.execute(f"""SELECT o.id FROM nc_orders o LEFT JOIN nc_delivery d ON d.order_id=o.id
+                          LEFT JOIN nc_yd_orders y ON y.order_id=o.id
                           WHERE o.server_id=? AND o.state='confirmed' AND {when} AND o.ends>?
-                          AND d.status!='stopped' LIMIT 1""", (sid, ts, ts)).fetchone()
+                          AND (y.order_id IS NOT NULL OR d.status!='stopped') LIMIT 1""", (sid, ts, ts)).fetchone()
 
 
 def protects(db, sid, now, scope, email):
@@ -86,18 +87,41 @@ def bind(panel, db, order, ts, data):
     reserved = order['starts'] > ts
     if not s or order['ends'] <= ts or record(db, oid):
         raise Invalid('订单已绑定、已到期或服务器不存在。')
+    due = max(ts, order['starts'])
+    pending = s['pending_delivery_at']
+    log = None if reserved else latest(db, sid)
     if reserved:
         if s['reserved_renter_name'] != order['label'] or s['reserved_renter_email']:
             raise Invalid('请先核对原有预订租户和邮箱，避免重复发货。')
     elif (not s['is_rented'] or s['renter_name'] != order['label'] or s['renter_email']
-          or s['delivery_email_sent_at'] or s['pending_delivery_at'] or
-          (order['kind'] == 'future' and s['reserved_renter_name'])):
+          or s['delivery_email_sent_at'] or (order['kind'] == 'future' and s['reserved_renter_name'])):
         raise Invalid('当前租户不符，或原发货流程已有记录。请人工核对。')
-    log = None if reserved else latest(db, sid)
+    elif order['kind'] == 'future' and db.execute(
+            'SELECT 1 FROM nc_yd_orders WHERE order_id=?', (oid,)).fetchone():
+        # For late email collection require the exact scheduled handover, not merely a renter name.
+        key = datetime.fromtimestamp(order['starts'], panel.TIMEZONE).strftime('%Y-%m-%d %H:%M')
+        if (not log or log['status'] != 'success' or s['name'] != order['machine']
+                or (s['server_group_id'] or 0) != order['gid'] or not db.execute("""
+                SELECT 1 FROM task_queue WHERE server_id=? AND log_id=?
+                AND status='success' AND trigger_type='scheduled' AND batch_key=?""",
+                (sid, log['id'], key)).fetchone()):
+            raise Invalid('没有对应本单的成功交接记录，请人工核实。')
+        if pending:
+            if s['pending_delivery_done'] or s['pending_delivery_batch_key'] != key:
+                raise Invalid('交接批次不符，请人工核实。')
+            try:
+                due = max(due, int(datetime.strptime(pending, '%Y-%m-%d %H:%M:%S')
+                                   .replace(tzinfo=panel.TIMEZONE).timestamp()))
+            except ValueError:
+                raise Invalid('请核对预订交接时间。')
+            db.execute("""UPDATE servers SET pending_delivery_done=1,pending_delivery_at='',
+                          pending_delivery_batch_key='' WHERE id=?""", (sid,))
+    elif pending:
+        raise Invalid('原发货流程已有记录，请人工核对。')
     db.execute("""INSERT INTO nc_delivery(order_id,address,masked,message_id,log_id,status,due,updated)
                   VALUES(?,?,?,?,?,?,?,?)""",
                (oid, panel.encrypt_credential(address), mask(address), make_msgid(domain='nc-orders.invalid'),
-                log['id'] if log else None, 'waiting' if reserved else 'queued', max(ts, order['starts']), ts))
+                log['id'] if log else None, 'waiting' if reserved else 'queued', due, ts))
     return '邮箱已绑定。' + ('等待预订交接和发货延迟。' if reserved else '已加入自动发货队列。')
 
 
@@ -207,6 +231,7 @@ def prepare(panel, db, order, d):
     sid = order['server_id']
     s = db.execute("SELECT * FROM servers WHERE id=?", (sid,)).fetchone()
     if (not s or not s['is_rented'] or s['renter_name'] != order['label'] or s['name'] != order['machine']
+            or (s['server_group_id'] or 0) != order['gid']
             or s['renter_email'] or s['delivery_email_sent_at'] or s['pending_delivery_at']):
         raise Invalid('租户、服务器或发货记录不一致')
     log = latest(db, sid)
@@ -235,9 +260,11 @@ def prepare(panel, db, order, d):
     return cfg, address, message
 
 
-def claim(panel, oid, ts):
+def claim(panel, oid, ts, console_rev=None):
     with closing(panel.get_conn()) as db, db:
         db.execute('BEGIN IMMEDIATE')
+        if console_rev is not None and panel.nc_console.state(db)['rev'] != console_rev:
+            return
         d = record(db, oid)
         if not d or d['status'] not in ('queued', 'retry') or d['due'] > ts:
             return
@@ -311,12 +338,18 @@ def run(panel, now=None):
         db.execute("""UPDATE nc_delivery SET status='stopped',updated=?,revision=revision+1,reason='订单已结束'
                       WHERE status IN ('waiting','queued','retry','failed') AND order_id IN
                       (SELECT id FROM nc_orders WHERE state!='confirmed' OR ends<=?)""", (ts, ts))
+        console_rev = panel.nc_console.state(db)['rev']
         due = db.execute("""SELECT order_id FROM nc_delivery WHERE status IN ('queued','retry')
                             AND due<=? ORDER BY due,order_id LIMIT 10""", (ts,)).fetchall()
     for (oid,) in due:
         if not panel.nc_console.before_delivery(panel, oid):
+            # Rotate blocked rows out of the first batch without consuming an SMTP attempt.
+            with closing(panel.get_conn()) as db, db:
+                db.execute("""UPDATE nc_delivery SET due=?,reason='等待店铺启用或平台复核'
+                              WHERE order_id=? AND due<=? AND status IN ('queued','retry')""",
+                           (timestamp()+60, oid, ts))
             continue
-        task = claim(panel, oid, timestamp())
+        task = claim(panel, oid, timestamp(), console_rev)
         if task:
             revision, bundle = task
             result = smtp_submit(*bundle)

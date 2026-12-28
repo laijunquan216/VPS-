@@ -5,6 +5,18 @@ APP_DIR=${APP_DIR:-/opt/vps-panel}
 SRC_DIR=${SRC_DIR:-/opt/vps-panel-src}
 REPO_URL=${REPO_URL:-https://github.com/laijunquan216/VPS-.git}
 PYTHON_BIN=${PYTHON_BIN:-python3}
+cd "$(dirname "$0")"
+SOURCE_ROOT="$(pwd -P)"
+MAINT="$SOURCE_ROOT/scripts/panel_maintenance.py"
+case "${1:-}" in
+  --check)
+    if [ -x "$APP_DIR/.venv/bin/python" ]; then PYTHON_BIN="$APP_DIR/.venv/bin/python"; fi
+    exec "$PYTHON_BIN" -B "$MAINT" check "$APP_DIR" ;;
+  "") ;;
+  *) echo "用法: bash install_panel.sh [--check]" >&2; exit 2 ;;
+esac
+"$PYTHON_BIN" -B "$MAINT" key "$APP_DIR"
+INSTALL_BRANCH="$(git branch --show-current 2>/dev/null || true)"
 PANEL_PORT=${PANEL_PORT:-5000}
 PANEL_HOST=${PANEL_HOST:-127.0.0.1}
 CHECK_INTERVAL_MINUTES=${CHECK_INTERVAL_MINUTES:-60}
@@ -134,6 +146,7 @@ with Image.open(BytesIO(encode_image(buf.getvalue()))) as image:
 print("[INFO] Pillow", Image.__version__, "教程图片读写检查通过")
 PYTHON
 
+"$VENV_PY" -B "$MAINT" check "$APP_DIR"
 mkdir -p "$APP_DIR/guide_images"
 cp -f guide_images/*.webp "$APP_DIR/guide_images/"
 cp -f app.py tenant_portal.py tenant_guides.py pt_sites.json delivery_template.py monitor_tasks.py monitor_deploy.py monitor_remote.py nc_sales.py nc_support.py nc_orders.py nc_delivery.py nc_ydisks.py nc_console.py nc_assistant.py nc_ops.py nc_renewal.py ydisks_bridge.py ydisks_sandbox.py requirements.txt "$APP_DIR"/
@@ -143,7 +156,9 @@ cp -f static/style.css static/monitor.js static/tenant.css static/tenant.js "$AP
 
 cd "$APP_DIR"
 
-cat > "$APP_DIR/.env" <<EOF
+ENV_TMP="$(mktemp "$APP_DIR/.env.XXXXXXXX")"
+trap 'rm -f "$ENV_TMP"' EXIT
+cat > "$ENV_TMP" <<EOF
 VPS_PANEL_DB=$APP_DIR/panel.db
 CHECK_INTERVAL_MINUTES=$CHECK_INTERVAL_MINUTES
 FLASK_SECRET=$PANEL_FLASK_SECRET
@@ -161,7 +176,8 @@ SSH_RECONNECT_TIMEOUT_SECONDS=${SSH_RECONNECT_TIMEOUT_SECONDS:-1800}
 SSH_RETRY_INTERVAL_SECONDS=${SSH_RETRY_INTERVAL_SECONDS:-15}
 POST_REINSTALL_WAIT_SECONDS=${POST_REINSTALL_WAIT_SECONDS:-30}
 EOF
-chmod 600 "$APP_DIR/.env"
+"$VENV_PY" -B "$MAINT" merge "$APP_DIR" "$ENV_TMP"
+trap - EXIT
 mkdir -p "$APP_DIR/uploaded_data"
 chmod 700 "$APP_DIR/uploaded_data"
 for sensitive_file in "$APP_DIR/panel.db" "$APP_DIR/panel.db.guides" "$APP_DIR/panel.db.sales" "$APP_DIR/panel.db-wal" "$APP_DIR/panel.db-shm" "$APP_DIR/initial_admin_password"; do
@@ -189,19 +205,26 @@ WantedBy=multi-user.target
 EOF
 
 # 提供持久化更新命令，避免 /tmp 目录重启后丢失
-cat > /usr/local/bin/vps-panel-update <<EOF
-#!/usr/bin/env bash
-set -euo pipefail
-mkdir -p "$SRC_DIR"
-if [ ! -d "$SRC_DIR/.git" ]; then
-  rm -rf "$SRC_DIR"
-  git clone "$REPO_URL" "$SRC_DIR"
+{
+  printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail'
+  printf 'SRC_DIR=%q\nAPP_DIR=%q\nREPO_URL=%q\nBRANCH=%q\n' "$SRC_DIR" "$APP_DIR" "$REPO_URL" "$INSTALL_BRANCH"
+  cat <<'UPDATE'
+if [ -z "$BRANCH" ]; then
+  echo "安装来源没有可确认的分支，请手动核对源目录并更新。"; exit 1
+fi
+if ! git -C "$SRC_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  # git clone refuses a nonempty directory. Never remove a user-supplied path.
+  git clone --branch "$BRANCH" --single-branch "$REPO_URL" "$SRC_DIR"
 else
-  git -C "$SRC_DIR" pull --ff-only
+  if [ "$(git -C "$SRC_DIR" branch --show-current)" != "$BRANCH" ]; then
+    echo "更新中止：源码分支与已安装版本不一致。"; exit 1
+  fi
+  git -C "$SRC_DIR" pull --ff-only origin "refs/heads/$BRANCH"
 fi
 cd "$SRC_DIR"
-sudo bash install_panel.sh
-EOF
+sudo env APP_DIR="$APP_DIR" SRC_DIR="$SRC_DIR" REPO_URL="$REPO_URL" bash install_panel.sh
+UPDATE
+} > /usr/local/bin/vps-panel-update
 chmod +x /usr/local/bin/vps-panel-update
 
 systemctl daemon-reload
@@ -211,7 +234,7 @@ systemctl restart vps-panel.service
 
 echo "[OK] 安装完成"
 echo "[INFO] 面板服务已重启"
-echo "[INFO] 面板默认仅监听 127.0.0.1:$PANEL_PORT，请通过 HTTPS 反向代理访问。"
+echo "[INFO] 监听地址和端口请检查 $APP_DIR/.env 及 systemd 覆盖配置，请通过 HTTPS 反向代理访问。"
 if [ -f "$APP_DIR/initial_admin_password" ]; then
   echo "[SECURITY] 初始管理员密码文件: $APP_DIR/initial_admin_password (权限 600；首次登录后会自动删除)"
 fi

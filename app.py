@@ -4957,22 +4957,25 @@ def has_pt_install_failure(output_text):
     return any(pattern in text for pattern in failure_patterns)
 
 
-def enqueue_task(server_row, log_id, trigger_type="manual", batch_key=""):
+def _insert_reset(conn, server_row, log_id, trigger_type, batch_key):
     trigger_type = (trigger_type or "manual").strip()
     batch_key = (batch_key or "").strip()
     now_text = datetime.now(TIMEZONE).strftime("%Y-%m-%d %H:%M:%S")
     max_attempts = max(1, int(server_row["max_retries"] or DEFAULT_MAX_RETRIES))
     backoff_plan = (server_row["retry_backoff_seconds"] or DEFAULT_RETRY_BACKOFF_SECONDS).strip()
-    with closing(get_conn()) as conn:
-        cur = conn.execute(
-            """
-            INSERT INTO task_queue(server_id, log_id, attempt, max_attempts, backoff_plan, status, next_run_at, last_error, trigger_type, batch_key, created_at, updated_at)
-            VALUES(?,?,?,?,?,'queued',?,?,?,?,?,?)
-            """,
-            (server_row["id"], log_id, 0, max_attempts, backoff_plan, now_text, "", trigger_type, batch_key, now_text, now_text),
-        )
-        conn.commit()
-        task_id = cur.lastrowid
+    cur = conn.execute(
+        """
+        INSERT INTO task_queue(server_id, log_id, attempt, max_attempts, backoff_plan, status, next_run_at, last_error, trigger_type, batch_key, created_at, updated_at)
+        VALUES(?,?,?,?,?,'queued',?,?,?,?,?,?)
+        """,
+        (server_row["id"], log_id, 0, max_attempts, backoff_plan, now_text, "", trigger_type, batch_key, now_text, now_text),
+    )
+    return cur.lastrowid
+
+
+def enqueue_task(server_row, log_id, trigger_type="manual", batch_key=""):
+    with closing(get_conn()) as conn, conn:
+        task_id = _insert_reset(conn, server_row, log_id, trigger_type, batch_key)
     TASK_QUEUE.put(task_id)
 
 
@@ -5034,26 +5037,31 @@ def task_worker_loop():
                 time.sleep(min((next_run_at - now_dt).total_seconds(), 1))
                 continue
 
-            row = get_server(task["server_id"])
-            if not row:
-                update_log(task["log_id"], "failed", "任务失败：服务器不存在", "任务失败: 服务器不存在或已删除")
-                with closing(get_conn()) as conn:
-                    conn.execute(
-                        "UPDATE task_queue SET status='failed', last_error=?, updated_at=? WHERE id=?",
-                        ("server missing", datetime.now(TIMEZONE).strftime("%Y-%m-%d %H:%M:%S"), task_id),
-                    )
-                    conn.commit()
-                continue
             trigger_type_text = str(task["trigger_type"] or "").strip().lower()
-            if trigger_type_text == "scheduled" and (int(row["is_renewed"] or 0) == 1 or is_before_renew_until(row, now_dt)):
-                skip_reason = "检测到服务器已续租，已取消队列中的定时重置任务"
-                with closing(get_conn()) as conn:
-                    conn.execute(
-                        "UPDATE task_queue SET status='failed', last_error=?, updated_at=? WHERE id=?",
-                        (skip_reason, datetime.now(TIMEZONE).strftime("%Y-%m-%d %H:%M:%S"), task_id),
-                    )
-                    conn.commit()
+            # Read lease and rental data in the same write transaction that claims this job.
+            with closing(get_conn()) as conn, conn:
+                conn.execute("BEGIN IMMEDIATE")
+                now_dt = datetime.now(TIMEZONE)
+                row = _decrypt_row_fields(conn.execute("SELECT * FROM servers WHERE id=?",
+                                          (task["server_id"],)).fetchone(), ("ssh_password",))
+                skip_reason = ""
+                if not row:
+                    skip_reason = "服务器不存在或已删除"
+                elif nc_orders.reset_blocked(conn, row["id"], now_dt, trigger_type_text, task["batch_key"]):
+                    skip_reason = "销售订单保护中，已拦截重置任务"
+                elif trigger_type_text == "scheduled" and (int(row["is_renewed"] or 0) == 1 or is_before_renew_until(row, now_dt)):
+                    skip_reason = "检测到服务器已续租，已取消队列中的定时重置任务"
+                claimed = conn.execute(
+                    """UPDATE task_queue SET status=?,last_error=?,updated_at=?
+                       WHERE id=? AND status IN ('queued','retrying')""",
+                    ("failed" if skip_reason else "running", skip_reason, now_dt.strftime("%Y-%m-%d %H:%M:%S"), task_id),
+                )
+                if not claimed.rowcount:
+                    continue
+            if skip_reason:
                 update_log(task["log_id"], "failed", skip_reason, skip_reason)
+                if not row:
+                    continue
                 if task["batch_key"]:
                     upsert_notification_batch_item(task["batch_key"], row, "skipped", note=skip_reason, log_id=task["log_id"])
                     maybe_send_batch_email(task["batch_key"])
@@ -5066,12 +5074,6 @@ def task_worker_loop():
                 )
                 continue
 
-            with closing(get_conn()) as conn:
-                conn.execute(
-                    "UPDATE task_queue SET status='running', updated_at=? WHERE id=?",
-                    (datetime.now(TIMEZONE).strftime("%Y-%m-%d %H:%M:%S"), task_id),
-                )
-                conn.commit()
             write_detailed_log("task_worker.running", task_id=task_id, server_id=task["server_id"], trigger_type=task["trigger_type"])
 
             attempt_no = int(task["attempt"] or 0) + 1
@@ -5334,22 +5336,28 @@ def run_for_server(server_id, trigger_type="manual", batch_key=""):
 def _enqueue_reset(server_id, trigger_type, batch_key):
     trigger_type = (trigger_type or "manual").strip()
     batch_key = (batch_key or "").strip()
-    row = get_server(server_id)
-    if not row:
-        return False, "服务器不存在", None
-
-    if has_pending_or_running(server_id):
-        return False, "该服务器已有排队/执行中的任务，已跳过重复提交", None
-
-    log_id = save_log(
-        row["id"],
-        "queued",
-        "任务已进入队列，等待前序服务器执行完成...",
-        f"开始执行重置任务 [{row['name']} - {row['ip']}]\n\n状态: 排队中（将按顺序依次执行）",
-    )
-    if batch_key:
-        upsert_notification_batch_item(batch_key, row, "queued", note="已加入执行队列", log_id=log_id)
-    enqueue_task(row, log_id, trigger_type=trigger_type, batch_key=batch_key)
+    # Publish the queue entry and its log atomically with the lease check.
+    with closing(get_conn()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT * FROM servers WHERE id=?", (server_id,)).fetchone()
+        if not row:
+            return False, "服务器不存在", None
+        now = nc_orders.clock(sys.modules[__name__])
+        if nc_orders.reset_blocked(conn, server_id, now, trigger_type, batch_key):
+            return False, "销售订单保护中，请到订单管理核实租期和交付状态", None
+        if conn.execute("""SELECT 1 FROM task_queue WHERE server_id=?
+                           AND status IN ('queued','running','retrying')""", (server_id,)).fetchone():
+            return False, "该服务器已有排队/执行中的任务，已跳过重复提交", None
+        log_id = conn.execute("""INSERT INTO job_logs(server_id,status,summary,output,created_at)
+                              VALUES(?,'queued',?,?,?)""", (server_id, "任务已进入队列，等待前序服务器执行完成...",
+                              f"开始执行重置任务 [{row['name']} - {row['ip']}]\n\n状态: 排队中（将按顺序依次执行）",
+                              now.strftime("%Y-%m-%d %H:%M:%S"))).lastrowid
+        task_id = _insert_reset(conn, row, log_id, trigger_type, batch_key)
+    try:
+        if batch_key:
+            upsert_notification_batch_item(batch_key, row, "queued", note="已加入执行队列", log_id=log_id)
+    finally:
+        TASK_QUEUE.put(task_id)
     return True, "任务已加入队列，将按顺序依次执行", log_id
 
 

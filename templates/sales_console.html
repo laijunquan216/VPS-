@@ -105,6 +105,7 @@
           {% if saved and not running %}<label class="inline">清除已保存令牌<input type="checkbox" name="forget" value="1"></label>{% endif %}
         </fieldset>
         <p>单店模式。令牌加密保存，地址不含 API 路径。读取真实规格会访问已保存的店铺。</p>
+        <p>切换店铺前，请先在订单管理核对待发邮件。接单时开启了在线检查的订单，恢复时也需开启此项。</p>
       </section>
       <section class="panel">
         <div class="line"><h2>续租专用商品</h2><a href="{{ url_for('sales_renewals') }}">查看到期与续租流水</a></div>
@@ -156,7 +157,7 @@
         {% if not running %}
           <button form="settings" disabled id="save" class="wide">保存配置</button>
           <p style="margin-top:8px" id="dirty" role="status">保存后仍暂停，需单独启用真实联动。</p>
-        {% else %}<p class="hint">暂停后可修改配置。已排队的邮件请到订单管理核对。</p>{% endif %}
+        {% else %}<p class="hint">暂停后可修改配置。联动订单的待发邮件会等待原店铺恢复，已提交的邮件无法撤回。</p>{% endif %}
       </section>
       <section class="panel">
         <div class="line"><h2>真实联动</h2><small>每分钟巡检一轮</small></div>

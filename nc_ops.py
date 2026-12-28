@@ -13,6 +13,7 @@ import nc_orders
 LABELS = dict(attention='待核实', address='等待邮箱', reserved='等待预订档期', deploy='等待部署',
               sending='待发货', sent='已交付', held='库存锁定')
 REASONS = dict(
+    gate_wait='发货等待平台复核，请检查原店铺、自动接单、在线检查和订单状态。',
     renew_match='找不到唯一对应的在租订单，需人工核对买家与机型。',
     renew_conflict='续租档期冲突、临近重置或服务器状态变化，未自动延期。',
     renew_detail='续租单时间、规格、金额或付款信息异常，未自动延期。',
@@ -77,6 +78,8 @@ def orders(db, ts):
             code = r['payment']
         elif r['mail'] in ('failed', 'uncertain', 'stopped'):
             code = r['mail']
+        elif r['mail'] in ('queued','retry') and r['reason']=='等待店铺启用或平台复核':
+            code = 'gate_wait'
         elif r['state'] == 'held':
             status = 'held'
         elif not r['mail']:
