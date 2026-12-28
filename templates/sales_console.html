@@ -104,6 +104,10 @@
           </div>
           {% if saved and not running %}<label class="inline">清除已保存令牌<input type="checkbox" name="forget" value="1"></label>{% endif %}
         </fieldset>
+        {% if saved and not running %}
+        <button id="connection-check" class="secondary short" type="button">检测已保存的连接</button>
+        <p id="connection-result" role="status">只读检查令牌、账号及所需权限，不修改库存或发送消息。</p>
+        {% endif %}
         <p>单店模式。令牌加密保存，地址不含 API 路径。读取真实规格会访问已保存的店铺。</p>
         <p>切换店铺前，请先在订单管理核对待发邮件。接单时开启了在线检查的订单，恢复时也需开启此项。</p>
       </section>
@@ -187,6 +191,21 @@
   const root=document.getElementById('console'), rows=root.querySelector('#rows');
   const inventory={{ items|tojson }};
   const byName=(name, parent=root)=>parent.querySelector('[name="'+name+'"]');
+  const check = root.querySelector('#connection-check');
+  if(check) check.onclick = async () => {
+    const status=root.querySelector('#connection-result');
+    check.disabled=true;
+    status.textContent='正在检测已保存的连接…';
+    try {
+      const res=await panelFetch({{ url_for('console_check')|tojson }}, {
+        method:'POST', body:new URLSearchParams({rev:'{{ rev }}'})
+      });
+      const data=await res.json();
+      status.textContent=data.error || ('令牌有效 · '+data.status+' · '+
+        (data.missing.length?'缺少权限 '+data.missing.join('、'):'只读及已选功能权限齐全'));
+    } catch { status.textContent='检测中断，请刷新页面后重试。'; }
+    finally { check.disabled=false; }
+  };
   function preview(row) {
     const source=byName('target',row).value, dynamic=source.startsWith('g:');
     row.querySelector('[data-dates]').hidden=!dynamic;

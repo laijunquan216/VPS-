@@ -98,6 +98,7 @@ if len(FLASK_SECRET) < 64 or FLASK_SECRET in {"change-me", "change-me-please"}:
     raise RuntimeError("FLASK_SECRET must be a strong random value (at least 64 characters); run install_panel.sh to generate it")
 app.secret_key = FLASK_SECRET
 app.config.update(
+    SESSION_COOKIE_NAME="nc_panel_session",
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
     SESSION_COOKIE_SECURE=str(os.environ.get("PANEL_COOKIE_SECURE", "0")).strip().lower() in {"1", "true", "yes", "on"},

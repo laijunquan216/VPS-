@@ -25,7 +25,7 @@ ESCALATE = re.compile(r'人工|找老板|找卖家|找真人|投诉|退款|退�
 BUY = re.compile(r'怎么(?:下单|买|拍|付款|购买|支付|租)|如何(?:购买|下单|付款|租)|购买流程|拍哪个|在哪买|哪里拍|下单流程|怎么买')
 LEASE = re.compile(r'到期|租期|过期|几号重置|能用到|还剩几天|还剩多久|什么时候重置|续租|续费')
 DELIVERY = re.compile(r'没收到|未收到|发货|邮件|收件箱|已付款|付过款|付款了|拍完|下单后|支付了|订单进度')
-STOCK = re.compile(r'有没有$|有[没有]?货|多少[钱台]|还有几台|还有货|有吗|空闲|可租|能用多久|能用几天|几号|月\d+|啥价|现成|可预|有机器|有盒子')
+STOCK = re.compile(r'有没有$|有[没有]?货|多少[钱台]|还有几台|还有货|有吗|空闲|能租|可租|能用多久|能用几天|几号|月\d+|啥价|现成|可预|有机器|有盒子')
 STATE = {'manual': '待人工', 'sending': '发送待核实', 'unknown': '发送待核实',
          'sent': '已回复', 'ready': '等待新消息', 'skipped': '已跳过', 'external': '平台暂停'}
 
@@ -70,23 +70,46 @@ def stock(panel, db, cfg, item, q, now, buy=False):
     if model:
         rows = [(r, b) for r, b in rows if all(re.search(re.escape(re.sub(r'\s+', '', m)) + r'(?!\d|\.\d)',
                 re.sub(r'\s+', '', r['model'].casefold())) for m in model)]
-    day = re.search(r'(?:(\d{4})[年/-])?(\d{1,2})[月/-](\d{1,2})[号日]?', q)
+    q = re.sub(r'\s+', '', re.sub(r'(?:rs|vps)\s*\d+|g\d+(?:\.\d+)?', '', q))
+    month = re.search(r'(下下|下|本|这)个?月(\d{1,2})[号日]?', q)
+    day = re.search(r'(?<!\d)(?:(\d{4})[年/-])?(\d{1,2})[月/-](\d{1,2})[号日]?', q)
     short = re.search(r'(?<!\d)(\d{1,2})[号日]', q)
     rel = next((n for n, word in enumerate(('今天', '明天', '后天')) if word in q), None)
-    if day or short or rel is not None:
-        def selected(row):
-            start = datetime.fromtimestamp(row['starts'], panel.TIMEZONE) if row['starts'] else now
-            if day:
-                y, m, d = day.groups()
-                return (not y or int(y) == start.year) and (int(m), int(d)) == (start.month, start.day)
-            if short:
-                return int(short[1]) == start.day
-            return start.date() == (now + timedelta(days=rel)).date()
-        rows = [(r, b) for r, b in rows if selected(r)]
+    requested = None
+    try:
+        if month:
+            offset = {'下下': 2, '下': 1}.get(month[1], 0)
+            y, m = divmod(now.month - 1 + offset, 12)
+            requested = now.date().replace(year=now.year+y, month=m+1, day=int(month[2]))
+        elif day:
+            m, d = int(day[2]), int(day[3])
+            year = int(day[1]) if day[1] else now.year + ((m, d) < (now.month, now.day))
+            requested = now.date().replace(year=year, month=m, day=d)
+        elif rel is not None:
+            requested = (now + timedelta(days=rel)).date()
+        elif short:
+            d = int(short[1])
+            if not 1 <= d <= 31:
+                raise ValueError
+            rows = [(r,b) for r,b in rows if
+                    (datetime.fromtimestamp(r['starts'], panel.TIMEZONE) if r['starts'] else now).day == d]
+    except ValueError:
+        return result('核对日期', '这个日期不存在，请确认起租年月日。')
     if '现货' in q:
         rows = [(r, b) for r, b in rows if r['kind'] == 'stock']
     elif re.search('预订|预定', q):
         rows = [(r, b) for r, b in rows if r['kind'] == 'future']
+    if requested:
+        later = sorted({datetime.fromtimestamp(r['starts'], panel.TIMEZONE).date()
+                        for r, _ in rows if r['starts']} - {requested})
+        rows = [(r,b) for r,b in rows if
+                (datetime.fromtimestamp(r['starts'], panel.TIMEZONE).date() if r['starts'] else now.date()) == requested]
+        if not rows:
+            alternative = next((dt for dt in later if dt > requested), None)
+            msg = f'{requested:%Y年%m月%d日} 没有符合条件的起租档期。'
+            if alternative:
+                msg += f'之后最近可预订的是 {alternative:%Y年%m月%d日}，需要查这一天的价格吗？'
+            return result('可售库存', msg)
     if not rows:
         return result('可售库存', '当前商品没有符合条件的可售档期，可以换个日期或型号再问我。')
     rows.sort(key=lambda pair: (pair[0]['starts'] or 0, pair[0]['ends']))

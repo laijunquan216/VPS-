@@ -1,0 +1,55 @@
+diff --git a/frontend/app/features/orders/hooks.test.tsx b/frontend/app/features/orders/hooks.test.tsx
+index 46ee006..08ce484 100644
+--- a/frontend/app/features/orders/hooks.test.tsx
++++ b/frontend/app/features/orders/hooks.test.tsx
+@@ -58,3 +58,6 @@ describe('useOrderQuery', /* 当前回调处理订单查询和导入 Hook 的请
+     expect(hook.result.current.getItemNameById('account-1', 'missing', '订单商品标题')).toBe('订单商品标题');
+-    expect(hook.result.current.getItemNameById('account-1', 'missing')).toBe('未知商品');
++    expect(hook.result.current.getItemNameById('account-1', 'missing')).toBe('历史商品（暂无标题，ID missing）');
++    expect(hook.result.current.getItemNameById('account-2', 'item-1')).toBe('历史商品（暂无标题，ID item-1）');
++    expect(hook.result.current.getItemNameById('account-1', 'item-1', '未知商品')).toBe('测试商品');
++    expect(hook.result.current.getItemNameById('account-1', '')).toBe('历史订单缺少商品 ID');
+     expect(hook.result.current.accountName('missing-account')).toBe('账号 missing-');
+diff --git a/frontend/app/features/orders/hooks.ts b/frontend/app/features/orders/hooks.ts
+index ba41faf..6bb93e0 100644
+--- a/frontend/app/features/orders/hooks.ts
++++ b/frontend/app/features/orders/hooks.ts
+@@ -156,3 +156,3 @@ export const useOrderQuery = (options: OrderQueryOptions = { pageSize: 20 }): Or
+         item => {
+-          if (item.item_id) namesMap[`${item.cookie_id}:${item.item_id}`] = item.item_title || item.item_id;
++          if (item.item_id) namesMap[`${item.cookie_id}:${item.item_id}`] = item.item_title?.trim() || '';
+         },
+@@ -188,3 +188,3 @@ export const useOrderQuery = (options: OrderQueryOptions = { pageSize: 20 }): Or
+
+-  // getItemNameById 按订单标题、商品索引和相似标题依次解析商品名称。
++  // getItemNameById 优先使用订单快照，仅允许同店同商品回填。
+   const getItemNameById = useCallback(
+@@ -192,21 +192,10 @@ export const useOrderQuery = (options: OrderQueryOptions = { pageSize: 20 }): Or
+     (cookieId: string, itemId: string, orderItemTitle?: string): string => {
+-    if (orderItemTitle?.trim()) return orderItemTitle;
+-    // mappedName 是商品索引中直接命中的标题。
+-    const mappedName = itemNames[`${cookieId}:${itemId}`];
+-    if (mappedName) return mappedName;
+-    // matchingItem 是标题相似度匹配到的商品。
+-    const matchingItem = items.find(
+-      // item 是参与标题相似度匹配的商品。
+-      item => {
+-      if (!orderItemTitle || !item.item_title) return false;
+-      // orderTitleLower 是订单标题的标准化小写文本。
+-      const orderTitleLower = orderItemTitle.toLowerCase();
+-      // itemTitleLower 是商品标题的标准化小写文本。
+-      const itemTitleLower = item.item_title.toLowerCase();
+-      return itemTitleLower.includes(orderTitleLower) || orderTitleLower.includes(itemTitleLower);
+-      },
+-    );
+-    return matchingItem?.item_title || '未知商品';
++      const snapshot = orderItemTitle?.trim();
++      if (snapshot && snapshot !== '未知商品') return snapshot;
++      if (!itemId?.trim()) return '历史订单缺少商品 ID';
++      const title = cookieId && itemNames[`${cookieId}:${itemId}`];
++      if (title && title !== '未知商品') return title;
++      return `历史商品（暂无标题，ID ${itemId}）`;
+     },
+-    [itemNames, items],
++    [itemNames],
+   );

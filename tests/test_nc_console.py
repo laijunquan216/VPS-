@@ -39,6 +39,31 @@ class ConsoleTests(YdisksFixture, unittest.TestCase):
         self.post('activate', confirm='yes')
         self.assertTrue(self.config()['active'])
 
+    def test_connection_check(self):
+        page = PAGE + '/check'
+        self.assertEqual(self.a.app.config['SESSION_COOKIE_NAME'], 'nc_panel_session')
+        self.assertEqual(self.client.post(page).status_code, 403)
+        self.post('save', write_stock='1')
+        before = self.config()
+        def check(rev=before['rev']):
+            return self.client.post(page, data={'rev': rev, '_csrf': self.token})
+        self.assertEqual(check(-1).status_code, 409)
+        self.remote.assert_not_called()
+        self.remote.side_effect = [{'success':True, 'scopes':['items:read','accounts:read']},
+                                   {'shop1':{'connected': True}}]
+        data = check().get_json()
+        self.assertTrue(data['online'])
+        self.assertEqual(data['missing'], ['items:manage'])
+        self.assertEqual([c.args for c in self.remote.call_args_list],
+                         [('GET','/token-info'),('GET','/accounts/runtime-status')])
+        self.remote.side_effect = [{'success':True,'scopes':[]}]
+        self.assertIn('accounts:read', check().get_json()['missing'])
+        self.remote.side_effect = ValueError('private-test-token')
+        response = check()
+        self.assertEqual(response.status_code,502)
+        self.assertNotIn(b'private-test-token',response.data)
+        self.assertEqual(before,self.config())
+
     def test_private_and_inert(self):
         self.assertEqual(self.a.public_app.test_client().get(PAGE).status_code, 404)
         self.assertEqual(self.a.app.test_client().get(PAGE).status_code, 302)

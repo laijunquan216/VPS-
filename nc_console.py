@@ -330,6 +330,44 @@ def install(panel):
                                    switches=SWITCHES, rows=bindings(cfg), choices=choices, target=target,
                                    items=items, simulation=simulation)
 
+    @panel.app.post('/sales/console/check')
+    def console_check():
+        """Only inspect the saved token and cached account state. Never start a worker."""
+        with closing(panel.get_conn()) as db:
+            row = state(db)
+            cfg = json.loads(row['settings'])
+        if row['active'] or request.form.get('rev') != str(row['rev']) or not row['secret']:
+            return jsonify(error='请暂停联动、保存连接并刷新页面。'), 409
+        flags = cfg.get('flags', {})
+        needed = {'accounts:read', 'items:read'}
+        if flags.get('write_stock'):
+            needed.add('items:manage')
+        if flags.get('manage_dates'):
+            needed.add('nc:specs')
+        if flags.get('process_orders') or cfg.get('auto_renew'):
+            needed.add('orders:read')
+        if flags.get('process_orders') or cfg.get('assistant'):
+            needed.update(('chat:read', 'chat:send'))
+        if flags.get('auto_ship'):
+            needed.add('nc:consign')
+        try:
+            client = Client(cfg['origin'], panel.decrypt_credential(row['secret']), '/api/v1')
+            info = client('GET', '/token-info')
+            if info.get('success') is not True or not isinstance(info.get('scopes'), list):
+                return jsonify(error='令牌信息格式异常，请核对 Ydisks 版本。'), 502
+            missing = sorted(needed.difference(info['scopes']))
+            status = '未检测账号'
+            if 'accounts:read' not in missing:
+                accounts = client('GET', '/accounts/runtime-status')
+                account = accounts.get(cfg['cookie_id'])
+                status = ('未找到店铺，请核对 ID' if account is None else
+                          '账号在线' if account.get('connected') is True else '账号未连接')
+            return jsonify(status=status, missing=missing, online=status == '账号在线')
+        except Exception as exc:
+            reason = {'http_401': '令牌无效或已失效', 'http_403': '访问被拒绝，请核对令牌权限',
+                      'http_404': '找不到检测接口，请核对地址和版本'}.get(str(exc))
+            return jsonify(error=reason or '检测失败，请检查服务、网络及返回格式。'), 502
+
     @panel.app.post('/sales/console/specs')
     def console_specs():
         # The endpoint comes solely from the previously saved shop configuration.

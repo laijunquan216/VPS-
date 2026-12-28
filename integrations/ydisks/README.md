@@ -1,10 +1,12 @@
-# Ydisks V1.8 × NC V1.9
+# Ydisks V1.8 × NC V1.12.1
 
 从 NC 开发分支的源码根目录执行。首次使用先做隔离联调。安装 Ydisks 不会替你启用 NC 自动销售。上游原版镜像没有 NC 的两个专用权限。
 
 ## 先验证，不使用闲鱼账号
 
-Linux 需要 Git、Bash、与上游 go.mod 对应的 Go 工具链及已安装 NC requirements.txt 的 Python。这里使用 Go 1.26.6。以下两种方式任选其一。
+管理脚本构建时对临时源码应用 order-title.patch，重编译订单页。镜像标签综合源码树和补丁版本，健康页 commit 对应基础源码树，镜像 nc.order-patch 标签记录补丁。旧镜像无需为 NC 只读检测升级。
+
+销售页面检查需要 Node，浏览器检查还需要 Playwright 和 Chromium。Linux 需要 Git、Bash、与上游 go.mod 对应的 Go 工具链及已安装 NC requirements.txt 的 Python。这里使用 Go 1.26.6。以下两种方式任选其一。
 
 **已有独立仓库包**。把解压出的 Ydisks-NC-v1.8.bundle 放到 NC 源码的上一级目录。
 
@@ -30,6 +32,7 @@ bash integrations/ydisks/manage.sh verify ../ydisks-nc
 | failure | 模拟发信失败，禁止确认平台发货 |
 | price | 72.00 元商品实付 72.01 元，拦截接单与发信 |
 | handoff | 人工接管会话，不自动发消息或邮件 |
+| renewal | 模拟续租，核对延长结果及重复处理保护 |
 | assistant | 只开客服，买家询问现货。核对商品型号与价格，多轮仅发送一条聊天消息，不发邮件、不确认发货 |
 
 客服复用 V1.8 的本地会话查询和文本发送接口，无须新增 Ydisks 补丁。详见 [客服使用与权限](../../YDISKS.md)。

@@ -42,6 +42,9 @@ class EndToEnd(YdisksFixture, unittest.TestCase):
         self.action('save', shop='acc1', origin=url, token=sys.stdin.read(),
                     item=['item1','dates'], target=[self.sku,'g:2'], price=['72','72'],
                     key=['',''], name=['',''], value=['',''], write_stock=1, manage_dates=1)
+        check = self.client.post('/sales/console/check', data={'_csrf': self.token, 'rev': self.row()['rev']})
+        self.assertEqual(check.status_code, 200, check.get_json())
+        self.assertEqual(check.get_json()['missing'], ['accounts:read'])
         self.action('activate', confirm='yes')
         first = self.step()
         self.assertEqual(first['totals']['stock_updated'], 1)
