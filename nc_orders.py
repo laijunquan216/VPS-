@@ -328,6 +328,9 @@ def install(panel):
                 LEFT JOIN nc_delivery d ON d.order_id=o.id)
                 SELECT * FROM ledger WHERE 1=1"""
             params = [ts, ts]
+            if request.args.get('oid', '').isdecimal():
+                query += " AND id=?"
+                params.append(request.args['oid'])
             if q:
                 query += " AND (" + " OR ".join(f'instr(lower({k}),lower(?))>0' for k in
                                                  ('number','buyer','label','machine','shop','model')) + ")"

@@ -5,6 +5,7 @@ import tenant_portal
 import nc_orders
 import nc_delivery
 import nc_ydisks
+import nc_ops
 import nc_console
 import json
 import logging
@@ -901,6 +902,7 @@ def init_db():
         nc_delivery.schema(conn)
         nc_ydisks.schema(conn)
         nc_console.schema(conn)
+        nc_ops.schema(conn)
         migrate_plaintext_credentials(conn)
         conn.commit()
 
@@ -5915,6 +5917,7 @@ def check_scheduled_jobs():
 tenant_portal.install(sys.modules[__name__])
 nc_ydisks.install(sys.modules[__name__])
 nc_console.install(sys.modules[__name__])
+nc_ops.install(sys.modules[__name__])
 
 
 @public_app.route("/")
@@ -7900,11 +7903,14 @@ def start_scheduler():
         executors={
             "default": ThreadPoolExecutor(1),  # 核心重任务串行，避免资源竞争
             "light": ThreadPoolExecutor(2),    # 轻量定时任务
+            "sales_ops": ThreadPoolExecutor(1),
             "ydisks": ThreadPoolExecutor(1),
             "orders": ThreadPoolExecutor(1),  # 独立发货，不占用重置和巡检线程
             "sampling": ThreadPoolExecutor(1), # SCP流量采样独立线程池，不占用重置/轻任务线程
         },
     )
+    scheduler.add_job(nc_ops.tick, "cron", args=[sys.modules[__name__]], minute="*", second=45,
+                      max_instances=1, coalesce=True, executor="sales_ops")
     scheduler.add_job(nc_console.tick, "cron", args=[sys.modules[__name__]], minute="*", second=20,
                       max_instances=1, coalesce=True, executor="ydisks")
     scheduler.add_job(nc_delivery.run, "cron", args=[sys.modules[__name__]], minute="*",

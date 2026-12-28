@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% set title = '异常处理中心' %}
+{% set active = 'sales' %}
+{% block content %}
+<style>
+#ops{line-height:1.6;overflow-wrap:anywhere}
+#ops .row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+#ops .split{justify-content:space-between}
+#ops h1,#ops h2,#ops p{margin:0}
+#ops h1{font-size:25px}#ops h2{font-size:18px}
+#ops .panel,#ops nav{margin:16px 0}
+#ops small,#ops p{font-size:13px;color:var(--muted)}
+#ops nav{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(110px,1fr))}
+#ops nav a{padding:12px;background:var(--surface);color:inherit;border:1px solid var(--border);border-radius:12px;text-decoration:none;font-size:13px}
+#ops nav a:hover,#ops .selected{border-color:var(--primary);color:var(--primary)}
+#ops strong{display:block;font-size:24px}
+#ops article{border-top:1px solid var(--border);margin-top:12px;padding-top:12px}
+#ops .warn{color:var(--bad-text)}
+#ops button{margin:0;font-size:13px;width:auto}
+</style>
+<div id="ops">
+<header class="row split"><h1>异常处理中心</h1>
+<div class="row"><a href="{{ url_for('sales_console') }}">自动销售</a><a href="{{ url_for('sales_orders') }}">订单管理</a><a href="{{ url_for('sales_assistant') }}">人工接管</a><a href="{{ url_for('sales_ops') }}">刷新</a></div></header>
+<nav>{% for k,v in labels.items() %}<a class="{{ 'selected' if k==stage }}" href="?stage={{ k }}">{{ v }}<strong class="{{ 'warn' if k=='attention' and counts[k] }}">{{ counts[k] }}</strong></a>{% endfor %}</nav>
+<section class="panel">
+<div class="row split"><h2>{{ '已核实' if history else '待核实告警' }}</h2>
+<a href="?history={{ 0 if history else 1 }}">{{ '返回待核实' if history else '查看已核实' }}</a></div>
+<p>Telegram {{ '通知已配置' if enabled else '未配置' }} · 标记已核实只处理通知。请先通过订单管理重试、核对发送结果或取消未付款锁定。平台缺货单需人工处理。</p>
+{% for a in alerts %}
+<article class="row split"><div><b>{{ describe(a.code) }}</b><br>
+<small>#{{ a.id }} · 店铺 {{ a.shop }} · {{ a.kind }} {{ a.ref }} · 最近 {{ date(a.seen) }} {{ a.notified }}</small></div>
+<form class="row" method="post">{{ csrf_input() }}
+{% if a.kind in ('平台订单','NC 订单') %}<a href="{{ url_for('sales_orders',oid=a.ref) if a.kind=='NC 订单' else url_for('sales_orders',q=a.ref) }}">核对订单</a>{% endif %}
+<input type="hidden" name="id" value="{{ a.id }}"><input type="hidden" name="seen" value="{{ a.seen }}"><input type="hidden" name="ack" value="{{ a.ack or '' }}">
+<button class="secondary" name="action" value="{{ 'reopen' if history else 'ack' }}">{{ '重新打开' if history else '标记已核实' }}</button></form></article>
+{% else %}<article>暂无记录</article>{% endfor %}
+<div class="row">{% if page > 1 %}<a href="?history={{ history|int }}&page={{ page-1 }}">上一页</a>{% endif %}{% if more %}<a href="?history={{ history|int }}&page={{ page+1 }}">下一页</a>{% endif %}</div>
+</section>
+<section class="panel">
+<div class="row split"><h2>{{ labels.get(stage,'在租与待交付订单') }}</h2><a href="?">显示全部</a></div>
+<p>北京时间 · 仅列出活跃订单及仍需核实的异常。点击订单进入原有处理页面。</p>
+{% for o in rows %}
+<article class="row split"><div><a href="{{ url_for('sales_orders',oid=o.id) }}">#{{ o.id }} · {{ o.shop }} / {{ o.number }}</a> · {{ o.model }}
+<br><small>{{ date(o.starts) }} 至 {{ date(o.ends) }}{% if o.cents != none %} · ¥{{ '%.2f'|format(o.cents / 100) }}{% endif %}</small></div>
+<div class="{{ 'warn' if o.code }}"><b>{{ labels[o.stage] }}</b>
+{% if o.code %}<p>{{ describe(o.code) }}</p>{% endif %}{% if o.reason %}<small>{{ o.reason }}</small>{% endif %}</div></article>
+{% else %}<article>当前没有这类订单</article>{% endfor %}
+</section>
+</div>
+{% endblock %}

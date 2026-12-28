@@ -314,6 +314,8 @@ def run(panel, now=None):
         due = db.execute("""SELECT order_id FROM nc_delivery WHERE status IN ('queued','retry')
                             AND due<=? ORDER BY due,order_id LIMIT 10""", (ts,)).fetchall()
     for (oid,) in due:
+        if not panel.nc_console.before_delivery(panel, oid):
+            continue
         task = claim(panel, oid, timestamp())
         if task:
             revision, bundle = task

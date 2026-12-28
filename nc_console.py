@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 from flask import flash, jsonify, redirect, render_template, request, url_for
 
+import nc_ops
 import nc_assistant
 import nc_delivery
 import nc_orders
@@ -103,6 +104,8 @@ def parse(form, old, choices, now):
     require(flags['process_orders'] or not flags['auto_ship'], '请先开启自动接单与邮件发货。')
     settings = dict(origin=origin, cookie_id=shop, bindings=[], calendars=[], flags=flags)
     settings.update(assistant=form.get('assistant') == '1', service_model=form.get('service_model') == '1')
+    settings.update(follow_up=form.get('follow_up') == '1', check_online=form.get('check_online') == '1')
+    require(not settings['follow_up'] or flags['process_orders'], '邮箱跟进需先开启自动接单。')
     columns = [form.getlist(k) for k in ('item', 'target', 'price', 'key', 'name', 'value')]
     require(len({len(col) for col in columns}) == 1 and len(columns[0]) <= 50, '每店最多配置 50 条完整绑定。')
     for fields in zip(*columns):
@@ -124,7 +127,7 @@ def parse(form, old, choices, now):
 
 
 def describe(code):
-    return REASONS.get(code, code)
+    return nc_ops.REASONS.get(code, REASONS.get(code, code))
 
 
 def ready(panel, db, cfg, secret, now, items):
@@ -173,9 +176,14 @@ def tick(panel):
         cfg, rev = json.loads(row['settings']), row['rev']
         flags = cfg['flags']
         notes, totals, turn = [], {}, {}
+        alerts = []
+        online = None
 
         def emit(event, **details):
             totals[event] = totals.get(event, 0) + 1
+            if event in ('attention', 'check_stock_gap', 'check_after_sale', 'check_platform_shipment',
+                         'shipment_deferred', 'email_timeout', 'email_invalid', 'service_manual', 'service_uncertain'):
+                alerts.append((details.get('reason', event), details.get('order', ''), details.get('item', '')))
             if event == 'stock_turn':
                 turn.update(details)
             if event in ('attention', 'check_delivery', 'check_stock_gap', 'check_after_sale',
@@ -189,7 +197,15 @@ def tick(panel):
 
             def yd(method, path, data=None):
                 active(db, rev)
-                return remote(method, path, data)
+                nonlocal online
+                try:
+                    response = remote(method, path, data)
+                except Exception:
+                    online = False
+                    raise
+                if online is None:
+                    online = True
+                return response
 
             path = str(panel.DB_PATH) + '.yd-' + api.digest(shop)[:24]
             with open(path + '.lock', 'a') as lock:
@@ -198,6 +214,9 @@ def tick(panel):
                 except BlockingIOError:
                     return
                 active(db, rev)
+                if cfg.get('check_online'):
+                    status = yd('GET', '/accounts/runtime-status').get(shop, {})
+                    require(status.get('connected') is True, 'account_offline')
                 os.close(os.open(path, os.O_RDWR | os.O_CREAT, 0o600))
                 with closing(sqlite3.connect(path)) as ledger:
                     nc = local_port(panel, shop, rev, flags['process_orders'])
@@ -212,12 +231,20 @@ def tick(panel):
                         errors += nc_assistant.poll(panel, db, ledger, cfg, row['started'], yd, emit)
         except Exception as exc:
             errors = 1
-            notes.append(describe(str(exc)) if isinstance(exc, Hold) else type(exc).__name__)
+            reason = str(exc) if isinstance(exc, Hold) else type(exc).__name__
+            notes.append(describe(reason))
+            alerts.append((reason, '', ''))
+            if reason == 'account_offline':
+                online = None
+        if online is False:
+            alerts.append(('link_down', '', ''))
         summary = dict(stamp=nc_orders.clock(panel).strftime('%m-%d %H:%M:%S'), errors=errors,
                        notes=notes, totals=totals, turn=turn)
         with db:
-            db.execute('UPDATE nc_console SET report=? WHERE id=1 AND rev=? AND active=1',
+            saved = db.execute('UPDATE nc_console SET report=? WHERE id=1 AND rev=? AND active=1',
                        (json.dumps(summary), rev))
+            if saved.rowcount:
+                nc_ops.events(db, int(nc_orders.clock(panel).timestamp()), cfg['cookie_id'], alerts, online)
 
 
 def install(panel):
@@ -298,3 +325,47 @@ def install(panel):
                 return jsonify(skus=skus), 200, {'Cache-Control': 'private, no-store'}
         except Exception:
             return jsonify(error='读取失败，请检查已保存的店铺、令牌权限和商品 ID。'), 400
+
+
+def before_delivery(panel, oid):
+    """Optional fresh order/online check. Do not hold a SQLite transaction over HTTP."""
+    with closing(panel.get_conn()) as db:
+        row = state(db)
+        cfg = json.loads(row['settings'])
+        if not cfg.get('check_online') or not cfg['flags']['process_orders']:
+            return True
+        shop = cfg['cookie_id']
+        o = db.execute(api.LEDGER + ' AND o.id=?', (shop, oid)).fetchone()
+        if not o or o['payment'] != 'paid':
+            return True
+        if not row['active']:
+            return False
+        try:
+            client = Client(cfg['origin'], panel.decrypt_credential(row['secret']), '/api/v1')
+            require(client('GET', '/accounts/runtime-status')[shop]['connected'] is True, 'account_offline')
+            b = Bridge(dict(cfg, since=row['started']), None, client)
+            num = ident(o['number'])
+            detail = b.detail(num)
+            require(detail['buyer_id'] == o['buyer'], 'ownership_or_status')
+            if detail['status'] in ('refunding','cancelled','refunded'):
+                local_port(panel, shop, row['rev'], True)('POST', '/payment',
+                    dict(order_no=num, buyer_id=o['buyer'], status='review', amount_cents=o['cents']))
+                return False
+            sku = o['slot'].split('/', 1)[1]
+            require(detail['item_id'] in b.bindings and detail['status'] == 'pending_ship'
+                    and not detail.get('system_shipped') and not detail.get('is_bargain')
+                    and detail.get('quantity') == '1' and Decimal(detail['amount'])*100 == o['cents'],
+                    'check_payment')
+            if detail['item_id'] in b.calendars:
+                from ydisks_bridge import day, spec
+                c = b.calendars[detail['item_id']]
+                require(sku.startswith(str(c['group_id']) + '/future/') and c['amount_cents'] == o['cents']
+                        and spec(detail) == ('起租日期', day(o['starts'])), 'mapping_changed')
+            else:
+                require(b.binding(detail)['sku'] == sku, 'mapping_changed')
+            active(db, row['rev'])
+            return True
+        except Exception as exc:
+            code = str(exc) if isinstance(exc, Hold) else 'link_down'
+            nc_ops.events(db, int(nc_orders.clock(panel).timestamp()), shop, [(code, o['number'], '')], False)
+            return False

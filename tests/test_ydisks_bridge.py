@@ -359,6 +359,38 @@ class AdapterTests(YdisksFixture, unittest.TestCase):
         self.assertTrue(self.a.get_server(1)['is_rented'])
         self.send.assert_not_called()
 
+    def test_followup_deadline_and_dedupe(self):
+        self.cfg.update(follow_up=True)
+        self.reopen()
+        self.bridge.run()
+        self.now += timedelta(minutes=10)
+        self.bridge.run()
+        self.reopen()
+        self.bridge.run()
+        self.assertEqual(len(self.inbox), 2)
+        self.assertIn('尚未收到', self.inbox[-1]['content'])
+        self.now += timedelta(minutes=20)
+        self.bridge.run()
+        self.assertIn('email_timeout', str(self.events))
+        self.assertEqual(len(self.inbox), 2)
+        self.send.assert_not_called()
+
+    def test_fix_invalid_then_confirm(self):
+        self.cfg.update(follow_up=True)
+        self.reopen()
+        self.bridge.run()
+        template = self.inbox[0]['content'].split('「')[1].split('」')[0]
+        self.message(template.replace('你的邮箱地址','bad'))
+        self.bridge.run()
+        self.bridge.run()
+        self.assertEqual(len(self.inbox), 3)
+        self.assertIn('格式不正确', self.inbox[-1]['content'])
+        self.message(template.replace('你的邮箱地址','buyer@example.org'))
+        self.bridge.run()
+        self.message(self.inbox[-1]['content'].split('「')[1].split('」')[0])
+        self.bridge.run()
+        self.assertEqual(self.call('status', self.who)['order']['delivery'], 'queued')
+
     def test_review_while_sending(self):
         self.submit()
         def submit(*args):

@@ -78,7 +78,7 @@
 <div id="console">
   <div class="line head">
     <div class="line"><h1>自动销售</h1><b class="pill {{ 'on' if running }}">{{ '真实联动中' if running else '已暂停' }}</b></div>
-    <div class="line"><a href="{{ url_for('sales_desk') }}">销售与客服</a><a href="{{ url_for('sales_assistant') }}">AI 智能客服</a><a href="{{ url_for('sales_orders') }}">订单管理</a><a href="{{ url_for('sales_console') }}">刷新状态</a></div>
+    <div class="line"><a href="{{ url_for('sales_desk') }}">销售与客服</a><a href="{{ url_for('sales_ops') }}">异常处理中心</a><a href="{{ url_for('sales_assistant') }}">AI 智能客服</a><a href="{{ url_for('sales_orders') }}">订单管理</a><a href="{{ url_for('sales_console') }}">刷新状态</a></div>
   </div>
   <form id="settings" method="post" autocomplete="off">{{ csrf_input() }}<input name="rev" type="hidden" value="{{ rev }}"><input type="hidden" name="action" value="save"></form>
   <div class="layout">
@@ -128,6 +128,10 @@
           {% for k,labels in switches.items() %}
           <label class="inline"><span>{{ labels[0] }}<small>{{ labels[1] }}</small></span>
             <input type="checkbox" role="switch" name="{{ k }}" value="1" {% if cfg.get('flags',{}).get(k) %}checked{% endif %}></label>
+          {% endfor %}
+          {% for key, label, note in [('check_online','检查账号在线状态','需 accounts:read 权限。掉线时暂停本轮联动，恢复后重查待发货订单。'),('follow_up','邮箱纠错与提醒','需自动接单。格式错误提示一次，10 分钟提醒，30 分钟转人工。')] %}
+          <label class="inline"><span>{{ label }}<small>{{ note }}</small></span>
+            <input type="checkbox" role="switch" form="settings" name="{{ key }}" value="1" {% if cfg.get(key) %}checked{% endif %}></label>
           {% endfor %}
           <label class="inline"><span>客服自动回复<small>给已绑定商品的买家发送闲鱼消息。可单独启用，先关闭其他自动回复。</small></span>
             <input type="checkbox" role="switch" form="settings" name="assistant" value="1" {% if cfg.get('assistant') %}checked{% endif %}></label>

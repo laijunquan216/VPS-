@@ -15,7 +15,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
-from nc_delivery import mailbox
+from nc_delivery import Invalid, mailbox
 
 
 class Hold(Exception):
@@ -132,6 +132,7 @@ def report(event, **fields):
 
 class Bridge:
     def __init__(self, cfg, nc, yd, db=None, emit=report, clock=time.time):
+        self.follow_up = cfg.get('follow_up') is True
         self.shop = ident(cfg['cookie_id'])
         self.since = timestamp(cfg['since'])
         self.nc, self.yd, self.db = nc, yd, db
@@ -177,6 +178,7 @@ class Bridge:
                 CREATE TABLE IF NOT EXISTS observed(
                   item TEXT,sku TEXT,platform_key TEXT,base INTEGER,candidate INTEGER,since REAL,
                   PRIMARY KEY(item,sku));
+                CREATE TABLE IF NOT EXISTS follow_up(num TEXT PRIMARY KEY, started INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS prompts(
                   num TEXT, stage TEXT, code TEXT, mid INTEGER, fingerprint TEXT, PRIMARY KEY(num,stage));
             """)
@@ -421,15 +423,39 @@ class Bridge:
     def confirm_address(self, job):
         params, inbox = self.chat(job)
         num = job['num']
+        elapsed = 0
+        if self.follow_up:
+            self.db.execute('INSERT OR IGNORE INTO follow_up VALUES(?,?)', (num, int(self.clock())))
+            elapsed = self.clock() - self.db.execute('SELECT started FROM follow_up WHERE num=?', (num,)).fetchone()[0]
+            if elapsed >= 1800:
+                self.emit('email_timeout', order=num)
+                return
         ask = self.prompt(num, 'ask', params,
                           '订单尾号 %s，请回复「邮箱 {code} 你的邮箱地址」，用于接收发货邮件。' % num[-6:])
         if not ask:
             return
         prefix = '邮箱 ' + ask['code'] + ' '
         replies = [m for m in inbox if m['id'] > ask['mid'] and m['content'].startswith(prefix)]
+        if replies and self.follow_up:
+            replies.sort(key=lambda m: m['id'])
+            valid = []
+            for m in replies:
+                try:
+                    mailbox(m['content'][len(prefix):])
+                    valid.append(m)
+                except Invalid:
+                    pass
+            if not valid:
+                self.prompt(num, 'invalid', params, '邮箱格式不正确，请按原格式重新回复「' + prefix + '你的邮箱地址」。')
+                self.emit('email_invalid', order=num)
+                return
+            require(replies[-1] == valid[-1], 'changed_address')
+            replies = valid
         if not replies:
             require(not self.db.execute("SELECT 1 FROM prompts WHERE num=? AND stage='check'",
                                         (num,)).fetchone(), 'missing_address')
+            if elapsed >= 600:
+                self.prompt(num, 'remind', params, '尚未收到邮箱，请回复「' + prefix + '你的邮箱地址」。')
             return
         require(len(replies) == 1, 'multiple_addresses')
         msg = replies[0]
@@ -440,6 +466,8 @@ class Bridge:
                             digest('%s/%s/%s' % (ask['code'], msg['id'], address)))
         if check and any(m['id'] > check['mid'] and m['content'] == '确认 ' + check['code'] for m in inbox):
             return address
+        if check and elapsed >= 600:
+            self.prompt(num, 'remind', params, '请核对上方邮箱，正确请回复「确认 ' + check['code'] + '」。')
 
     def finish_shipment(self, job, detail):
         num = job['num']
