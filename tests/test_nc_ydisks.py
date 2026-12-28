@@ -11,7 +11,7 @@ import nc_ydisks as yd
 from test_nc_sales import SalesFixture
 
 
-class YdisksTests(SalesFixture, unittest.TestCase):
+class YdisksFixture(SalesFixture):
     def setUp(self):
         super().setUp()
         self.add()
@@ -53,6 +53,8 @@ class YdisksTests(SalesFixture, unittest.TestCase):
         self.call('payment', self.paid)
         return self.call('email', self.address)['order']
 
+
+class YdisksTests(YdisksFixture, unittest.TestCase):
     def test_access_controls(self):
         self.assertEqual(self.a.public_app.test_client().get(yd.PREFIX+'/inventory').status_code, 404)
         self.assertEqual(self.a.app.test_client().get('/sales/ydisks').status_code, 302)

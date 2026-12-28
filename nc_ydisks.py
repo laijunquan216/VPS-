@@ -57,8 +57,8 @@ def restore(db, rows):
                      WHERE o.id IS NULL OR o.channel!='闲鱼' OR o.cents IS NULL OR o.cents<=0
                      OR y.acknowledged>coalesce(d.revision,0)
                      OR (y.payment='paid' AND o.confirmed_at IS NULL)
-                     OR (y.payment NOT IN ('paid','refunded') AND o.confirmed_at IS NOT NULL)
-                     OR (y.payment='refunded' AND d.status IN ('queued','retry','waiting'))""").fetchone():
+                     OR (y.payment NOT IN ('paid','paid_review','refunded') AND o.confirmed_at IS NOT NULL)
+                     OR (y.payment IN ('refunded','paid_review') AND d.status IN ('queued','retry','waiting'))""").fetchone():
         raise orders.Conflict('Ydisks 记录与订单或发货状态不一致。')
 
 
@@ -170,13 +170,17 @@ def receive(panel, db, now, shop, data, row):
 def payment(panel, db, now, row, data):
     status, old = data['status'], row['payment']
     oid, ts = row['id'], int(now.timestamp())
-    if status not in ('pending', 'paid', 'cancelled', 'refunded'):
+    if status == 'review':
+        if old not in ('paid', 'paid_review'):
+            raise Rejected('stale_payment')
+        status = 'paid_review'
+    elif status not in ('pending', 'paid', 'cancelled', 'refunded'):
         raise Rejected('invalid_status', 400)
     if row['cents'] != data['amount_cents']:
         raise Rejected('amount_mismatch')
     if status == old or (old == 'paid_review' and status == 'paid'):
         return
-    if status == 'refunded':
+    if status in ('refunded', 'paid_review'):
         # Never reclaim a server or assume a message already in SMTP can be recalled.
         if row['delivery'] in ('waiting', 'queued', 'retry', 'failed'):
             mail.stop(db, oid, ts)
@@ -213,7 +217,7 @@ def submit_email(panel, db, ts, row, data):
 def dispatch(panel, db, now, shop, action, data):
     ts = int(now.timestamp())
     if action == 'inventory':
-        return inventory(panel, db, now)
+        return dict(shop=shop, **inventory(panel, db, now))
     if action == 'identity':
         rows = db.execute(LEDGER + " AND c.buyer=? ORDER BY o.id DESC LIMIT 20",
                           (shop, data['buyer_id'])).fetchall()

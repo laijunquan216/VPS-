@@ -1,10 +1,14 @@
-# NC 销售与客服 V1.4
+# NC 销售与客服 V1.5
 
 开发分支为 `codex/nc-sales-20261228`。开发前基线为 `028e24b1f16e23feac48ff9fcd767a4fed4cfb41`，保存在 `backup/nc-before-sales-20261228`。V1.0 的提交为 `1f0d7d924602621f813ea004eafb9b617d39345c`。
 
+## V1.5　独立适配器
+
+[接入步骤、权限和异常处理](YDISKS.md)。默认仅预览库存。启用后可按已绑定的商品和规格接收待发货订单、向买家确认邮箱并通知发货结果。闲鱼确认发货仍由卖家完成。
+
 ## V1.4　Ydisks 专用接口
 
-本版提供 NC 管理端接口。Ydisks 侧还需编写适配程序，负责读取可信的闲鱼订单、校验实际付款、向买家确认邮箱、更新平台发货状态和商品库存。NC 不登录闲鱼，不处理资金，也不会主动向买家发聊天消息。
+本版提供 NC 管理端接口。适配器单独运行。NC 不登录闲鱼，不处理资金，也不会主动向买家发聊天消息。
 
 ### 先授权一家店铺
 
@@ -28,7 +32,7 @@ GET 无参数。POST 使用 `application/json` 和 Content-Length，正文最大
 | GET /results | 无 | 拉取本店最多 50 条尚未确认的最新发货结果 |
 | POST /ack | order_no、buyer_id、revision | 本地持久化处理结果后确认该版本，重复确认安全 |
 
-库存返回 `ok、as_of、version、items`。每项包含 `sku、model、kind、starts、ends、quantity`。现货 stock 的 starts 为 null，预订 future 有起止时间。相同型号与档期合并，SKU 直接保存使用，勿自行拼接。未开启自动重置的预订留给人工处理。库存接口每次重新读库，建议适配程序每 30 秒串行拉取并在下单、付款、取消后刷新。version 相同可跳过更新。仅在成功收到完整快照后，把上次已映射但本次消失的 SKU 置零，通讯失败勿清空库存。各店共用实际库存，库存快照不保证下单成功。
+库存返回 `ok、shop、as_of、version、items`，V1.5 新增 shop 用于核对店铺。每项包含 `sku、model、kind、starts、ends、quantity`。现货 stock 的 starts 为 null，预订 future 有起止时间。相同型号与档期合并，SKU 直接保存使用，勿自行拼接。未开启自动重置的预订留给人工处理。库存接口每次重新读库，建议适配程序每 30 秒串行拉取并在下单、付款、取消后刷新。version 相同可跳过更新。仅在成功收到完整快照后，把上次已映射但本次消失的 SKU 置零，通讯失败勿清空库存。各店共用实际库存，库存快照不保证下单成功。
 
 下面是同一笔模拟订单的请求体。按顺序调用表中的 orders、payment、email。先用库存响应中的真实 sku 替换示意值，仅在隔离库和模拟 SMTP 下试验。
 
@@ -49,6 +53,7 @@ GET 无参数。POST 使用 `application/json` 和 Content-Length，正文最大
 - 订单类接口返回 `ok` 和 `order`，包括 order_no、buyer_id、customer_id、sku、amount_cents、state、payment、starts、ends、expires、delivery、attempts、sent_at、revision、review。expires 仅代表临时锁截止时间，租期看 ends。邮箱、服务器凭据和内部错误不返回。
 - 订单按店铺和订单号去重，重放不会延长锁。买家、金额或档期不能变，也不能接管手工订单。金额单位为分，范围 1 到 9999999999。同一买家可多次购买，每单分别确认邮箱。verified 表示适配程序已核对，不验证邮箱所有权。
 - 初始 payment 为 pending。只在 paid 且 state 为 confirmed 时安排发货。cancelled 释放未付锁。遇到超时付款、取消后付款或机器状态变化，可能返回 paid_review。即使 HTTP 200，看到 review 为 true 也应通知管理员核实。不要自动换一台。
+- V1.5 增加付款状态请求 review，已付款订单转为 paid_review 并停止未发送队列。重复 paid 通知不会解除核对状态。
 - refunded 仅登记平台已完成的全额退款。会停止尚未发送的队列任务，已经进入 SMTP 的邮件可能仍会发出。已确认机器保持原租户和库存保护，核对交付记录后人工退租。部分退款和争议交人工处理。
 - 发货结果由适配程序轮询，建议每 15 秒拉取 results 数组。按店铺、订单号和 revision 去重，只处理最新状态。仅 sent 可同步发货成功，代表 SMTP 已接受或管理员已核实。failed、uncertain、stopped 转人工。waiting、queued、sending、retry 可通过 status 查询。确认前重新核对付款和退款，保存处理结果后再 ack。断线可重取，旧版回执返回 stale_result 时拉取新状态。禁止通过新建订单或换邮箱补发。
 - 错误返回 `ok=false` 与 error。400、413、415 检查字段、长度和类型，401、403 检查密钥和权限，404 检查店铺、订单和买家。409 的 out_of_stock 需刷新库存，order_conflict、amount_mismatch、stale_payment、email_conflict、manual_review 需核对原单。每进程每密钥 60 秒限 120 次，429 按 Retry-After 等待。遇到 503 或超时先查状态，再用同一单号和相同参数重试。

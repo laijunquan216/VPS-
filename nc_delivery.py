@@ -281,8 +281,8 @@ def finish(panel, oid, revision, ts, result, address):
         else:
             due = ts
             if status == 'retry' and db.execute(
-                    "SELECT 1 FROM nc_yd_orders WHERE order_id=? AND payment='refunded'", (oid,)).fetchone():
-                status, reason = 'stopped', '订单已退款，取消重试'
+                    "SELECT 1 FROM nc_yd_orders WHERE order_id=? AND payment IN ('refunded','paid_review')", (oid,)).fetchone():
+                status, reason = 'stopped', '订单已退款或待核实，取消重试'
             if status == 'retry':
                 if d['failures'] < len(DELAYS):
                     due += DELAYS[d['failures']]
