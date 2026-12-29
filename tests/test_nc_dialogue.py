@@ -705,3 +705,108 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
             self.assertIn('馒头',self.ask_trial('有HR吗'))
             self.assertIn('已经开了 VIP',self.ask_trial('还记得我有没有开会员吗'))
             self.assertIn('取决于',self.ask_trial('120T够刷吗'))
+
+    def test_r11_objection_date_price_and_defer(self):
+        self.start()
+        with patch('nc_support.complete',return_value=None):
+            self.assertIn('01-24',self.ask_trial('有货吗'))
+            self.assertIn('120T 满流量',self.ask_trial('24号太赶了'))
+            self.assertIn('01-26',self.ask_trial('26的还有吗'))
+            quote=self.ask_trial('那就26的吧多少钱')
+            self.assertIn('01-26',quote)
+            self.assertIn('72 元',quote)
+            self.assertIn('01-26',self.ask_trial('能用到几号'))
+            self.assertIn('好的',self.ask_trial('算了明天再说'))
+            self.assertIn('01-24',self.ask_trial('现在有货吗'))
+
+    def test_r11_exact_day_never_substitutes(self):
+        self.start()
+        with patch('nc_support.complete',return_value=None):
+            self.assertIn('没货',self.ask_trial('25号的还有吗'))
+            self.assertIn('不足',self.ask_trial('1月26号的要两台'))
+            self.assertIn('几月',self.ask_trial('不要26的'))
+            self.assertIn('几月',self.ask_trial('2月30号的还有吗'))
+            self.assertIn('01-26',self.ask_trial('那就26的吧'))
+            with self.a.monitor.db() as db:
+                db.execute('UPDATE servers SET is_rented=1 WHERE reset_day=26')
+            self.assertNotIn('01-24',self.ask_trial('还有货吗'))
+
+    def test_r11_decline_human_still_allows_escalation(self):
+        self.start()
+        with patch('nc_support.complete',return_value=None):
+            self.assertIn('继续',self.ask_trial('不用转人工'))
+            self.assertIn('继续',self.ask_trial('转人工，不用转人工了'))
+            self.assertIn('01-24',self.ask_trial('不要找人工，有货吗'))
+            self.incoming('不用转人工，我要退款')
+            self.step()
+            self.assertEqual(self.chat()['state'],'manual')
+
+    def test_r11_last_explicit_handoff_wins(self):
+        import nc_assistant as a
+        first=dict(self.msg,content='转人工',sent_at=5)
+        last=dict(first,content='不用转人工了',sent_at=6)
+        self.assertFalse(a.requested_human([first,last],'u1',4))
+        self.assertTrue(a.requested_human([dict(last,content='不用转人工了，还是找老板吧')],'u1',4))
+
+    def test_r11_lease_without_binding(self):
+        self.start()
+        with patch('nc_support.complete') as model:
+            self.assertIn('之前那台',self.ask_trial('我之前租过一台'))
+            self.assertIn('绑定',self.ask_trial('快到期了能续吗'))
+            self.assertNotIn('72',self.ask_trial('续还是72吗'))
+            self.assertIn('备份',self.ask_trial('数据会没吗'))
+            self.assertIn('好的',self.ask_trial('那我考虑续'))
+            model.assert_not_called()
+
+    def test_r11_legacy_read_only(self):
+        import nc_renewal
+        self.action('save',**self.form)
+        sid=self.add(rented=1)
+        with self.a.monitor.db() as db:
+            db.execute("UPDATE servers SET renter_name='old' WHERE id=?",(sid,))
+            s=list(nc_renewal.tenants(self.a,db,'shop1',self.now))[-1]
+        form=dict(sid=str(sid),buyer='u1',verified='1',check=s['check'],_csrf=self.token)
+        self.assertEqual(self.client.post('/sales/tenants',data=form).status_code,303)
+        self.start()
+        with patch('nc_support.complete') as model:
+            text=self.ask_trial('能续租吗')
+            self.assertIn('01-26',text)
+            self.assertNotIn('72',text)
+            model.assert_not_called()
+        with self.a.monitor.db() as db:
+            self.assertFalse(db.execute('SELECT 1 FROM nc_renewals').fetchone())
+            self.assertFalse(db.execute('SELECT 1 FROM nc_intent').fetchone())
+
+    def test_r11_model_semantic_only(self):
+        self.start()
+        with patch('nc_support.complete',side_effect=[dict(intent='lease_info',text=''),dict(intent='defer',text='')]):
+            self.assertIn('绑定',self.ask_trial('原来的那台还能接着用不'))
+            self.assertIn('好的',self.ask_trial('等我发了工资再来'))
+
+    def test_r11_correction_and_quantity_constraint(self):
+        self.start()
+        self.assertIn('01-26',self.ask_trial('不要24号的，要26号的'))
+        self.assertIn('不足',self.ask_trial('要两台'))
+        self.assertIn('好的',self.ask_trial('我不要这台了'))
+
+    def test_r11_fragmented_choice(self):
+        self.start()
+        self.incoming('26的')
+        first=self.msg.copy()
+        def remote(method,path,body=None):
+            result=self.remote(method,path,body)
+            if 'messages' in result:
+                result['messages'].append(first)
+            return result
+        self.api.side_effect=remote
+        self.assertIn('01-26',self.ask_trial('多少钱'))
+
+    def test_r11_unfamiliar_quantity_is_not_authority(self):
+        self.start()
+        with patch('nc_support.complete',return_value=dict(intent='lease_info',text='')) as model:
+            self.assertIn('绑定',self.ask_trial('手头一台还想接着用'))
+            model.assert_called_once()
+        with patch('nc_support.complete',return_value=dict(intent='stock',text='')):
+            self.assertNotIn('72 元',self.ask_trial('我手上一台在跑'))
+        self.assertIn('01-26',self.ask_trial('26号还有吗'))
+        self.assertIn('好的',self.ask_trial('先不续了'))

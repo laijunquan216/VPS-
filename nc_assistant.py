@@ -588,6 +588,17 @@ def renewal_dialog(panel, db, cfg, chat, buyer, q, messages, old, meaning=None):
     return dict(result('确认续租机器',f"服务器 #{o['server_id']} 当前到期时间为 {when(panel,o['ends'])}，续租 {cents/100:g} 元至 {end:%Y-%m-%d %H:%M}，确认续租吗？"),plan=plan)
 
 
+HUMAN = re.compile(r'人工(?:客服)?|找老板|找卖家|找真人|转真人|换真人|真人客服|叫老板')
+NO_HANDOFF = re.compile(r'(?:不用|不必|不需要|别|不要|无需|不想|先不)(?:再|给我|帮我|麻烦你|去|给|转接|转到|转|找|叫|换|接通|联系)*(?:人工(?:客服)?|真人(?:客服)?|老板|卖家)')
+
+
+def handoff_choice(text):
+    plain=re.sub(r'[\s，,。！!？?、·\u200b]+','',text)
+    choices=list(re.finditer(f'({NO_HANDOFF.pattern})|{HUMAN.pattern}',plain))
+    if choices:
+        return choices[-1][1] is None
+
+
 def requested_human(messages,buyer,since):
     """Inspect the unread buyer burst, never replay a request already handled."""
     for m in sorted(messages,key=lambda m:m['sent_at'],reverse=True):
@@ -596,9 +607,9 @@ def requested_human(messages,buyer,since):
         if (m.get('direction')=='incoming' and m.get('sender_id')==buyer
                 and m.get('status')=='received' and m.get('message_type')=='text'
                 and isinstance(m.get('content'),str)):
-            plain=re.sub(r'[\s，,。！!？?、·\u200b]+','',m['content'])
-            if re.search(r'人工|找老板|找卖家|找真人|转真人|换真人|真人客服|叫老板',plain):
-                return True
+            choice=handoff_choice(m['content'])
+            if choice is not None:
+                return choice
     return False
 
 
@@ -689,6 +700,13 @@ def handle(panel, db, cfg, yd, emit, path, candidate, since=0):
     if cfg.get('generative') and requested_human(messages,buyer,max(since,old['stamp'] if old else 0)):
         # Route through the normal final session check and durable manual state.
         q='转人工'
+    elif cfg.get('generative') and handoff_choice(q) is False:
+        # Strip only the refusal. Refunds, secrets and other escalation triggers remain.
+        q=NO_HANDOFF.sub('',re.sub(r'\s+','',q))
+        q=HUMAN.sub('',q).strip('，,。！!？?、')
+        q=re.sub(r'^(?:转|找|叫|换)[，,。！!？?、]*了?$', '',q)
+        if q in ('','了','啦','谢谢','先','哈'):
+            q='继续聊'
     dialog = cfg.get('confirm_renew') and cfg.get('auto_renew')
     pending = dialog and db.execute('''SELECT * FROM nc_intent WHERE shop=? AND buyer=?
         AND chat=? AND expires>?''',(shop,buyer,chat,int(nc_orders.clock(panel).timestamp()))).fetchone()
@@ -715,7 +733,8 @@ def handle(panel, db, cfg, yd, emit, path, candidate, since=0):
         draft = result('普通账号现货','重新核对档期',engine='guide')
     elif not pending and not (dialog and re.search('续租|续费|续一个月',q)):
         if cfg.get('generative'):
-            plan = nc_dialogue.prepare(panel,db,cfg,item,q,buyer,messages,stamp,since)
+            plan = nc_dialogue.prepare(panel,db,cfg,item,q,buyer,messages,stamp,since,
+                    renewal_context=bool(old and old['topic']=='续租咨询' and stamp-old['stamp']<=900000))
         if not plan:
             draft = reply(panel, db, cfg, item, q, buyer, allow_model=cfg.get('service_model', False))
     elif (pending and pending['oid'] and not pending['accepted'] and cfg.get('service_model')

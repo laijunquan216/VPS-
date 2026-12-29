@@ -184,6 +184,10 @@ def remember(panel,db,key,stamp,plan,draft,sent_ts):
     current=load(panel,db,key,stamp)
     if current.get('clear',0)>=stamp:
         return
+    if plan['intent']=='lease_info':
+        # Never save the private lease answer for the next model request.
+        put(panel,db,key,'summary',stamp,dict(topic='续租咨询',progress='lease_info'))
+        return
     recent=plan['recent']+[dict(role='买家',ts=stamp,text=plan['question'])]
     if redact(draft['text'])!='（已隐藏）':
         recent.append(dict(role='卖家',ts=sent_ts,text=draft['text'][:300]))
@@ -191,7 +195,11 @@ def remember(panel,db,key,stamp,plan,draft,sent_ts):
     summary=current.get('summary',{})
     if draft.get('offer'):
         summary.pop('bundle',None)
-        summary.pop('slot',None)
+        old_slot=summary.pop('slot',None)
+        if not draft['offer'][0] or old_slot!=draft['offer'][0]:
+            summary.pop('exact_day',None)
+        if draft['offer'][0] and plan.get('quote',{}).get('target'):
+            summary['exact_day']=plan['quote']['target']
         if draft.get('bundle'):
             summary['bundle']=draft['bundle']
         elif draft['offer'][0]:
