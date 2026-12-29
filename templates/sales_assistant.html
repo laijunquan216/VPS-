@@ -29,6 +29,7 @@
   <div class="line apart">
     <div class="line"><h1>AI 智能客服</h1><span class="badge {{ 'ok' if enabled }}">{{ '自动回复已开启' if enabled else '自动回复已关闭' }}</span></div>
     <div class="line"><a class="button-link secondary" href="{{ url_for('sales_desk') }}">销售与客服</a>
+      <a class="button-link" href="{{ url_for('sales_knowledge') }}">AI 知识中心</a>
       <a class="button-link secondary" href="{{ url_for('sales_settings') }}">知识库与接入设置</a>
       <a class="button-link" href="{{ url_for('sales_console') }}">自动销售</a></div>
   </div>

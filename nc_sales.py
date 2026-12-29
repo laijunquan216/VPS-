@@ -10,6 +10,7 @@ import sqlite3
 from flask import Blueprint, abort, jsonify, render_template, request
 import nc_orders
 import nc_support as support
+import nc_knowledge
 from tenant_guides import seed
 
 
@@ -264,6 +265,7 @@ def context(panel, include_inventory=True):
 
 def install(panel, names):
     support.install(panel)
+    nc_knowledge.install(panel)
     nc_orders.install(panel)
     api = Blueprint('sales_api', __name__, url_prefix='/api/v1/sales')
     quota = support.Quota()

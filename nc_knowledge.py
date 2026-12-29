@@ -1,0 +1,187 @@
+"""Merchant-owned context, independent of provider, checkout and message delivery."""
+import json
+import re
+import sqlite3
+from uuid import uuid4
+
+from flask import abort, flash, redirect, render_template, request, url_for
+
+import nc_support as support
+
+TABS = dict(persona='商家人设', product='商品资料', policy='销售策略', case='对话案例', preview='上下文预览')
+FIELDS = {
+    'persona': [('body', '身份、语气与回复习惯', 1500)],
+    'product': [('title', '型号（与 NC 分组同名可预览库存）', 80), ('spec', '配置与预装环境', 500),
+                ('price', '参考价格与租期', 200), ('traffic', '流量与限速', 500), ('body', '适用场景与注意事项', 600)],
+    'policy': [('title', '策略名称', 80), ('body', '执行原则', 800)],
+    'case': [('title', '买家说法（多个说法用竖线 | 分隔）', 200), ('body', '参考回复', 600)],
+}
+DEFAULTS = {
+    'persona': dict(kind='persona', title='商家人设', body='你是经营 Netcup 服务器出租的闲鱼店铺助手。像卖家一样简短、自然，先回答问题，通常一两句话。沿用已确认的型号和日期，不反复报价，不用每句都反问。听不懂时先问一个简短的问题。'),
+    'rs': dict(kind='product', title='RS1000 G9.5', spec='德国，4 核、8 GB、320 GB SSD、2.5 Gbps。可预装 Vertex、qBittorrent、FileBrowser。', price='72 元一个周期，至下一流量重置日，续租同价。', traffic='每月 120 TB 双向高速流量，超额限速至 200 Mbps。', body='适合集中刷流。只有最新可信采样证实未用量时才说「120T 满流量」。限速面板按实际安装情况回答。'),
+    'g12': dict(kind='product', title='VPS1000 G12', spec='德国，4 核、8 GB、512 GB SSD、2.5 Gbps。可预装 Vertex、qBittorrent、FileBrowser 和限速面板。', price='每天 2.5 元，20 天起租。', traffic='滚动过去 24 小时累计超过 2 TB 限速至 200 Mbps，不再满足条件后由 Netcup 解除，午夜不清零。', body='适合持续使用或需要更大硬盘的买家。按实际安装状态介绍限速面板，托管前提醒核对 qB 保护分类。'),
+}
+
+
+def seed(kind, key, title, body, scope=''):
+    DEFAULTS[key] = dict(kind=kind, title=title, body=body, scope=scope)
+
+
+seed('policy', 'priority', '现货推荐', '同型号同价优先推荐最早到期且符合要求的一台。多台才列组合，指定日期先区分起租和到期。无货不催拍。')
+seed('policy', 'duration', '嫌租期短', '首次嫌短先解释可用流量，不保证刷完。再次追问更久时直接给更长的可售档期。明确要满月就查实际日期，如实说明。', 'rs')
+seed('policy', 'payment', '报价与购买', '同款统一售价，不因天数擅自打折或赠送。买家问怎么交易时说明闲鱼内下单步骤。暂缓购买就停止推销。')
+seed('policy', 'renew', '续租和人工接管', '仅按已绑定的买家和机器核对租期，无法唯一匹配时请卖家核实。普通寒暄不要转人工，明确要求人工时尊重接管。')
+seed('policy', 'pt', '站点与售后', '先确认站名和会员等级。历史站规只作参考。故障先问具体服务和错误提示，请买家遮挡隐私。')
+seed('case', 'short', '不满月啊|时间太短了', '是的，这期不到一个月。要是主要集中刷，可以先看剩余高速流量够不够。', 'rs')
+seed('case', 'long', '有满月的吗|有没有时间长一些的|还有更久的吗', '我看下更长的档期。你是想用满一个月，还是有指定的到期日？', 'rs')
+seed('case', 'trade', '怎么交易|直接下单吗|怎么拍|拍哪个', '先核对当前商品的型号、价格和到期时间，都合适就可以在闲鱼拍。')
+seed('case', 'wait', '好，先不要|先不买了', '好的，需要的时候再找我就行。')
+seed('case', 'ack', '嗯|好的|收到', '好的。')
+seed('case', 'mt', '馒头可以刷吗|馒头能刷吗', '你是馒头普通用户还是 VIP？先看下对应的盒子规则。')
+seed('case', 'sleep', '最长休眠时间', '首次启用先等十几分钟，别反复修改保存 RSS 任务，会重新计时。')
+seed('case', 'limit', '怎么恢复高速|半夜会清零吗', '看过去 24 小时的累计用量，午夜不会清零。低于限速条件后由 Netcup 自动解除。', 'g12')
+
+
+def initial():
+    return {k: dict(v, enabled=True, scope=v.get('scope', '')) for k, v in DEFAULTS.items()}
+
+
+def read(db):
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='merchant_context'").fetchone():
+        row = db.execute('SELECT revision,doc FROM merchant_context WHERE id=1').fetchone()
+        if row:
+            return row[0], json.loads(row[1])
+    return 0, initial()
+
+
+def load(panel):
+    if not support.path_for(panel).exists():
+        return 0, initial()
+    with support.reader(panel) as db:
+        return read(db)
+
+
+def normalized(value):
+    return re.sub(r'[，。！？,!?、\s]+', '', value.casefold())
+
+
+def safe_field(key, size):
+    text = support.field(key, size)
+    if support.CREDENTIAL.search(text) or re.search(r'https?://|sk-[\w-]{12,}|[\x01-\x08\x0b-\x1f]', text.replace('\r\n','\n')):
+        raise ValueError('请移除凭据、联系方式、长号码、链接或控制字符。')
+    return text
+
+
+def save(panel, kind):
+    key = request.form.get('key', '')
+    action = request.form.get('action')
+    with support.writer(panel) as db:
+        version, entries = read(db)
+        if str(version) != request.form.get('revision'):
+            abort(409, '资料已变更，请刷新后重新编辑。')
+        if key and entries.get(key, {}).get('kind') != kind:
+            abort(400)
+        if kind == 'persona' and key != 'persona':
+            abort(400)
+        if action == 'delete' and key and kind != 'persona':
+            if any(e['scope'] == key for e in entries.values()):
+                raise ValueError('请先移除或调整关联的策略和案例。')
+            del entries[key]
+        elif action == 'save':
+            entry = {field: safe_field(field, length) for field, _, length in FIELDS[kind]}
+            scope = request.form.get('scope', '')
+            if scope and (kind not in ('case','policy') or entries.get(scope, {}).get('kind') != 'product'):
+                abort(400)
+            if kind == 'persona':
+                entry['title'] = '商家人设'
+            title = normalized(entry['title'])
+            if not title or (kind == 'case' and any(not normalized(x) for x in title.split('|'))):
+                raise ValueError('请填写有效的名称或买家说法。')
+            if any(k != key and e['kind'] == kind and e['scope'] == scope and
+                   normalized(e['title']) == title for k, e in entries.items()):
+                raise ValueError('已有同名资料，请直接编辑。')
+            if not key and len(entries) >= 300:
+                raise ValueError('最多保存 300 条资料，请先整理已有条目。')
+            key = key or uuid4().hex
+            entries[key] = dict(entry, kind=kind, scope=scope, enabled=request.form.get('enabled') == '1')
+        else:
+            abort(400)
+        db.execute('CREATE TABLE IF NOT EXISTS merchant_context(id INTEGER PRIMARY KEY, revision INTEGER, doc TEXT)')
+        db.execute('INSERT OR REPLACE INTO merchant_context VALUES(1,?,?)',
+                   (version+1, json.dumps(entries, ensure_ascii=False)))
+        return key
+
+
+def assemble(entries, product, question):
+    """Include only enabled, in-scope content. Examples never authorize actions."""
+    item = entries.get(product, {})
+    if item.get('kind') != 'product' or not item.get('enabled'):
+        raise ValueError('请选择已启用的商品。')
+    q = normalized(question)
+    parts = [('业务边界', '库存、价格、租期与流量以实时核验为准。案例仅示范表达。锁定、付款、发货和续租都须由 NC 确认。')]
+    if entries['persona']['enabled']:
+        parts.append(('商家人设', entries['persona']['body']))
+    parts.append((item['title'], '\n'.join(label+' · '+item[name] for name,label,_ in FIELDS['product'][1:])))
+    examples = []
+    for e in entries.values():
+        if not e['enabled'] or e['scope'] not in ('',product):
+            continue
+        if e['kind'] == 'policy':
+            parts.append((e['title'], e['body']))
+        if e['kind'] == 'case':
+            score = max((1000 if x == q else len(x) if len(x)>1 and x in q else 0)
+                        for x in normalized(e['title']).split('|'))
+            if score:
+                examples.append((score, bool(e['scope']), e['title'], e['body']))
+    parts.extend(('参考案例 · '+title, body) for _,_,title,body in sorted(examples, reverse=True)[:3])
+    return parts
+
+
+def preview(panel, entries, product, question):
+    import nc_sales
+    parts = assemble(entries, product, question)
+    now, doc, groups, _, warnings = nc_sales.context(panel)
+    def model_name(name):
+        return ''.join(name.casefold().split())
+
+    matched = [g for g in groups if model_name(g['model']) == model_name(entries[product]['title'])]
+    if len(matched) == 1:
+        group = matched[0]
+        lines = [f'{date} · {count} 台' for key in ('stock','future') for date,count in group[key]]
+        parts.append(('分组库存快照 · 北京时间 '+now.strftime('%m-%d %H:%M'),
+                      '\n'.join(lines[:6]) if lines else '暂无可售档期。'))
+    else:
+        warnings.append('未唯一匹配同名分组，未引用库存。')
+    draft = nc_sales.answer(panel, question, [], doc, panel.tenant_portal.SITE_NAMES, now,
+                            support.settings(panel), allow_ai=False, knowledge_only=True)
+    if draft['source'] != nc_sales.MANUAL:
+        parts.append(('本地参考 · '+draft['source'], draft['answer']))
+    return parts, warnings
+
+
+def install(panel):
+    @panel.app.route('/sales/knowledge', methods=['GET','POST'])
+    def sales_knowledge():
+        kind = request.args.get('tab', 'product')
+        if kind not in TABS:
+            abort(404)
+        parts, warnings = [], []
+        try:
+            version, entries = load(panel)
+            if request.method == 'POST':
+                try:
+                    if kind == 'preview':
+                        parts, warnings = preview(panel, entries, request.form.get('product'), safe_field('question',300))
+                    else:
+                        key = save(panel, kind)
+                        flash('已保存至知识中心。', 'success')
+                        return redirect(url_for('sales_knowledge', tab=kind, _anchor=key), code=303)
+                except json.JSONDecodeError:
+                    raise
+                except ValueError as error:
+                    flash(str(error), 'error')
+            return render_template('sales_knowledge.html', tabs=TABS, kind=kind, fields=FIELDS.get(kind),
+                                   entries=entries, revision=version, parts=parts, warnings=warnings,
+                                   products={k:e for k,e in entries.items() if e['kind']=='product'})
+        except (sqlite3.Error, OSError, json.JSONDecodeError):
+            abort(503, '知识中心暂不可用，请检查客服库。')

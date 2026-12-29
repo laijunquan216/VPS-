@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+{% set title = 'AI 知识中心' %}
+{% set active = 'sales' %}
+{% macro editor(key,e) %}
+<form method="post" class="editor">
+  {{ csrf_input() }}
+  <input type="hidden" name="revision" value="{{ revision }}">
+  <input type="hidden" name="key" value="{{ key }}">
+  {% if kind in ('case','policy') %}
+  <label>适用商品<select name="scope"><option value="">全部商品</option>
+  {% for id,p in products.items() %}<option value="{{ id }}" {% if e.scope==id %}selected{% endif %}>{{ p.title }}{{ '（已停用）' if not p.enabled }}</option>{% endfor %}
+  </select></label>
+  {% endif %}
+  {% for field,label,size in fields %}
+  <label>{{ label }}
+    {% if field=='title' %}<input name="title" required maxlength="{{ size }}" value="{{ e.get(field,'') }}">
+    {% else %}<textarea name="{{ field }}" rows="{{ 6 if kind=='persona' else 3 }}" required maxlength="{{ size }}">{{ e.get(field,'') }}</textarea>{% endif %}
+  </label>
+  {% endfor %}
+  <label class="row"><input type="checkbox" name="enabled" value="1" {% if e.enabled %}checked{% endif %}>纳入上下文</label>
+  <div class="row"><button name="action" value="save">{{ "保存修改" if key else "保存条目" }}</button>
+  {% if key and kind!='persona' %}<button class="secondary danger" name="action" value="delete" formnovalidate onclick="return confirm('删除这条资料？删除后不可恢复。')">删除</button>{% endif %}</div>
+</form>
+{% endmacro %}
+{% block content %}
+<style>
+#kb{max-width:1060px;margin:auto;line-height:1.65;overflow-wrap:anywhere}
+#kb .row{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+#kb .apart{justify-content:space-between}
+#kb h1,#kb h2,#kb p{margin:0}
+#kb h1{font-size:25px}#kb h2{font-size:17px}
+#kb p,#kb small{color:var(--muted);font-size:13px}
+#kb nav{margin:20px 0;border-bottom:1px solid rgba(125,146,170,.3)}
+#kb nav a{padding:9px 12px;text-decoration:none;color:inherit;border-bottom:3px solid transparent}
+#kb nav [aria-current]{color:#4687ee;border-color:currentColor;font-weight:700}
+#kb .panel{padding:20px;min-width:0;margin-bottom:12px}
+#kb summary{cursor:pointer;font-weight:650;scroll-margin-top:100px}
+#kb summary small{font-weight:400;margin-left:12px}
+#kb .editor{display:grid;gap:14px;margin-top:15px}
+#kb label{font-size:14px;min-width:0}
+#kb input:not([type=checkbox]),#kb select,#kb textarea{display:block;width:100%;box-sizing:border-box;margin-top:5px;resize:vertical;font:inherit}
+#kb button,#kb input[type=checkbox]{width:auto;margin:0}
+#kb .copy{white-space:pre-wrap;margin-top:6px;font-size:14px}
+#kb .item{padding:14px 0;border-top:1px solid rgba(125,146,170,.25)}
+#kb .item:first-child{border:0;padding-top:0}
+#kb .blue{color:#4384ec}#kb details{scroll-margin-top:105px}
+#kb .cols{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:16px;align-items:start}
+@media(max-width:760px){ #kb .cols{grid-template-columns:100%}#kb nav a{padding:6px}#kb .panel{padding:14px}}
+</style>
+<section id="kb">
+  <div class="row apart"><h1>AI 知识中心</h1><div class="row"><a href="{{ url_for('sales_settings') }}">问答与接入设置</a><a href="{{ url_for('sales_desk') }}">销售与客服</a></div></div>
+  <p>V1.18 · 本地资料与预览{% if revision %} · 修订 {{ revision }}{% else %} · 内置初稿{% endif %}。不会改变在线回复、真实售价或库存。请勿填写客户资料和凭据。</p>
+  <nav class="row">{% for tab,name in tabs.items() %}<a href="{{ url_for('sales_knowledge',tab=tab) }}" {% if kind==tab %}aria-current="page"{% endif %}>{{ name }}</a>{% endfor %}</nav>
+  {% if kind=='preview' %}
+  <div class="cols">
+    <div class="panel"><h2>模拟客户咨询</h2><p>选定商品后按原话片段匹配最多三条案例。只读取本地资料，不调用模型。</p>
+      <form method="post" class="editor">{{ csrf_input() }}
+        <label>商品<select required name="product"><option value="">请选择型号</option>{% for id,p in products.items() if p.enabled %}<option value="{{ id }}" {% if request.form.product==id %}selected{% endif %}>{{ p.title }}</option>{% endfor %}</select></label>
+        <label>买家提问<textarea name="question" required maxlength="300" rows="4" placeholder="例如，不满月啊">{{ request.form.get('question','') }}</textarea></label>
+        <button>预览上下文</button>
+      </form>
+    </div>
+    <div class="panel">
+      {% for warning in warnings %}<p>{{ warning }}</p>{% endfor %}
+      {% for heading,body in parts %}<div class="item"><b class="blue">{{ heading }}</b><div class="copy">{{ body }}</div></div>
+      {% else %}<h2>查看将要参考的资料</h2><p>预览显示人设、商品、适用策略、相关案例和同名分组的库存。匹配到站规、已发布问答或教程时一并显示。分组库存仅供核对，成交前仍需检查实际商品绑定和可售状态。</p>{% endfor %}
+    </div>
+  </div>
+  {% else %}
+    {% if kind!='persona' %}<details class="panel"><summary class="blue">＋ 新增{{ tabs[kind] }}</summary>{{ editor('',{}) }}</details>{% endif %}
+    {% for key,e in entries.items() if e.kind==kind %}
+      <details class="panel" id="{{ key }}" {% if kind=='persona' or (kind=='product' and loop.first) %}open{% endif %}>
+        <summary>{{ e.title }}<small>{{ products[e.scope].title if e.scope else '' }} {{ '已纳入' if e.enabled else '未纳入' }}</small></summary>
+        {{ editor(key,e) }}
+      </details>
+    {% endfor %}
+  {% endif %}
+</section>
+{% endblock %}
