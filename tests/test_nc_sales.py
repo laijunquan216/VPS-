@@ -18,9 +18,10 @@ class SalesFixture:
 
     def setUp(self):
         stack = ExitStack()
+        self.enter_context = stack.enter_context
         self.addCleanup(stack.close)
         root = stack.enter_context(tempfile.TemporaryDirectory())
-        stack.enter_context(patch.dict(os.environ, FLASK_SECRET=secrets.token_hex(32),
+        stack.enter_context(patch.dict(os.environ, NC_PT_AUTO_SEARCH='0', NC_BRAVE_SEARCH_KEY='', FLASK_SECRET=secrets.token_hex(32),
                                       PANEL_CREDENTIAL_KEY=Fernet.generate_key().decode()))
         import app
         self.a = app

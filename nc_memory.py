@@ -139,15 +139,25 @@ def site_name(text):
             return cn or code
 
 
+    import nc_sales
+    for name in nc_sales.public_notes():
+        if name not in SITE_NAMES and re.search(r'(?<![a-z0-9])'+re.escape(name)+r'(?![a-z0-9])',text,re.I):
+            return name
+
+
 def membership(text,last):
     """Only a buyer statement or a direct answer updates the current site's VIP status."""
     t=re.sub(r'\s+', '', text.upper()).strip('。！!，,')
+    if re.fullmatch(r'(?:我)?(?:MT|馒头)?(?:我)?(?:是|只是|就是)普通(?:用户|账号|会员)?',t):
+        return '未开通'
+    if re.search(r'(?:^|[，,]|MT|馒头|我)(?:还)?没(?:有)?(?:会员|VIP)(?:一个月|每月|能刷|大概|怎么刷|$)',t) and not re.search('假如|如果|要是|的话|有没有|是不是',t):
+        return '未开通'
     if re.search(r'[?？吗么]|如果|要是|假如|以后|打算|准备|是不是|有没有|能不能|开没开|记得|之前|以前|要不要|想开|需要|等我',t):
         return
     if re.search(r'(?:开|有|是).{0,5}(?:VIP|会员)|(?:会员|VIP).{0,4}(?:开|有)',last,re.I) and re.search(r'[?？吗么]|有没有|开没开|是否',last):
         if re.fullmatch('(?:开了|有|是|是的|嗯|对|开通了|已经开了)[呢啊]?',t):
             return '已开通 VIP'
-        if re.fullmatch('(?:还?没开|没有|没开通|不是|没买)[呢啊]?',t):
+        if re.fullmatch('(?:普通(?:用户|账号)?|没|还?没开|没有|没开通|不是|没买)[呢啊]?',t):
             return '未开通'
     if re.search(r'(?:没开|没有|不是|没买|未开|非|没办|不算|没续)(?:通|过|了)?(?:馒头)?(?:VIP|会员)|(?:VIP|会员)(?:还?没开|过期|到期了|已过期)',t):
         return '未开通'
@@ -162,13 +172,18 @@ def learn(turns,profile):
     if 'manual' in facts:
         return facts
     last=''
+    known={}
     for t in turns:
         text=t['text']
         if t['role']=='买家':
             site=site_name(text)
             if site and site!=facts.get('站点'):
+                if facts.get('会员') and facts.get('站点'):
+                    known[facts['站点']]=facts['会员']
                 facts['站点']=site
                 facts.pop('会员',None)
+                if site in known:
+                    facts['会员']=known[site]
             status=membership(text,last)
             if status and facts.get('站点'):
                 facts['会员']=status

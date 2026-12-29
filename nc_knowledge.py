@@ -9,7 +9,7 @@ from flask import abort, flash, redirect, render_template, request, url_for
 import nc_support as support
 
 TABS = dict(store='商家背景',product='商品资料',traffic='流量规则',policy='销售策略',
-            site='站点知识',software='软件知识',support='售后服务',persona='沟通习惯',case='优秀案例与纠错',preview='上下文预览')
+            site='站点知识',bench='服务器测速',results='刷流效果',research='联网与审核',software='软件知识',support='售后服务',persona='沟通习惯',case='优秀案例与纠错',preview='上下文预览')
 FIELDS = {
     'persona': [('body', '身份、语气与回复习惯', 1500)],
     'product': [('title', '型号（与 NC 分组同名可预览库存）', 80), ('spec', '配置与预装环境', 500),
@@ -17,7 +17,7 @@ FIELDS = {
     'policy': [('title', '策略名称', 80), ('body', '执行原则', 800)],
     'case': [('title', '买家说法（多个说法用竖线 | 分隔）', 200), ('body', '参考回复', 600)],
 }
-LIBRARY=('store','traffic','site','software','support')
+LIBRARY=('store','traffic','site','software','support','bench','results')
 for section in LIBRARY:
     FIELDS[section]=[('title','标题与关键词',100),('body','公开资料',2000)]
 DEFAULTS = {
@@ -63,6 +63,24 @@ for key,(kind,title,body) in ADDITIONS.items():
     seed(kind,key,title,body)
 
 
+# Reviewed public facts only. Keep evidence URLs outside buyer messages.
+PT_PUBLIC = {
+    'rs_bench': ('bench','RS1000 G9.5 测速资料','同系列公开测速只作参考。德国黑五 SE 版到法兰克福上传约 2.48 Gbps，下载约 2.37 Gbps。另一台同系列到巴黎发送约 2.44 Gbps，接收约 2.04 Gbps。分方向测试不能相加，也不能作为买家机器的保底速度。','rs'),
+    'pt_ratio': ('site','分享率 黑盒 白盒 免费种','分享率按站内记账上传除以记账下载。黑盒常涉及下载优惠失效，白盒仍可能有单种限速、三倍统计或 HR。先说下载是否入账和限速，再解释影响。',''),
+    'rs_link': ('traffic','RS1000 G9.5 上下行共用带宽','本店这款上下行共用 2.5 Gbps，不能同时各跑满 2.5 Gbps。','rs'),
+    'rs_estimate': ('results','RS1000 G9.5 月上传经验','满流量一个周期估计能上传 60–90T，每天种子的数量和大小不一样，实际会有浮动，站内入账还看站规。','rs'),
+    'mt_box': ('site','MT 馒头 M-Team 普通用户','馒头是黑盒，普通用户用这台下 Free 种也会计下载。单种上限 1 Gbps，店内建议设 95 MB/s。',''),
+    'mt_cap': ('site','MT 上传记账','馒头新种前 72 小时可能限制上传统计，受下载量影响，最多算种子体积的 3 倍。自己发布的种子例外。',''),
+    'mt_vip': ('site','馒头 VIP 权益','按店内历史资料，馒头 VIP 不计下载，但仍要看三倍统计限制。单种限速豁免要以当前会员权益为准。',''),
+    'hh_box': ('site','憨憨 HH HHanClub 黑盒','憨憨可以按黑盒规则用，普通用户会计下载。按历史资料，VIP 也要限速，单种建议设 95 MB/s。',''),
+    'hh_cap': ('site','憨憨 上传记账和 HR','憨憨历史资料记载前 72 小时有三倍上传统计限制，部分种子有 HR，删种前看保种要求。',''),
+    'vt_flow': ('software','Vertex 订阅流程','Vertex 定时读订阅，筛选后送到 qB 下载做种。刷流和长期保种分开管理，避免自动删种误删。',''),
+    'no_later': ('policy','答复缺失资料','直接回答有依据的部分，不作稍后回复的空头承诺。无案例不编造租客经历。不要给买家发网址。','')
+}
+for key,values in PT_PUBLIC.items():
+    seed(values[0],key,*values[1:])
+
+
 def initial():
     return {k: dict(v, enabled=True, scope=v.get('scope', '')) for k, v in DEFAULTS.items()}
 
@@ -82,6 +100,11 @@ def read(db):
                     if k in ADDITIONS or (include_library and entry['kind'] in LIBRARY):
                         if normalized(entry['title']) not in titles:
                             entries.setdefault(k,entry)
+            if not marker or not db.execute('SELECT 1 FROM merchant_library_v21 WHERE version=1260').fetchone():
+                titles={normalized(e['title']) for e in entries.values()}
+                for key in PT_PUBLIC:
+                    if len(entries)<300 and normalized(DEFAULTS[key]['title']) not in titles and (not DEFAULTS[key]['scope'] or DEFAULTS[key]['scope'] in entries):
+                        entries.setdefault(key,dict(DEFAULTS[key],enabled=True))
             return row[0], entries
     return 0, initial()
 
@@ -102,6 +125,100 @@ def safe_field(key, size):
     if support.CREDENTIAL.search(text) or re.search(r'https?://|sk-[\w-]{12,}|[\x01-\x08\x0b-\x1f]', text.replace('\r\n','\n')):
         raise ValueError('请移除凭据、联系方式、长号码、链接或控制字符。')
     return text
+
+
+def persist(db, version, entries):
+    db.execute('CREATE TABLE IF NOT EXISTS merchant_context(id INTEGER PRIMARY KEY, revision INTEGER, doc TEXT)')
+    db.execute('CREATE TABLE IF NOT EXISTS merchant_library_v21(version INTEGER PRIMARY KEY)')
+    db.executemany('INSERT OR IGNORE INTO merchant_library_v21 VALUES(?)',[(211,),(1260,)])
+    db.execute('INSERT OR REPLACE INTO merchant_context(id,revision,doc) VALUES(1,?,?)',
+               (version+1, json.dumps(entries, ensure_ascii=False)))
+
+
+def public_text(text):
+    import nc_memory
+    if nc_memory.privacy_reason(text) or re.search(r'卡密|发货成功|已锁定|已付款|订单编号|收件人|服务器编号|号机|[<>]|[\x00-\x08\x0b-\x1f]',text):
+        raise ValueError('请去除身份信息、联系方式、交易信息或特殊字符。')
+    return text
+
+
+def import_cases(panel):
+    lines=support.field('samples',30000).splitlines()
+    if len(lines)>50:
+        raise ValueError('每批最多 50 段。')
+    scope=request.form.get('scope','')
+    with support.writer(panel) as db:
+        version,entries=read(db)
+        if str(version)!=request.form.get('revision'):
+            abort(409)
+        if scope and entries.get(scope,{}).get('kind')!='product':
+            abort(400)
+        seen={normalized(e['title']) for e in entries.values() if e['kind']=='case' and e['scope']==scope}
+        count=0
+        for i,line in enumerate(lines,1):
+            try:
+                row=json.loads(line)
+                turns=row['turns']
+                if row['approved'] is not True or not isinstance(turns,list) or not turns:
+                    raise ValueError
+                questions=[]
+                for role,text in turns:
+                    if role not in ('买家','卖家') or not isinstance(text,str) or not text.strip() or '|' in text:
+                        raise ValueError
+                    text=public_text(text.strip())
+                    if role=='买家':
+                        questions.append(text)
+                    elif questions:
+                        title=''.join(questions)
+                        questions=[]
+                        name=normalized(title)
+                        if not name or len(title)>200 or len(text)>600:
+                            raise ValueError
+                        if name in seen:
+                            continue
+                        seen.add(name)
+                        entries[uuid4().hex]=dict(kind='case',title=title,body=text,scope=scope,enabled=False)
+                        count+=1
+            except (ValueError,KeyError,TypeError,RecursionError):
+                raise ValueError(f'第 {i} 行格式错误、未经确认或仍有敏感内容。整批未导入。') from None
+        if not count or len(entries)>300:
+            raise ValueError('没有新问答或超出 300 条容量，整批未导入。')
+        persist(db,version,entries)
+        return count
+
+
+def research_action(panel):
+    import nc_research as web
+    token=request.form.get('token','')
+    action=request.form.get('action')
+    if action=='search':
+        web.search(panel,request.form.get('code'),request.form.get('topic'))
+        return '请查看检索状态，同一主题 24 小时内复用已有结果。'
+    if action not in ('approve','dismiss') or not token:
+        abort(400)
+    with support.writer(panel) as db:
+        row=db.execute("SELECT * FROM pt_search WHERE token=? AND state NOT IN ('done','查询中')",(token,)).fetchone()
+        if not row:
+            abort(409)
+        if action=='approve':
+            if row['state']!='待审核':
+                abort(400)
+            version,entries=read(db)
+            if str(version)!=request.form.get('revision'):
+                abort(409)
+            code,topic=row['code'],row['topic']
+            scope=code if code in web.PRODUCTS else ''
+            if scope and entries.get(scope,{}).get('kind')!='product':
+                raise ValueError('请先配置对应商品。')
+            key='review_'+code+'_'+topic
+            if key not in entries and len(entries)>=300:
+                raise ValueError('已达 300 条资料上限。')
+            entries[key]=dict(kind='bench' if scope else 'site',scope=scope,enabled=True,
+                title=web.query(code,topic),body=public_text(safe_field('body',320)),
+                refs=json.loads(row['refs']),checked=row['stamp'])
+            persist(db,version,entries)
+        db.execute("UPDATE pt_search SET state='done',hint='' WHERE token=?",(token,))
+        return '已纳入资料。' if action=='approve' else '已忽略。'
 
 
 def save(panel, kind):
@@ -126,6 +243,14 @@ def save(panel, kind):
                 abort(400)
             if kind == 'persona':
                 entry['title'] = '商家人设'
+            if kind in ('bench','results','site'):
+                public_text(entry['body'])
+                public_text(entry['title'])
+            if key.startswith('review_'):
+                if scope!=entries[key]['scope'] or entry['title']!=entries[key]['title']:
+                    raise ValueError('已审核的规则不可更换主题和型号。')
+                public_text(entry['body'])
+                entry.update(refs=entries[key]['refs'],checked=entries[key]['checked'])
             title = normalized(entry['title'])
             if not title or (kind == 'case' and any(not normalized(x) for x in title.split('|'))):
                 raise ValueError('请填写有效的名称或买家说法。')
@@ -138,11 +263,7 @@ def save(panel, kind):
             entries[key] = dict(entry, kind=kind, scope=scope, enabled=request.form.get('enabled') == '1')
         else:
             abort(400)
-        db.execute('CREATE TABLE IF NOT EXISTS merchant_context(id INTEGER PRIMARY KEY, revision INTEGER, doc TEXT)')
-        db.execute('CREATE TABLE IF NOT EXISTS merchant_library_v21(version INTEGER PRIMARY KEY)')
-        db.execute('INSERT OR IGNORE INTO merchant_library_v21 VALUES(211)')
-        db.execute('INSERT OR REPLACE INTO merchant_context(id,revision,doc) VALUES(1,?,?)',
-                   (version+1, json.dumps(entries, ensure_ascii=False)))
+        persist(db,version,entries)
         return key
 
 
@@ -157,12 +278,19 @@ def assemble(entries, product, question):
         parts.append(('商家人设', entries['persona']['body']))
     parts.append((item['title'], '\n'.join(label+' · '+item[name] for name,label,_ in FIELDS['product'][1:])))
     examples, materials = [], []
-    for e in entries.values():
+    for item_key,e in entries.items():
         if not e['enabled'] or e['scope'] not in ('',product):
             continue
         if e['kind'] in (*LIBRARY,'policy'):
             corpus=normalized(e['title']+e['body'])
             score=sum(1 for i in range(len(q)-1) if q[i:i+2] in corpus)
+            if e['kind'] in ('bench','results') and not score:
+                continue
+            if item_key.startswith('review_'):
+                import nc_research as web, nc_memory
+                if web.subject(question,nc_memory.site_name(question),product)!=tuple(item_key.split('_')[1:]):
+                    continue
+                score+=1000
             materials.append((score,TABS[e['kind']]+' · '+e['title'],e['body']))
         if e['kind'] == 'case':
             score = max((1000 if x == q else len(x) if len(x)>1 and x in q else 0)
@@ -207,11 +335,19 @@ def install(panel):
         kind = request.args.get('tab', 'product')
         if kind not in TABS:
             abort(404)
+        import nc_research as web
         parts, warnings = [], []
         try:
             version, entries = load(panel)
             if request.method == 'POST':
                 try:
+                    if kind=='research':
+                        flash(research_action(panel),'success')
+                        return redirect(url_for('sales_knowledge',tab=kind),code=303)
+                    if kind=='case' and request.form.get('action')=='import':
+                        count=import_cases(panel)
+                        flash(f'导入 {count} 条案例，默认停用，请逐条核对。','success')
+                        return redirect(url_for('sales_knowledge',tab=kind),code=303)
                     if kind == 'preview':
                         parts, warnings = preview(panel, entries, request.form.get('product'), safe_field('question',300))
                     else:
@@ -223,6 +359,7 @@ def install(panel):
                 except ValueError as error:
                     flash(str(error), 'error')
             return render_template('sales_knowledge.html', tabs=TABS, kind=kind, fields=FIELDS.get(kind),
+                                   web=web, queue=web.pending(panel) if kind=='research' else [],
                                    entries=entries, revision=version, parts=parts, warnings=warnings,
                                    products={k:e for k,e in entries.items() if e['kind']=='product'})
         except (sqlite3.Error, OSError, json.JSONDecodeError):

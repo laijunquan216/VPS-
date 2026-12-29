@@ -1,0 +1,41 @@
+<div class="panel">
+  <h2>公开资料补查</h2>
+  <p>Brave Search {{ '已配置' if web.ready() else '未配置 · 需要 NC_BRAVE_SEARCH_KEY' }} · 客服自动补查{{ '开启' if web.automatic() else '关闭' }}。只查询预设的公开关键词，滚动 24 小时最多 30 次。搜索可能产生费用。</p>
+  <form method="post" class="editor">{{ csrf_input() }}
+    <div class="row"><label>站点或机型<select name="code">
+      {% for code,s in web.SITES.items() %}<option value="{{ code }}">{{ s.label }}</option>{% endfor %}
+      {% for code,name in web.PRODUCTS.items() %}<option value="{{ code }}">{{ name }}</option>{% endfor %}
+    </select></label>
+    <label>核查主题<select name="topic">{% for key,label in web.TOPICS.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></label></div>
+    <small>机型只选带宽测速。联网只保存来源地址和结构化提示，网页内容不会直接进入客服对话。</small>
+    <div><button name="action" value="search" {% if not web.ready() %}disabled{% endif %}>检索公开资料</button></div>
+  </form>
+</div>
+<div class="panel">
+  <h2>待处理 · {{ queue|length }}</h2>
+  <p>查看来源并自行核对。提交后更新同站同主题的答复，优先于内置历史资料。请保留适用条件，不要粘贴链接。</p>
+  {% for row in queue %}
+    <details class="item"><summary>{{ web.query(row.code,row.topic) }} <small>{{ row.date }} · {{ row.state }}</small></summary>
+      {% for url in row.links %}<div><a rel="noopener noreferrer" target="_blank" href="{{ url }}">{{ url }}</a></div>{% endfor %}
+      {% if row.state!='查询中' %}
+      <form method="post" class="editor">{{ csrf_input() }}
+        <input type="hidden" name="token" value="{{ row.token }}"><input type="hidden" name="revision" value="{{ revision }}">
+        {% if row.links %}<label>核实后的公开答复<textarea name="body" required maxlength="320" rows="3">{{ row.hint }}</textarea></label>{% endif %}
+        <div class="row">{% if row.links %}<button name="action" value="approve">确认并纳入</button>{% endif %}
+        <button class="secondary" name="action" value="dismiss" formnovalidate>忽略</button></div>
+      </form>
+      {% endif %}
+    </details>
+  {% else %}<p>暂无待审核的来源。</p>{% endfor %}
+</div>
+<div class="panel">
+  <h2>站点资料 · {{ web.SITES|length }} 站</h2>
+  <p>收集于 2026-12-30。社区信息及历史表仅供参考，存在冲突请优先核对当前公告。</p>
+  <label>快速筛选<input type="search" placeholder="站名、别名、黑盒、冲突…" oninput="for(const e of this.closest('.panel').querySelectorAll('details')) e.hidden=!e.textContent.toLowerCase().includes(this.value.trim().toLowerCase())"></label>
+  {% for code,s in web.SITES.items() %}
+    <details class="item"><summary>{{ s.label }} <small>{{ s.status }}</small></summary>
+      <div class="copy">{{ s.detail }}</div>
+      {% for ref in s.sources %}<div>{% if ref.startswith('https://') %}<a href="{{ ref }}" target="_blank" rel="noopener noreferrer">{{ ref }}</a>{% else %}{{ ref }}{% endif %}</div>{% endfor %}
+    </details>
+  {% endfor %}
+</div>

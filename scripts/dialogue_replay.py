@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
 from test_nc_dialogue import DialogueTests
 import nc_memory
+import livechat_cases
 
 QUESTIONS = [
     ('有货吗',), ('只能用到24号是吗',), ('只有这个吗',), ('有满月的吗',),
@@ -77,6 +78,7 @@ def main():
     parser.add_argument('--model', default='gpt-6.1-sol')
     parser.add_argument('--host', choices=['api-lb.cubence.ai','api.cubence.ai'], default='api-lb.cubence.ai')
     suite=parser.add_mutually_exclusive_group()
+    suite.add_argument('--livechat',action='store_true',help='真人售前连续对话，断言每轮要点')
     suite.add_argument('--consult',action='store_true',help='第十二轮新手、日期、数量改口、询价对象与机型对比')
     suite.add_argument('--semantic',action='store_true',help='第十一轮指定日期、续租咨询、否定和改口')
     suite.add_argument('--stress',action='store_true',help='第十轮 29 句及连续转人工测试')
@@ -85,6 +87,9 @@ def main():
     parser.add_argument('--diagnostics', action='store_true', help='仅在临时测试库开启调试并打印脱敏草稿和耗时')
     args = parser.parse_args()
     groups=SEMANTIC if args.semantic else [QUESTIONS]
+    failures=[]
+    if args.livechat:
+        groups=[[(row[0],) for row in livechat_cases.CASES]]
     if args.consult:
         groups=[[(q,) for q in chain] for chain in CONSULT]
     if args.stress:
@@ -154,6 +159,18 @@ def main():
                 counts.update({k[9:]:v for k,v in totals.items() if k.startswith('dialogue_')})
                 diagnostic = (json.loads(case.config()['report']).get('diagnostics') or ['本地处理'])[-1]
                 print(' / '.join(parts), '→', case.sent[-1], '｜', diagnostic, flush=True)
+                if args.livechat:
+                    with case.a.monitor.db() as db:
+                        state=db.execute('SELECT state FROM nc_service_chat WHERE shop=? AND chat=?',
+                                         ('shop1',identity['chat_id'])).fetchone()
+                    problem=livechat_cases.check(index,case.sent[-1])
+                    if not state or state['state']!='sent':
+                        problem='会话未保持正常发送状态'
+                    if index>1 and case.sent[-1]==case.sent[-2]:
+                        problem='连续重复相同回复'
+                    if problem:
+                        failures.append((index,problem))
+                        print('验收失败',index,problem,flush=True)
                 if args.diagnostics:
                     key = ('shop1',nc_memory.digest(identity['buyer_user_id']),'item1')
                     with case.a.monitor.db() as db:
@@ -174,7 +191,7 @@ def main():
               f"本地处理 {counts['local']}，本地回退 {counts['fallback']}。")
         if args.diagnostics:
             print('记录到的模型尝试次数',attempts,'，请逐条核对事实和语气。')
-        return int(args.live and not counts['generated'])
+        return int(bool(failures) or (args.live and not counts['generated']))
     finally:
         case.doCleanups()
 

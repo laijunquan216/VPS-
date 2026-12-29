@@ -731,6 +731,10 @@ def handle(panel, db, cfg, yd, emit, path, candidate, since=0):
                             int(nc_orders.clock(panel).timestamp())-900)).fetchone()):
         # Keep the original q for the final remote session check.
         draft = result('普通账号现货','重新核对档期',engine='guide')
+    elif (not pending and dialog and cfg.get('generative') and re.search('续租|续费',q)
+          and not (old and old['topic']=='续租咨询' and stamp-old['stamp']<=900000)
+          and nc_dialogue.policy_question(panel,db,cfg,item,buyer,q)):
+        plan=dict(intent='renew_policy',text='',engine='local')
     elif not pending and not (dialog and re.search('续租|续费|续一个月',q)):
         if cfg.get('generative'):
             plan = nc_dialogue.prepare(panel,db,cfg,item,q,buyer,messages,stamp,since,

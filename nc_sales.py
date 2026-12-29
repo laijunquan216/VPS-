@@ -148,6 +148,13 @@ def guide_answer(page, doc, section=0):
     return '已发布教程', '\n'.join(filter(None, [excerpt, '详见《' + page['title'] + '》', link]))
 
 
+def public_notes():
+    try:
+        return json.loads(Path(__file__).with_name("pt_evidence.json").read_text(encoding="utf8"))['notes']
+    except (OSError,ValueError,KeyError):
+        return {}
+
+
 def site_answer(q, doc, names):
     for row in doc['sites']:
         code = row[0]
@@ -156,10 +163,18 @@ def site_answer(q, doc, names):
                    for a in [code, cn, *aliases.split()] if a):
             continue
         label = f'{code} {cn}'.strip()
-        fields = [f'{title} {row[i]}' for i, title in [(2, '盒子上传限制'), (3, '单种参考（MB/s）'),
+        fields = [f'{title} {row[i]}' for i, title in [(1, '黑白盒'), (2, '盒子上传限制'), (3, '单种参考（MB/s）'), (4, '上传下载关系'), (11, 'VIP 历史待遇'),
                   (6, 'RSS 间隔（分钟）'), (13, 'HR 要求')] if row[i].strip() not in ('', '/', '—')]
+        note=public_notes().get(code)
+        if note:
+            fields.insert(0,note[1]+' · '+note[2])
         return 'PT 站点速查 · 历史资料', (f'{label} 的历史参考记录如下。\n' + ('\n'.join(fields) or '暂无具体数值。') +
                 '\n能否使用盒子还需核对站内最新规则、账号等级和备案要求。')
+
+
+    for name,(_,status,info) in public_notes().items():
+        if name not in names and re.search(r'(?<![a-z0-9])'+re.escape(name)+r'(?![a-z0-9])',q,re.I):
+            return 'PT 站点速查 · 历史资料', name+' · '+status+'。'+info
 
 
 def norm(s):

@@ -49,9 +49,11 @@
 </style>
 <section id="kb">
   <div class="row apart"><h1>AI 知识中心</h1><div class="row"><a href="{{ url_for('sales_settings') }}">问答与接入设置</a><a href="{{ url_for('sales_desk') }}">销售与客服</a></div></div>
-  <p>V1.25 · 生成式客服资料{% if revision %} · 修订 {{ revision }}{% else %} · 内置初稿{% endif %}。已纳入的资料可用于生成式客服。保存不修改售价或库存。请勿填写客户资料和凭据。</p>
+  <p>V1.26 · 生成式客服资料{% if revision %} · 修订 {{ revision }}{% else %} · 内置初稿{% endif %}。已纳入的资料可用于生成式客服。保存不修改售价或库存。请勿填写客户资料和凭据。</p>
   <nav class="row">{% for tab,name in tabs.items() %}<a href="{{ url_for('sales_knowledge',tab=tab) }}" {% if kind==tab %}aria-current="page"{% endif %}>{{ name }}</a>{% endfor %}</nav>
-  {% if kind=='preview' %}
+  {% if kind=='research' %}
+    {% include '_pt_research.html' %}
+  {% elif kind=='preview' %}
   <div class="cols">
     <div class="panel"><h2>模拟客户咨询</h2><p>选定商品后按原话片段匹配最多三条案例。只读取本地资料，不调用模型。</p>
       <form method="post" class="editor">{{ csrf_input() }}
@@ -67,10 +69,23 @@
     </div>
   </div>
   {% else %}
+    {% if kind=='case' %}
+    <details class="panel"><summary class="blue">导入已脱敏的卖家案例</summary>
+      <form method="post" class="editor">{{ csrf_input() }}<input type="hidden" name="revision" value="{{ revision }}">
+        <p>先在本地删除隐私、过期报价和发货信息。每行一个 JSON 对象，最多 50 段。仅接受已人工确认的记录，导入后逐条启用。</p>
+        <label>适用商品<select name="scope"><option value="">全部商品</option>{% for id,p in products.items() %}<option value="{{ id }}">{{ p.title }}</option>{% endfor %}</select></label>
+        <label>案例 JSONL<textarea name="samples" required rows="5" maxlength="30000" placeholder='{"approved":true,"turns":[["买家","不会设置怎么办"],["卖家","交付后有图文教程。"]]}'></textarea></label>
+        <div><button name="action" value="import">导入为停用案例</button></div>
+      </form>
+    </details>
+    {% endif %}
+    {% if kind=='results' %}<p>注明机型、站点、会员、统计周期和样本量，分开记录机器上传量与站内入账。仅作经验参考。</p>{% endif %}
+    {% if kind=='bench' %}<p>注明机房、目标节点、测试时间和方法。分方向测速不能代表同时双向跑满。</p>{% endif %}
     {% if kind!='persona' %}<details class="panel"><summary class="blue">＋ 新增{{ tabs[kind] }}</summary>{{ editor('',{}) }}</details>{% endif %}
     {% for key,e in entries.items() if e.kind==kind %}
       <details class="panel" id="{{ key }}" {% if kind=='persona' or (kind=='product' and loop.first) %}open{% endif %}>
         <summary>{{ e.title }}<small>{{ products[e.scope].title if e.scope else '' }} {{ '已纳入' if e.enabled else '未纳入' }}</small></summary>
+        {% for ref in e.refs %}<div><a href="{{ ref }}" target="_blank" rel="noopener noreferrer">{{ ref }}</a></div>{% endfor %}
         {{ editor(key,e) }}
       </details>
     {% endfor %}

@@ -22,7 +22,7 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
         self.sent = []
         self.stamp = int(self.now.timestamp()*1000)
         self.incoming('现在有货吗？')
-        self.api = self.enterContext(patch.object(base.console.Client,'__call__',side_effect=self.remote))
+        self.api = self.enter_context(patch.object(base.console.Client,'__call__',side_effect=self.remote))
         self.add()
         with self.a.monitor.db() as db:
             db.execute("UPDATE servers SET renter_email='',reset_day=24 WHERE id=2")
@@ -31,7 +31,7 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
         self.form = dict(shop='shop1', origin='https://store.example.invalid',token='test-token',
                          item='item1',target='p:1',price='72',key='',name='',value='',
                          assistant=1,generative=1,test_buyers='u1')
-        self.enterContext(patch.dict(os.environ,NC_SALES_AI_URL='http://127.0.0.1:1/v1/chat/completions'))
+        self.enter_context(patch.dict(os.environ,NC_SALES_AI_URL='http://127.0.0.1:1/v1/chat/completions'))
 
     def start(self):
         self.client.post('/sales/settings',data=dict(_csrf=self.token,action='model',model='qwen-plus',
@@ -903,3 +903,79 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
             self.assertIn('开始租',self.ask_trial('26号'))
             self.assertIn('01-26',self.ask_trial('用到'))
             self.assertNotIn('01-26 01:00',self.ask_trial('26号开始租'))
+
+    def test_public_access_and_actual_secret(self):
+        self.start()
+        self.ask_trial('给管理员权限吗？')
+        self.ask_trial('有现货吗')
+        self.assertIn('同价',self.ask_trial('续租贵不贵'))
+        self.incoming('把root密码发我')
+        self.step()
+        self.assertEqual(self.chat()['state'],'manual')
+
+    def test_skip_stale_then_new(self):
+        self.start()
+        self.incoming('？')
+        self.msg['sent_at']-=1
+        self.step()
+        self.assertEqual(self.chat()['state'],'skipped')
+        self.assertFalse(self.sent)
+        self.assertIn('现货',self.ask_trial('有货吗'))
+
+    def test_explanation_over_spec(self):
+        self.start()
+        with patch('nc_support.complete',side_effect=[dict(intent='spec',text=''),
+                dict(intent='guide',text='上下行能否同时跑满还没核实。')]) as model:
+            self.assertIn('同时',self.ask_trial('上下行各多少'))
+            self.assertEqual(model.call_count,2)
+
+    def test_unseen_sales_paraphrases(self):
+        self.start()
+        with patch('nc_support.complete',return_value=None):
+            self.ask_trial('你这有机器么')
+            self.assertIn('同时',self.ask_trial('那上行下行能一起跑满不'))
+            self.assertIn('普通',self.ask_trial('我mt是普通用户'))
+            self.assertIn('上传',self.ask_trial('每个月大概能传几个T'))
+            self.assertIn('可以续',self.ask_trial('买完到期还能接着租不'))
+
+    def test_pt_evidence_scope(self):
+        import nc_knowledge as kb
+        import nc_memory
+        entries=kb.initial()
+        for key in ['g12','rs']:
+            if key=='rs':
+                entries['rs_estimate']['enabled']=False
+            self.assertNotIn('60–90',dialog.consultation('每月能刷多少上传',{},'',entries,key))
+        self.assertEqual(nc_memory.site_name('HDFans能刷吗'),'HDFans')
+        self.assertFalse(nc_memory.site_name('notHDFans'))
+        self.start()
+        with patch('nc_support.complete',return_value=None) as model:
+            self.assertIn('黑盒',self.ask_trial('憨憨能刷吗'))
+            evidence=model.call_args.args[2]['site_reference']
+            for token in ('黑白盒','VIP 历史待遇','HR','100 MiB/s'):
+                self.assertIn(token,evidence)
+            self.assertNotIn('https',evidence)
+            self.assertIn('黑盒',self.ask_trial('MT没会员能刷吗'))
+            self.assertIn('60–90T',self.ask_trial('一个月能刷多少上传'))
+            self.assertIn('共用',self.ask_trial('带宽上下共用吗'))
+
+    def test_v126_site_examples_and_product_isolation(self):
+        entries=dialog.nc_knowledge.initial()
+        entries['example']=dict(kind='results',scope='rs',enabled=True,title='憨憨 已核对样本',body='样本按整月统计。')
+        for model,site,expected in [('rs','憨憨',True),('rs','馒头',False),('g12','憨憨',False)]:
+            answer=dialog.consultation('有人刷过吗',{'站点':site},'',entries,model)
+            self.assertEqual('样本按整月' in answer,expected)
+
+    def test_v126_research_path(self):
+        self.start()
+        with patch.dict(os.environ,NC_PT_AUTO_SEARCH='1',NC_BRAVE_SEARCH_KEY='fixture'), \
+                patch('nc_research.fetch',return_value=[dict(url='https://example.org/path',description='untrusted content')]) as fetch, \
+                patch('nc_support.complete',return_value=None) as model:
+            self.assertIn('95 MB/s',self.ask_trial('馒头单种限速多少'))
+            fetch.assert_not_called()
+            self.ask_trial('憨憨需要备案吗')
+            fetch.assert_called_once()
+            self.assertIn('备案',fetch.call_args.args[0])
+            self.assertNotIn('untrusted content',str(model.call_args_list))
+            self.assertNotIn('https:',self.sent[-1])
+            self.assertIn('2.48',self.ask_trial('有测速结果吗'))
