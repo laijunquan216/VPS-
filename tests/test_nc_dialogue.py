@@ -1169,3 +1169,76 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
             self.assertIn('01-26',self.ask_trial('确定26号哈'))
             self.ask_trial('算了明天再说')
             self.assertIn('01-24',self.ask_trial('来一台'))
+
+    def test_v129_quantity_preserves_specific_day(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',return_value=None):
+            for q in ['先两台','改一台','要26号的']:
+                self.ask_trial(q)
+            self.assertIn('不足',self.ask_trial('26号两台'))
+            self.assertIn('01-26',self.ask_trial('不够一台'))
+            self.assertIn('01-26',self.ask_trial('一共多少'))
+
+    def test_v129_writer_and_tools(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete') as model:
+            model.return_value=dict(text='用盒子下载做种，后续会提供图文教程。')
+            self.assertEqual(self.ask_trial('我是新手，怎么用'),model.return_value['text'])
+            model.return_value=dict(text='满额度一个周期大约上传 60 到 90 TB，种子热度影响很大，不保底。')
+            self.assertEqual(self.ask_trial('一个月真刷60T？'),model.return_value['text'])
+            payload=model.call_args.args[2]
+            self.assertIn('我是新手',str(payload['history']))
+            self.assertNotIn('consultation',payload)
+            self.assertNotIn('availability',payload)
+            self.assertNotIn('price_cents',payload)
+            def sell(*args,**kwargs):
+                with self.a.monitor.db() as db:
+                    db.execute('UPDATE servers SET is_rented=1 WHERE reset_day=24')
+                return dict(text='可以预装工具。',tool='stock')
+            model.side_effect=sell
+            answer=self.ask_trial('新手能用吗，现在啥价格呀')
+            for word in ('预装','01-26','72 元'):
+                self.assertIn(word,answer)
+            self.assertNotIn('01-24',answer)
+            self.assertEqual(model.call_count,3)
+
+    def test_v129_rejects_side_effects_and_private_content(self):
+        for raw in [dict(tool='send_email'),dict(tool='stock',price=1),dict(tool='stock',buyer='u2'),
+                    dict(tool='stock',text='报价 72 元'),dict(text='已经帮你锁定了'),
+                    dict(text='去 bad.example'),dict(text='微信联系'),dict(text='保证能刷80T')]:
+            self.assertIsNone(dialog.writer_check(raw,['stock'])[0],raw)
+        self.assertIsNone(dialog.writer_check(dict(tool='stock'),[])[0])
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete') as model:
+            model.side_effect=[dict(text='一台只要10元'),dict(text='上下行共用 2.5 Gbps。')]
+            self.assertEqual(self.ask_trial('带宽多少'),'上下行共用 2.5 Gbps。')
+            self.assertIn('correction',model.call_args.args[2])
+            model.side_effect=None
+            model.return_value=dict(tool='stock')
+            self.assertNotIn('72 元',self.ask_trial('G12限速咋回事'))
+            self.assertEqual(model.call_args.args[2]['tools'],[])
+
+    def test_v129_multiple_sites_and_correction(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',return_value=None):
+            self.ask_trial('我有馒头憨憨猫站')
+            self.ask_trial('馒头有V其他没')
+            reply=self.ask_trial('刚才哪个没V')
+            for token in ('馒头开了','猫站没开','憨憨没开'):
+                self.assertIn(token,reply)
+            self.ask_trial('现在憨憨也开V了')
+            self.assertIn('憨憨开了',self.ask_trial('刚才哪个没V'))
+
+    def test_v129_product_comparison_and_expiry_tool(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete') as model:
+            model.return_value=dict(text='RS 按月算流量，G12 看滚动 24 小时。')
+            self.assertEqual(self.ask_trial('RS和G12哪个好'),model.return_value['text'])
+            self.assertEqual(model.call_args.args[2]['tools'],[])
+            self.assertIn('512 GB',str(model.call_args.args[2]['context']))
+            self.ask_trial('要26号的')
+            model.return_value=dict(tool='stock')
+            reply=self.ask_trial('价格一样吗')
+            self.assertIn('01-26',reply)
+            self.assertIn('72 元',reply)
+            self.assertNotIn('01-24',reply)

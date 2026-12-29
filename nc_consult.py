@@ -56,6 +56,8 @@ def focus(key,q,facts,previous):
         topic='site'
     elif old=='accounting' and re.search('一天|每天',q):
         topic='estimate'
+    elif old=='bench' and re.search('一天|每天|每日',q):
+        topic='estimate'
     elif old and re.search('保证|忽悠|真的|真能|靠谱吗|多少|有人|恢复|限速|那下载|然后|第二天|超过|能达到',q):
         topic=old
     return dict(product=key,topic=topic,sites=sites)
@@ -104,6 +106,10 @@ def supporting_answer(q,facts,entries,state,advice,rows):
         return '盒子就是远程服务器，可以全天下载和做种，不用家里的电脑一直开着。'
     if re.search('啥都不懂|啥也不懂|完全不懂',q):
         return '先看看你用的站点支不支持盒子，发货后有图文教程。你主要用哪个站？'
+    if re.fullmatch('(?:那)?HR(?:咋办|怎么办|怎么处理)[？?]*',q,re.I):
+        return '有 HR 的种子先保种，按该种要求核对做种时长和分享率，确认解除 HR 后再删。'
+    if topic=='bench' and re.search('保证|保底',q):
+        return '测速只是当时到那个节点的结果，实际速度受线路和对端影响，不能保证一直跑到这个速度。'
     if topic=='bench':
         data=body('review_'+key+'_bench') or body('rs_bench')
         if data and data==nc_knowledge.DEFAULTS['rs_bench']['body'] and re.search('欧洲|法兰克福|巴黎',q):
@@ -150,7 +156,7 @@ def supporting_answer(q,facts,entries,state,advice,rows):
     if topic=='estimate':
         if '一天' in q:
             return '每天没有固定量，热门种子多的时候上传就多，不能按整月估算平均到每天。'
-        if re.search('保证|保底|忽悠|真能|真有|靠谱',q):
+        if re.search('保证|保底|忽悠|真能|真有|真刷|靠谱',q):
             if '保证' in q or '保底' in q:
                 return '不能保证。每天种子的数量、大小和热度都不同，站内统计还可能打折。'
             if '忽悠' in q:

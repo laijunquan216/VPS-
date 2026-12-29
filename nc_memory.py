@@ -197,10 +197,13 @@ def learn(turns,profile):
     if facts.get('站点'):
         known.setdefault(facts['站点'],facts.get('会员'))
     last=''
+    discussed=[]
     for t in turns:
         text=t['text']
         if t['role']=='买家':
             mentions=site_mentions(text)
+            if len(mentions)>1:
+                discussed=list(dict.fromkeys(m[2] for m in mentions))
             ordinal=re.search(r'第([一二三四五六七八九1-9])(?:个|家|站)',text)
             if not mentions and ordinal:
                 n=ordinal[1]
@@ -214,6 +217,13 @@ def learn(turns,profile):
                 stop=mentions[i+1][0] if i+1<len(mentions) else len(text)
                 phrase=text[0 if i==0 else start:stop].strip('，,、 和')
                 status=membership(phrase,last)
+                if (len(mentions)==1 and end and site in discussed and len(discussed)>1
+                        and re.fullmatch(r'(?:我)?有(?:V|VIP|会员)[，, ]*(?:其他|其它|剩下的)(?:都)?没(?:有|开|开通)?(?:V|VIP|会员)?[。！]?',text[end:],re.I)
+                        and not re.search('如果|假如|要是|以后|打算|想开|准备|不是|之前|假设|等我',text[:start])):
+                    status='已开通 VIP'
+                    for other in discussed:
+                        if other!=site:
+                            known[other]='未开通'
                 if end and not re.search('如果|假如|要是|以后|记得|之前|打算|准备|有没有|是不是|想开|要不要|等我|[?？吗么]',phrase):
                     tail=text[end:stop].strip('，,、 和。！! ')
                     if len(mentions)>1 and tail=='没' and re.search(r'有V|开了V|会员',text,re.I):

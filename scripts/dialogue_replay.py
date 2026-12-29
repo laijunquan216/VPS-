@@ -14,6 +14,8 @@ from test_nc_dialogue import DialogueTests
 from unittest.mock import patch
 import nc_support
 import nc_memory
+import nc_dialogue
+import nc_knowledge
 import livechat_cases
 
 QUESTIONS = [
@@ -109,6 +111,41 @@ ROUND15 = {
 }
 
 
+ROUND16 = [
+    ['老板我纯小白', 'PT是啥', '盒子买了咋用', '你教不', '多少钱', '能用多久'],
+    ['馒头普通号', '能刷不', '下载算不', '开V区别大不', '限速多少', '有货吗'],
+    ['我有馒头憨憨猫站', '馒头有V其他没', '刷哪个划算', '猫站限速', '憨憨黑盒吗', '刚才哪个没V'],
+    ['一个月真刷60T？', '到账多少', '带宽共享的吧', '测速看看', '保证不', '一天多少'],
+    ['RS和G12选哪个', 'G12限速咋回事', 'RS流量多少', '新手选哪个', '价格呢'],
+    ['先两台', '改一台', '要26号的', '26号两台', '不够一台', '一共多少'],
+    ['会封号吗', 'HR咋办', '删种行不', 'root给不', '数据安全吗', '不用转人工'],
+    ['便宜点不', '别人60', '送几天', '算了考虑下', '对了教程有吗', '行吧多少钱'],
+    ['找人工', '在吗'],
+]
+
+
+def baseline(panel,history,question):
+    # Experimental arm B exists only in the fake-shop runner. Never feed its
+    # output to the chat sender, sales renderer or persistent customer memory.
+    entries=nc_knowledge.load(panel)[1]
+    query=' '.join([t['text'] for t in history if t['role']=='买家'][-4:]+[question])
+    context=nc_knowledge.assemble(entries,'rs',query)
+    other=entries.get('g12',{})
+    if other.get('enabled'):
+        context.append((other['title'],other['spec']+' '+other['traffic']))
+    data=dict(history=history[:],question=question,context=context)
+    while data['history'] and len(json.dumps(data,ensure_ascii=False).encode())>39000:
+        data['history'].pop(0)
+    start=monotonic()
+    nc_support.model_status.set('模型无结果')
+    raw=nc_support.complete(panel,nc_dialogue.WRITER+' 本次无库存工具，不猜测实时交易信息。',data,generate=True,timeout=15)
+    body=raw.get('text') if isinstance(raw,dict) else None
+    text=nc_memory.redact(body) if isinstance(body,str) and body.strip() else ''
+    reason='' if text else nc_support.model_status.get()
+    return text,dict(intent='chat',decision='isolated' if text else 'failed',
+                     reason=reason,text=text,elapsed_ms=round((monotonic()-start)*1000))
+
+
 def regression_error(question,answer):
     """Mechanical checks only. The operator still reviews meaning and tone."""
     forbidden={
@@ -132,11 +169,13 @@ def regression_error(question,answer):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--arm',choices=['A','B','C'],default='A',help='A 兼容模式，B 隔离纯模型，C 模型与只读工具')
     parser.add_argument('--live', action='store_true', help='Use paid Cubence calls')
     parser.add_argument('--model', default='gpt-6.1-sol')
     parser.add_argument('--host', choices=['api-lb.cubence.ai','api.cubence.ai'], default='api-lb.cubence.ai')
     parser.add_argument('--max-calls',type=int,help='本次回放模型调用上限，包含纠错')
     suite=parser.add_mutually_exclusive_group()
+    suite.add_argument('--round16',action='store_true',help='第十六轮陌生客户 49 轮')
     suite.add_argument('--round15',choices=('s1','s2'),help='第十五轮自由对话原题，分别 47、34 轮')
     suite.add_argument('--autonomous',action='store_true',help='第十四轮失败场景，7 组独立买家连续追问')
     suite.add_argument('--livechat',action='store_true',help='真人售前连续对话，断言每轮要点')
@@ -165,11 +204,15 @@ def main():
         groups.extend([[(q,) for q in chain] for chain in EXTRA])
     if args.round15:
         groups=[[(q,) for q in chain] for chain in ROUND15[args.round15]]
+    if args.round16:
+        groups=[[(q,) for q in chain] for chain in ROUND16]
+    if args.arm!='A' and not args.jsonl:
+        parser.error('对照实验必须指定 --jsonl 新文件')
     total=sum(map(len,groups))
     limit=min(2*total,args.max_calls if args.max_calls is not None else 2*total)
     if limit<1:
         parser.error('调用上限须为正整数')
-    suite_name=next((name for name in ('autonomous','livechat','consult','semantic','stress','free','extended')
+    suite_name=next((name for name in ('round16','autonomous','livechat','consult','semantic','stress','free','extended')
                      if getattr(args,name)),args.round15 or 'default')
     if args.live and not sys.stdin.isatty():
         parser.error('请在交互终端中输入专用限额密钥')
@@ -193,13 +236,14 @@ def main():
             failures.append((index,'模型调用与草稿数量不符'))
             print('诊断缺失',index,actual,flush=True)
         if log:
-            line=dict(schema=2,suite=suite_name,mode='live' if args.live else 'offline',
+            line=dict(schema=3,arm=args.arm,model=args.model,host=args.host,suite=suite_name,mode='live' if args.live else 'offline',
                       attempts=actual,group=group,index=index,buyer=' / '.join(parts),reply=reply,source=source,
                       elapsed_ms=round((monotonic()-started)*1000),trace=trace)
             print(json.dumps(line,ensure_ascii=False),file=log,flush=True)
     case = DialogueTests()
     try:
         case.setUp()
+        case.enter_context(patch.dict(os.environ,NC_DIALOGUE_MODE=args.arm))
         case.enter_context(patch.object(nc_support,'complete',counted))
         case.form['test_buyers']=','.join(f'u{i}' for i in range(1,len(groups)+1))
         if args.live:
@@ -221,6 +265,25 @@ def main():
             response = case.client.post('/sales/memory',data=dict(_csrf=case.token,action='config',timeout=15,days=180,debug=1))
             if response.status_code != 303:
                 raise RuntimeError('临时调试未启用')
+        if args.arm=='B':
+            counts=Counter()
+            index=0
+            for group,chain in enumerate(groups,1):
+                turns=[]
+                for parts in chain:
+                    index+=1
+                    before=calls
+                    started=monotonic()
+                    question='，'.join(parts)
+                    answer,attempt=baseline(case.a,turns,question)
+                    source='generated' if answer else 'unavailable'
+                    counts[source]+=1
+                    record(answer,source,dict(drafts=[attempt],intent='isolated'))
+                    turns.append(dict(role='买家',text=question))
+                    if answer:
+                        turns.append(dict(role='卖家',text=answer))
+            print('仅隔离对照，无发送、无工具。',dict(counts),'调用尝试',calls)
+            return int(bool(failures) or (args.live and not counts['generated']))
         history = []
         def remote(method,path,body=None):
             result = case.remote(method,path,body)
@@ -244,7 +307,7 @@ def main():
                 before=calls
                 started=monotonic()
                 totals = case.step()
-                if (args.free or args.stress or args.semantic or args.round15=='s2') and index==total:
+                if (args.free or args.stress or args.semantic or args.round16 or args.round15=='s2') and index==total:
                     with case.a.monitor.db() as db:
                         state=db.execute('SELECT state FROM nc_service_chat WHERE shop=? AND chat=?',
                                          ('shop1',identity['chat_id'])).fetchone()
@@ -258,6 +321,11 @@ def main():
                 counts.update({k[9:]:v for k,v in totals.items() if k.startswith('dialogue_')})
                 diagnostic = (json.loads(case.config()['report']).get('diagnostics') or ['本地处理'])[-1]
                 print(' / '.join(parts), '→', case.sent[-1], '｜', diagnostic, flush=True)
+                if args.round16 and args.arm=='C':
+                    if (parts[-1] in ('不够一台','一共多少') and '01-26' not in case.sent[-1]
+                            or parts[-1]=='26号两台' and '不足' not in case.sent[-1]):
+                        failures.append((index,'指定日期丢失'))
+                        print('验收失败',index,'指定日期丢失')
                 if args.round15:
                     problem=regression_error(parts[-1],case.sent[-1])
                     if problem:
@@ -296,7 +364,7 @@ def main():
                 case.stamp += 1
                 history.append(dict(case.msg,direction='outgoing',status='sent',
                                     sent_at=case.stamp,content=case.sent[-1]))
-        if sum(counts.values()) != total-int(args.free or args.stress or args.semantic or args.round15=='s2'):
+        if sum(counts.values()) != total-int(args.free or args.stress or args.semantic or args.round16 or args.round15=='s2'):
             raise RuntimeError('回复来源计数与回放轮数不一致')
         print(f"共 {total} 轮，{len(case.sent)} 条回复，AI 生成 {counts['generated']}，AI 识别后 NC 核验 {counts['facts']}，"
               f"本地处理 {counts['local']}，本地回退 {counts['fallback']}。")
