@@ -132,6 +132,7 @@ def merge(a,old,messages,buyer,stamp,since,clear):
 
 def site_name(text):
     from tenant_portal import SITE_NAMES
+    text=re.sub(r'(?<=[一-龥])VIP(?![a-z])',' VIP',text,flags=re.I)
     for code,(cn,aliases) in SITE_NAMES.items():
         if any(re.search(r'(?<![a-z0-9])'+re.escape(a)+r'(?![a-z0-9])',text,re.I)
                for a in (code,cn,*aliases.split()) if a and a!='SSD'):
@@ -150,6 +151,8 @@ def membership(text,last):
             return '未开通'
     if re.search(r'(?:没开|没有|不是|没买|未开|非|没办|不算|没续)(?:通|过|了)?(?:馒头)?(?:VIP|会员)|(?:VIP|会员)(?:还?没开|过期|到期了|已过期)',t):
         return '未开通'
+    if re.fullmatch(r'我(?:是)?(?:馒头|猫站|MT|PTER)VIP',t):
+        return '已开通 VIP'
     if re.search(r'(?:我是|我有|已开|开通了|开了|买了|办了|就是|账号是|已经是)(?:馒头)?(?:VIP|会员)|(?:VIP|会员)(?:已开|开了|开通了)',t):
         return '已开通 VIP'
 

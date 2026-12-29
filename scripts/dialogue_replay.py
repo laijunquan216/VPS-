@@ -43,17 +43,31 @@ FREE = [
 ]
 
 
+STRESS = [
+    ['老板在不','想整台刷流的机子','馒头站的','会员开了好几年了','才这么几天啊','就不能给我个久点的吗'],
+    ['嗯','那个','盒子还有吗','能便宜点不','多送几天行不','算了算了，还是整一个'],
+    ['你这个跟别人家的有啥区别','120T够刷吗','对了猫站能用吗','回到刚才，多少钱来着'],
+    ['我要三台','那俩加一起多少银子','改两台吧','算了算了，还是整一个','一台多少钱'],
+    ['我馒头VIP','需要备案吗','有HR吗','我那个站到底行不行','我刚不是跟你说过了吗'],
+    ['不会弄你管不管','那我不开会员呢','暂时不买了'],
+]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--live', action='store_true', help='Use paid Cubence calls')
     parser.add_argument('--model', default='gpt-6.1-sol')
     parser.add_argument('--host', choices=['api-lb.cubence.ai','api.cubence.ai'], default='api-lb.cubence.ai')
     suite=parser.add_mutually_exclusive_group()
+    suite.add_argument('--stress',action='store_true',help='第十轮 29 句及连续转人工测试')
     suite.add_argument('--free',action='store_true',help='第九轮自由对话 A–F，含转人工停答')
     suite.add_argument('--extended', action='store_true', help='额外回放 9 组独立买家对话')
     parser.add_argument('--diagnostics', action='store_true', help='仅在临时测试库开启调试并打印脱敏草稿和耗时')
     args = parser.parse_args()
     groups=[QUESTIONS]
+    if args.stress:
+        groups=[[(q,) for q in chain] for chain in STRESS]
+        groups.append([('找 人 工','在吗'),('有货吗',)])
     if args.free:
         groups=[[(q,) for q in chain] for chain in FREE]
     if args.extended:
@@ -105,7 +119,7 @@ def main():
                     history.append(case.msg.copy())
                 case.incoming(parts[-1],**identity)
                 totals = case.step()
-                if args.free and index==total:
+                if (args.free or args.stress) and index==total:
                     with case.a.monitor.db() as db:
                         state=db.execute('SELECT state FROM nc_service_chat WHERE shop=? AND chat=?',
                                          ('shop1',identity['chat_id'])).fetchone()
@@ -132,7 +146,7 @@ def main():
                 case.stamp += 1
                 history.append(dict(case.msg,direction='outgoing',status='sent',
                                     sent_at=case.stamp,content=case.sent[-1]))
-        if sum(counts.values()) != total-int(args.free):
+        if sum(counts.values()) != total-int(args.free or args.stress):
             raise RuntimeError('回复来源计数与回放轮数不一致')
         print(f"共 {total} 轮，{len(case.sent)} 条回复，AI 生成 {counts['generated']}，AI 识别后 NC 核验 {counts['facts']}，"
               f"本地处理 {counts['local']}，本地回退 {counts['fallback']}。")

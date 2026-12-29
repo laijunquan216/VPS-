@@ -588,6 +588,20 @@ def renewal_dialog(panel, db, cfg, chat, buyer, q, messages, old, meaning=None):
     return dict(result('确认续租机器',f"服务器 #{o['server_id']} 当前到期时间为 {when(panel,o['ends'])}，续租 {cents/100:g} 元至 {end:%Y-%m-%d %H:%M}，确认续租吗？"),plan=plan)
 
 
+def requested_human(messages,buyer,since):
+    """Inspect the unread buyer burst, never replay a request already handled."""
+    for m in sorted(messages,key=lambda m:m['sent_at'],reverse=True):
+        if m['sent_at']<=since or m.get('direction')=='outgoing':
+            break
+        if (m.get('direction')=='incoming' and m.get('sender_id')==buyer
+                and m.get('status')=='received' and m.get('message_type')=='text'
+                and isinstance(m.get('content'),str)):
+            plain=re.sub(r'[\s，,。！!？?、·\u200b]+','',m['content'])
+            if re.search(r'人工|找老板|找卖家|找真人|转真人|换真人|真人客服|叫老板',plain):
+                return True
+    return False
+
+
 def handle(panel, db, cfg, yd, emit, path, candidate, since=0):
     shop = cfg['cookie_id']
     stamp, chat, item, buyer, selected, collecting = candidate
@@ -671,13 +685,16 @@ def handle(panel, db, cfg, yd, emit, path, candidate, since=0):
         claim('manual', '会话身份或商品已变更')
         emit('service_manual',item=digest(chat)[:16])
         return
+    original_question=q
+    if cfg.get('generative') and requested_human(messages,buyer,max(since,old['stamp'] if old else 0)):
+        # Route through the normal final session check and durable manual state.
+        q='转人工'
     dialog = cfg.get('confirm_renew') and cfg.get('auto_renew')
     pending = dialog and db.execute('''SELECT * FROM nc_intent WHERE shop=? AND buyer=?
         AND chat=? AND expires>?''',(shop,buyer,chat,int(nc_orders.clock(panel).timestamp()))).fetchone()
     plan = meaning = draft = None
     held_followup = (purchase and re.fullmatch(r'(?:怎么拍|怎么买|怎么付款|怎么下单|还在吗|还有效吗|还有货吗|锁定了吗)[？?]*',q)
                      and db.execute(nc_purchase.HELD,(shop,buyer,int(nc_orders.clock(panel).timestamp()))).fetchone())
-    original_question=q
     if (not pending and old and old['state']=='sent' and old['topic'].startswith('核对日期 ')
           and stamp-old['stamp']<=600000 and DATE_REPLY.fullmatch(q)):
         q=old['topic'].split()[1]+q

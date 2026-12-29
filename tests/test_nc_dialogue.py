@@ -79,7 +79,7 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
         with patch('nc_support.complete',return_value=None):
             for question,expected in [('有货吗','01-24'),('不满月啊','120T'),('有满月的吗？','01-26'),
                                       ('怎么交易？','拍当前商品'),('直接下单吗','01-26'),('好，先不要','需要'),
-                                      ('嗯','好的'),('没想好呢','你是想问')]:
+                                      ('嗯','好的'),('没想好呢','慢慢想')]:
                 self.incoming(question)
                 self.step()
                 self.assertIn(expected,self.sent[-1],question)
@@ -613,7 +613,7 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
         self.start()
         self.ask_trial('来两台')
         with patch('nc_support.complete',return_value=dict(intent='bundle_total',text='合起来 1 元。',units=9)) as model:
-            self.assertIn('144 元',self.ask_trial('那俩加一块要多少银子'))
+            self.assertIn('144 元',self.ask_trial('这两份合起来得花多少大洋'))
             self.assertEqual(model.call_count,1)
             model.return_value=dict(intent='bundle_dates',text='',dates=['07-15'])
             self.assertIn('01-24',self.ask_trial('这俩能用到一块儿吗'))
@@ -645,3 +645,63 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
         with patch('nc_support.complete') as model:
             self.assertIn('144 元',self.ask_trial('一共多少钱'))
             model.assert_not_called()
+
+    def test_r10_free_changes(self):
+        self.start()
+        with patch('nc_support.complete') as m:
+            self.assertIn('01-24',self.ask_trial('有货吗'))
+            self.assertIn('120T',self.ask_trial('才这么几天啊'))
+            self.assertIn('01-26',self.ask_trial('就不能给我个久点的吗'))
+            self.assertIn('不够',self.ask_trial('我要三台'))
+            self.assertIn('144 元',self.ask_trial('那俩加一起多少银子'))
+            self.assertIn('144 元',self.ask_trial('改两台吧'))
+            self.assertIn('01-24',self.ask_trial('算了算了，还是整一个'))
+            m.assert_not_called()
+
+    def test_r10_business(self):
+        self.start()
+        with patch('nc_support.complete',return_value=None):
+            for question,expected in [('想整台刷流的机子','哪个站'),('多送几天行不','重置日'),
+                                      ('能便宜点不','统一价'),('你这个跟别人家的有啥区别','预装')]:
+                self.assertIn(expected,self.ask_trial(question))
+        for text in ['这款不能再便宜了。','不能多送几天。','可以在闲鱼问我。发货后有图文教程。']:
+            self.assertIsNotNone(dialog.validate(dict(text=text)),text)
+        for text in ['不能优惠，但给你打折','能多送几天','在这里发给你教程','已付款']:
+            self.assertIsNone(dialog.validate(dict(text=text)),text)
+
+    def test_r10_handoff_burst(self):
+        self.start()
+        self.incoming('找 人 工')
+        first=self.msg.copy()
+        def remote(method,path,body=None):
+            result=self.remote(method,path,body)
+            if 'messages' in result:
+                result['messages'].append(first)
+            return result
+        self.api.side_effect=remote
+        with patch('nc_support.complete') as model:
+            self.incoming('在吗')
+            self.step()
+            self.assertEqual(self.chat()['state'],'manual')
+            self.incoming('有货吗')
+            self.step()
+            self.assertEqual(len(self.sent),1)
+            model.assert_not_called()
+
+    def test_r10_handoff_boundary(self):
+        import nc_assistant as a
+        msg=dict(self.msg,content='找人工',sent_at=5)
+        self.assertTrue(a.requested_human([msg],'u1',4))
+        self.assertFalse(a.requested_human([msg],'other',4))
+        self.assertFalse(a.requested_human([msg],'u1',5))
+        self.assertFalse(a.requested_human([msg,dict(msg,direction='outgoing',sent_at=6)],'u1',4))
+
+    def test_r10_without_prior_quote_or_model(self):
+        self.start()
+        with patch('nc_support.complete',return_value=None):
+            self.assertIn('01-24',self.ask_trial('才这么几天啊'))
+            self.assertIn('01-26',self.ask_trial('就不能给我个久点的吗'))
+            self.ask_trial('我馒头VIP')
+            self.assertIn('馒头',self.ask_trial('有HR吗'))
+            self.assertIn('已经开了 VIP',self.ask_trial('还记得我有没有开会员吗'))
+            self.assertIn('取决于',self.ask_trial('120T够刷吗'))
