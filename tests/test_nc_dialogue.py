@@ -494,3 +494,154 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
         self.assertEqual(dialog.product_answer(data,'spec','内存呢'),'16 GB 内存。')
         self.assertEqual(dialog.product_answer(data,'traffic','午夜就恢复吗'),data['traffic'])
         self.assertEqual(dialog.product_answer(data,'spec','带宽呢'),data['spec'])
+
+    def ask_trial(self,q):
+        size=len(self.sent)
+        self.incoming(q)
+        self.step()
+        self.assertEqual(len(self.sent),size+1,q)
+        self.assertEqual(self.chat()['state'],'sent',q)
+        return self.sent[-1]
+
+    def test_public_account_language_and_private_values(self):
+        import nc_assistant as a
+        for phrase in ('普通账号能刷吗','我的账号等级够吗','你的账号是 VIP 吗','账号权益看站内规则',
+                       '你刚才说你已经开通了馒头 VIP。','你开了会员，按会员账号的规则看。'):
+            self.assertTrue(dialog.clean_question(a,phrase),phrase)
+            self.assertIsNotNone(dialog.validate(dict(text=phrase)),phrase)
+        for phrase in ('账号是abc','我的账号：abc','馒头账号:hello','普通账号为 jack','普通账号密码',
+                       'VIP 账号 abc','账号等级看 test.example','会员账号 13800138000','站点账号叫test'):
+            self.assertFalse(dialog.clean_question(a,phrase),phrase)
+            self.assertIsNone(dialog.validate(dict(text=phrase)),phrase)
+        for phrase in ('已经给你开通了会员','已开通服务器','已经为你安排发货','已锁定'):
+            self.assertIsNone(dialog.validate(dict(text=phrase)),phrase)
+
+    def test_public_account_prose_reaches_buyer(self):
+        self.start()
+        reply='普通账号也得看站点对账号等级和盒子的要求。'
+        with patch('nc_support.complete',return_value=dict(text=reply)) as model:
+            self.assertEqual(self.ask_trial('普通账号能用吗'),reply)
+            self.assertEqual(model.call_count,1)
+            model.return_value=dict(text='你刚才说你已经开通了馒头 VIP。')
+            self.assertIn('开通',self.ask_trial('我是馒头 VIP'))
+            self.assertEqual(model.call_count,2)
+            self.assertIn(reply,str(model.call_args.args[2]['history']))
+
+    def test_memory_recall_without_model_and_no_hypothetical_flip(self):
+        self.start()
+        with patch('nc_support.complete',return_value=None):
+            self.ask_trial('我平时主要玩馒头')
+            self.ask_trial('我是 VIP')
+            self.ask_trial('之前用过别家的盒子')
+            self.ask_trial('有教程吗')
+            self.assertIn('馒头',self.ask_trial('刚才我说的那个站能用吗'))
+            self.assertIn('已经开了 VIP',self.ask_trial('还记得我有没有开会员吗'))
+            self.ask_trial('没开会员')
+            self.ask_trial('那我开了是不是就行了')
+            self.assertIn('还没开 VIP',self.ask_trial('还记得我有没有开会员吗'))
+            self.ask_trial('那猫站呢')
+            self.assertIn('不确定',self.ask_trial('还记得我有没有开会员吗'))
+
+    def test_short_then_insist(self):
+        self.start()
+        with patch('nc_support.complete') as model:
+            self.assertIn('72 元',self.ask_trial('多少钱'))
+            self.assertIn('01-24',self.ask_trial('能用到啥时候'))
+            short=self.ask_trial('这么短啊')
+            self.assertIn('120T 满流量',short)
+            self.assertNotIn('01-26',short)
+            self.assertIn('01-26',self.ask_trial('有没有再长一点的'))
+            model.assert_not_called()
+
+    def test_combination_total_change_back_to_one(self):
+        self.start()
+        with patch('nc_support.complete') as model:
+            self.assertIn('2 台',self.ask_trial('还有几台'))
+            first=self.ask_trial('我要两台')
+            for part in ('120T 满流量','01-24','01-26','144 元'):
+                self.assertIn(part,first)
+            self.assertIn('不一样',self.ask_trial('到期时间一样吗'))
+            self.assertIn('144 元',self.ask_trial('一共多少钱'))
+            self.assertIn('请勿下单',self.ask_trial('怎么拍'))
+            one=self.ask_trial('算了，先来一台吧')
+            self.assertIn('01-24',one)
+            self.assertNotIn('01-26',one)
+            self.assertIn('72 元',self.ask_trial('多少钱'))
+            model.assert_not_called()
+        with self.a.monitor.db() as db:
+            for table in ('nc_orders','nc_purchase_hold','nc_purchase_prompt'):
+                self.assertEqual(db.execute('SELECT count(*) FROM '+table).fetchone()[0],0)
+
+    def test_same_date_and_stock_change_since_quote(self):
+        self.start()
+        with self.a.monitor.db() as db:
+            db.execute('UPDATE servers SET reset_day=24')
+        self.assertIn('144 元',self.ask_trial('来2台'))
+        self.assertTrue(self.ask_trial('两台到期时间一样吗').startswith('一样'))
+        with self.a.monitor.db() as db:
+            db.execute('UPDATE servers SET reset_day=26 WHERE id=2')
+        updated=self.ask_trial('总价呢')
+        self.assertIn('变化',updated)
+        self.assertNotIn('144',updated)
+        self.assertNotIn('01-26',updated)
+        self.assertIn('不够',self.ask_trial('要三台'))
+
+    def test_quote_expiry_and_cancel(self):
+        self.start()
+        self.ask_trial('两台')
+        self.now+=base.timedelta(minutes=16)
+        self.stamp=int(self.now.timestamp()*1000)
+        self.assertIn('过期',self.ask_trial('一共多少钱'))
+        self.ask_trial('要两台')
+        self.ask_trial('算了')
+        self.assertIn('72 元',self.ask_trial('多少钱'))
+
+    def test_quote_context_and_privacy(self):
+        self.form['test_buyers']='u1,u2'
+        self.start()
+        self.ask_trial('要两台')
+        with patch('nc_support.complete',return_value=dict(text='可以预装。')) as model:
+            self.ask_trial('能预装吗')
+            payload=model.call_args.args[2]
+            self.assertIn('14400',str(payload['summary']))
+            self.assertNotIn('/stock/',str(payload))
+            self.incoming('能预装吗',buyer_user_id='u2',peer_user_id='u2',chat_id='else')
+            self.step()
+            self.assertNotIn('14400',str(model.call_args.args[2]['summary']))
+
+    def test_model_may_route_quote_but_cannot_supply_values(self):
+        self.start()
+        self.ask_trial('来两台')
+        with patch('nc_support.complete',return_value=dict(intent='bundle_total',text='合起来 1 元。',units=9)) as model:
+            self.assertIn('144 元',self.ask_trial('那俩加一块要多少银子'))
+            self.assertEqual(model.call_count,1)
+            model.return_value=dict(intent='bundle_dates',text='',dates=['07-15'])
+            self.assertIn('01-24',self.ask_trial('这俩能用到一块儿吗'))
+        page=self.client.get('/sales/memory?id='+str(self.chat()['id']))
+        self.assertEqual(page.status_code,200)
+        self.assertIn('144.00 元',page.get_data(as_text=True))
+        self.assertIn('01-26',page.get_data(as_text=True))
+
+    def test_unclear_quantity_daily_price_and_no_quota_claim(self):
+        self.start()
+        self.assertIn('几台',self.ask_trial('来两台还是三台'))
+        with self.a.monitor.db() as db:
+            db.execute('DELETE FROM nc_full_sample WHERE sid=1')
+        self.assertNotIn('满流量',self.ask_trial('想买两台'))
+        with self.a.monitor.db() as db:
+            db.execute("UPDATE server_groups SET name='VPS1000 G12' WHERE id=1")
+        self.assertIn('20 天起租',self.ask_trial('想买两台'))
+
+    def test_fragmented_count_and_total(self):
+        self.start()
+        self.incoming('我想要两台')
+        first=self.msg.copy()
+        def remote(method,path,body=None):
+            result=self.remote(method,path,body)
+            if 'messages' in result:
+                result['messages'].append(first)
+            return result
+        self.api.side_effect=remote
+        with patch('nc_support.complete') as model:
+            self.assertIn('144 元',self.ask_trial('一共多少钱'))
+            model.assert_not_called()

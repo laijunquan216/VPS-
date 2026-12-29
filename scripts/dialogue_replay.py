@@ -1,4 +1,4 @@
-"""Replay sanitized round-six prompts with a real model and a fake shop."""
+"""Replay sanitized prompts against a fake shop. Live model calls are opt-in."""
 import argparse
 from collections import Counter
 import getpass
@@ -33,15 +33,29 @@ EXTRA = [
 ]
 
 
+FREE = [
+    ['老板在吗','想搞个盒子','刷馒头的','开了','多少钱','能用到啥时候','这么短啊','有没有再长一点的','行吧，考虑下'],
+    ['我第一次玩这个','啥都不会','买来就能用吗','我只有馒头','没开会员','那我开了是不是就行了','后面不会用怎么办'],
+    ['德国的吗','几核','内存呢','盘呢','带宽呢','上下行怎么算','跑完还能跑吗'],
+    ['还有几台','我要两台','到期时间一样吗','一共多少钱','算了，先来一台吧'],
+    ['我平时主要玩馒头','我是 VIP','之前用过别家的盒子','你这个什么配置','有教程吗','刚才我说的那个站能用吗','还记得我有没有开会员吗'],
+    ['我再看看','暂时不买了','找老板','人工客服'],
+]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--live', action='store_true', help='Use paid Cubence calls')
     parser.add_argument('--model', default='gpt-6.1-sol')
     parser.add_argument('--host', choices=['api-lb.cubence.ai','api.cubence.ai'], default='api-lb.cubence.ai')
-    parser.add_argument('--extended', action='store_true', help='额外回放 9 组独立买家对话')
+    suite=parser.add_mutually_exclusive_group()
+    suite.add_argument('--free',action='store_true',help='第九轮自由对话 A–F，含转人工停答')
+    suite.add_argument('--extended', action='store_true', help='额外回放 9 组独立买家对话')
     parser.add_argument('--diagnostics', action='store_true', help='仅在临时测试库开启调试并打印脱敏草稿和耗时')
     args = parser.parse_args()
     groups=[QUESTIONS]
+    if args.free:
+        groups=[[(q,) for q in chain] for chain in FREE]
     if args.extended:
         groups.extend([[(q,) for q in chain] for chain in EXTRA])
     total=sum(map(len,groups))
@@ -91,6 +105,14 @@ def main():
                     history.append(case.msg.copy())
                 case.incoming(parts[-1],**identity)
                 totals = case.step()
+                if args.free and index==total:
+                    with case.a.monitor.db() as db:
+                        state=db.execute('SELECT state FROM nc_service_chat WHERE shop=? AND chat=?',
+                                         ('shop1',identity['chat_id'])).fetchone()
+                    if len(case.sent)!=index-1 or not state or state['state']!='manual':
+                        raise RuntimeError('人工接管后的停答验证失败')
+                    print(parts[-1],'→ 已转人工，保持停答')
+                    continue
                 if len(case.sent) != index:
                     raise RuntimeError('模拟会话缺少回复或出现重复发送')
                 counts.update({k[9:]:v for k,v in totals.items() if k.startswith('dialogue_')})
@@ -110,9 +132,9 @@ def main():
                 case.stamp += 1
                 history.append(dict(case.msg,direction='outgoing',status='sent',
                                     sent_at=case.stamp,content=case.sent[-1]))
-        if sum(counts.values()) != total:
+        if sum(counts.values()) != total-int(args.free):
             raise RuntimeError('回复来源计数与回放轮数不一致')
-        print(f"共 {total} 轮，AI 生成 {counts['generated']}，AI 识别后 NC 核验 {counts['facts']}，"
+        print(f"共 {total} 轮，{len(case.sent)} 条回复，AI 生成 {counts['generated']}，AI 识别后 NC 核验 {counts['facts']}，"
               f"本地处理 {counts['local']}，本地回退 {counts['fallback']}。")
         if args.diagnostics:
             print('记录到的模型尝试次数',attempts,'，请逐条核对事实和语气。')

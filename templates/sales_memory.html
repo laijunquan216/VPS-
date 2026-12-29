@@ -26,7 +26,14 @@
 {% set profile=data.get('profile',{}) %}
 {% for k,v in profile.items() if k!='manual' %}<span>{{ k }} · {{ v }}　</span>{% endfor %}
 {% set summary=data.get('summary',{}) %}
-<p>最近主题 · {{ summary.get('topic','暂无') }}　关注 · {{ summary.get('concerns',[])|join('、') or '暂无' }}　最近档期 · {{ date(summary.slot.split('/')[-1]|int * 1000) if summary.slot else '暂无' }}（仅供核对，未锁定）</p>
+<p>最近主题 · {{ summary.get('topic','暂无') }}　关注 · {{ summary.get('concerns',[])|join('、') or '暂无' }}</p>
+{% set quote=summary.get('bundle') %}
+{% if quote %}
+<p>上次询价 · {{ quote.units }} 台，每台 {{ '%.2f'|format(quote.cents/100) }} 元，合计 {{ '%.2f'|format(quote.units*quote.cents/100) }} 元（历史报价，未锁定）<br>
+{% for sku,n in quote.slots %}{{ n }} 台至 {{ date(sku.split('/')[-1]|int * 1000) }}{% if not loop.last %}，{% endif %}{% endfor %}</p>
+{% else %}
+<p>最近档期 · {{ date(summary.slot.split('/')[-1]|int * 1000) if summary.slot else '暂无' }}（仅供核对，未锁定）</p>
+{% endif %}
 <form method="post">{{ csrf_input() }}<input type="hidden" name="rev" value="{{ row.revision }}">
 <label>商家修正与备注<textarea rows="3" name="note" maxlength="500" placeholder="仅填写非敏感偏好，如馒头 VIP，新手，需要预装。">{{ profile.get('manual','') }}</textarea></label>
 <p>保存后以备注替代自动档案，留空恢复自动提取。备注会随对话提供给模型。清除同时移除当前档案、摘要、调试和本地历史，不删除交易记录、已保存案例或 Ydisks 消息。</p>

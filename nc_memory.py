@@ -21,6 +21,21 @@ CONTACT = re.compile(r'https?[:/]|www\.|://|@|(?:[a-z0-9-]+\.)+[a-z]{2,}|'
                      r'(?:\d[-()]*){7,}|[\u200b-\u200f\u202a-\u202e\u2060-\u206f]',re.I)
 
 
+# Preserve the original wording for the model and for display. Only treat
+# generic account terminology as public when matching identity filters.
+ACCOUNT = r'[账帐][号户]'
+PUBLIC_ACCOUNT = re.compile(
+    rf'(?:我的)?{ACCOUNT}(?=\s*(?:的)?(?:当前|实际|目前|现有)?(?:等级|级别|类型|权益|权限|限制|要求|规则|能不能用|能用吗|能刷吗|是否|是不是|(?:有没有|已|未|没|需要)?开通?了?\s*(?:会员|VIP)|是\s*(?:普通|会员|VIP)))'
+    rf'|(?:我的)?(?:普通|会员|VIP|新手|非会员|站点|本站|站内|馒头|PT)\s*{ACCOUNT}'
+    r'(?!\s*(?:[:=：]|[a-z0-9_-]|是(?!普通|会员|VIP)|叫|为|发给|发我))',re.I)
+
+
+def public_terms(text):
+    if re.search(r'(?:提供|告诉我|发我|发送|交出|给我|晒出).{0,8}'+ACCOUNT+'|'+ACCOUNT+'(?:告诉|提供|发|给|和密码)',text):
+        return text
+    return PUBLIC_ACCOUNT.sub('用户',re.sub(r'我的(?=会员(?:等级|权益|状态|类型)|VIP(?:等级|权益|状态|类型))', '我这边的',text,flags=re.I))
+
+
 def privacy_reason(text,contacts_only=False,*,private=True):
     normalized=unicodedata.normalize('NFKC',text)
     normalized=re.sub(r'20\d\d-\d\d-\d\d \d\d:\d\d','日期',normalized)
@@ -36,7 +51,7 @@ def privacy_reason(text,contacts_only=False,*,private=True):
         return ''
     if nc_support.CREDENTIAL.search(normalized):
         return '疑似凭据或敏感号码'
-    if private and re.search('邮箱|身份证|手机号|我叫|姓名|电话|住址|订单号|账号|[a-z0-9_-]{16,}',normalized,re.I):
+    if private and re.search(r'邮箱|身份证|手机号|我叫|姓名|电话|住址|订单号|[账帐][号户]|[a-z0-9_-]{16,}',public_terms(normalized),re.I):
         return '涉及身份字段或长标识'
     return ''
 
@@ -123,6 +138,22 @@ def site_name(text):
             return cn or code
 
 
+def membership(text,last):
+    """Only a buyer statement or a direct answer updates the current site's VIP status."""
+    t=re.sub(r'\s+', '', text.upper()).strip('。！!，,')
+    if re.search(r'[?？吗么]|如果|要是|假如|以后|打算|准备|是不是|有没有|能不能|开没开|记得|之前|以前|要不要|想开|需要|等我',t):
+        return
+    if re.search(r'(?:开|有|是).{0,5}(?:VIP|会员)|(?:会员|VIP).{0,4}(?:开|有)',last,re.I) and re.search(r'[?？吗么]|有没有|开没开|是否',last):
+        if re.fullmatch('(?:开了|有|是|是的|嗯|对|开通了|已经开了)[呢啊]?',t):
+            return '已开通 VIP'
+        if re.fullmatch('(?:还?没开|没有|没开通|不是|没买)[呢啊]?',t):
+            return '未开通'
+    if re.search(r'(?:没开|没有|不是|没买|未开|非|没办|不算|没续)(?:通|过|了)?(?:馒头)?(?:VIP|会员)|(?:VIP|会员)(?:还?没开|过期|到期了|已过期)',t):
+        return '未开通'
+    if re.search(r'(?:我是|我有|已开|开通了|开了|买了|办了|就是|账号是|已经是)(?:馒头)?(?:VIP|会员)|(?:VIP|会员)(?:已开|开了|开通了)',t):
+        return '已开通 VIP'
+
+
 def learn(turns,profile):
     facts=dict(profile)
     if 'manual' in facts:
@@ -135,11 +166,9 @@ def learn(turns,profile):
             if site and site!=facts.get('站点'):
                 facts['站点']=site
                 facts.pop('会员',None)
-            if 'VIP' in text.upper() or ('VIP' in last.upper() and re.fullmatch('(?:开了|没开|有|没有|是|是的|嗯|对|没开通|开通了)[呢啊。！!]*',text)):
-                if re.search('没开|没有|不是|没买|过期|未开',text) and not re.search('吗|如果|要是|？|\\?',text):
-                    facts['会员']='未开通'
-                elif not re.search('吗|如果|要是|？|\\?',text) and re.search('开了|开通了|已开|有|是|买了|^嗯|^对',text):
-                    facts['会员']='已开通 VIP'
+            status=membership(text,last)
+            if status and facts.get('站点'):
+                facts['会员']=status
             if re.search('新手|没用过|小白|不会用|没试过',text):
                 facts['经验']='新手'
             if re.search('不是新手|用过很多|很熟悉|已经会了',text):
@@ -157,8 +186,13 @@ def remember(panel,db,key,stamp,plan,draft,sent_ts):
         recent.append(dict(role='卖家',ts=sent_ts,text=draft['text'][:300]))
     put(panel,db,key,'recent',stamp,recent[-60:])
     summary=current.get('summary',{})
-    if draft.get('offer') and draft['offer'][0]:
-        summary['slot']=draft['offer'][0]
+    if draft.get('offer'):
+        summary.pop('bundle',None)
+        summary.pop('slot',None)
+        if draft.get('bundle'):
+            summary['bundle']=draft['bundle']
+        elif draft['offer'][0]:
+            summary['slot']=draft['offer'][0]
     concerns=list(dict.fromkeys(summary.get('concerns',[])+plan['concerns']))
     summary.update(topic=draft['topic'],progress=plan['intent'],concerns=concerns)
     put(panel,db,key,'summary',stamp,summary)
