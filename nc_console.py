@@ -10,6 +10,8 @@ from urllib.parse import urlsplit
 
 from flask import flash, jsonify, redirect, render_template, request, url_for
 
+import nc_dialogue
+import nc_support
 import nc_purchase
 import nc_ops
 import nc_renewal
@@ -157,6 +159,18 @@ def parse(form, old, choices, now):
     if flags['manage_dates']:
         require(settings['calendars'], '请先绑定至少一个动态档期分组。')
     Bridge(dict(settings, cookie_id=shop or 'demo', since=now.isoformat()), None, None)
+    if form.get('test_buyers','').strip():
+        require(form.get('generative')=='1', '填写买家 ID 后必须启用限定测试。切回普通客服请先清空测试名单。')
+    if form.get('generative') == '1':
+        buyers = list(dict.fromkeys(re.split(r'[,，\s]+',form.get('test_buyers','').strip())))
+        require(1 <= len(buyers) <= 10 and all(re.fullmatch(r'[0-9a-zA-Z_-]{1,64}',b)
+                and b != shop for b in buyers), '请填写 1 至 10 个测试买家 ID。')
+        require(len(settings['bindings'])==1 and not settings['calendars']
+                and settings['bindings'][0]['sku'].startswith('p:'), '生成式测试仅支持一个普通账号现货商品。')
+        require(settings['assistant'] and not settings['service_model'] and not any(flags.values())
+                and not settings['auto_renew'] and not settings['expiry_alert'],
+                '生成式测试需勾选客服自动回复，并关闭旧 AI 辅助、库存、接单、续租与提醒。')
+        settings.update(generative=True, test_buyers=buyers)
     return settings, token
 
 
@@ -170,6 +184,11 @@ def ready(panel, db, cfg, secret, now, items):
     if cfg['flags']['process_orders']:
         require(db.execute("""SELECT 1 FROM global_config WHERE notify_email_enabled=1
                           AND trim(smtp_host)<>'' AND trim(smtp_from)<>''""").fetchone(), '请先配置并开启邮件通知。')
+    if cfg.get('generative'):
+        require(nc_dialogue.product(panel,db,cfg['bindings']),
+                '请在 AI 知识中心启用与绑定机型同名的商品资料。')
+        require(cfg.get('test_buyers') and nc_support.settings(panel)['enabled'],
+                '请先配置并启用模型、设置测试买家。')
     # Refuse duplicate calendar dates before live work starts.
     check = Bridge(dict(cfg, since=now.isoformat()), None, None)
     for item, c in check.calendars.items():
@@ -240,6 +259,11 @@ def tick(panel):
                 active(db, rev)
                 nonlocal online
                 try:
+                    if cfg.get('generative') and method != 'GET':
+                        require(method == 'POST' and path == '/chat/messages' and data
+                            and data.get('account_id') == shop
+                            and data.get('peer_user_id') in cfg.get('test_buyers', [])
+                            and data.get('item_id') == cfg['bindings'][0]['item_id'], 'check_session')
                     response = remote(method, path, data)
                 except Exception:
                     online = False

@@ -149,7 +149,7 @@ PYTHON
 "$VENV_PY" -B "$MAINT" check "$APP_DIR"
 mkdir -p "$APP_DIR/guide_images"
 cp -f guide_images/*.webp "$APP_DIR/guide_images/"
-cp -f app.py tenant_portal.py tenant_guides.py pt_sites.json delivery_template.py monitor_tasks.py monitor_deploy.py monitor_remote.py nc_sales.py nc_knowledge.py nc_support.py nc_orders.py nc_delivery.py nc_ydisks.py nc_console.py nc_assistant.py nc_ops.py nc_renewal.py nc_purchase.py ydisks_bridge.py ydisks_sandbox.py requirements.txt "$APP_DIR"/
+cp -f app.py tenant_portal.py tenant_guides.py pt_sites.json delivery_template.py monitor_tasks.py monitor_deploy.py monitor_remote.py nc_sales.py nc_knowledge.py nc_dialogue.py nc_support.py nc_orders.py nc_delivery.py nc_ydisks.py nc_console.py nc_assistant.py nc_ops.py nc_renewal.py nc_purchase.py ydisks_bridge.py ydisks_sandbox.py requirements.txt "$APP_DIR"/
 mkdir -p "$APP_DIR/templates" "$APP_DIR/static"
 cp -f templates/*.html "$APP_DIR/templates/"
 cp -f static/style.css static/monitor.js static/tenant.css static/tenant.js "$APP_DIR/static/"

@@ -1,4 +1,4 @@
-"""Bound-listing customer support. Model selects topics only. No fulfilment writes."""
+"""Bound-listing customer support. Optional scoped generative trial. No fulfilment writes."""
 from collections import Counter
 from contextlib import closing
 from datetime import datetime, timedelta
@@ -9,6 +9,7 @@ from urllib.parse import urlencode
 
 from flask import abort, flash, redirect, render_template, request, url_for
 
+import nc_dialogue
 import nc_orders
 import nc_purchase
 import nc_renewal
@@ -474,6 +475,8 @@ def poll(panel, db, ledger, cfg, started, yd, emit):
     candidates = []
     for s in sessions:
         item, chat, buyer = s.get('role_item_id'), s.get('chat_id'), s.get('buyer_user_id')
+        if cfg.get('generative') and buyer not in cfg.get('test_buyers', []):
+            continue
         stamp = s.get('last_message_at')
         renew_item = cfg.get('confirm_renew') and any(
             v['item_id']==item for v in cfg.get('renewals',{}).values())
@@ -495,7 +498,7 @@ def poll(panel, db, ledger, cfg, started, yd, emit):
         if time.monotonic() > deadline:
             break
         try:
-            handle(panel, db, cfg, yd, emit, path, candidate)
+            handle(panel, db, cfg, yd, emit, path, candidate, since)
         except (Hold, OSError, ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
             if isinstance(exc, Hold) and str(exc) == 'paused':
                 raise
@@ -581,7 +584,7 @@ def renewal_dialog(panel, db, cfg, chat, buyer, q, messages, old, meaning=None):
     return dict(result('确认续租机器',f"服务器 #{o['server_id']} 当前到期时间为 {when(panel,o['ends'])}，续租 {cents/100:g} 元至 {end:%Y-%m-%d %H:%M}，确认续租吗？"),plan=plan)
 
 
-def handle(panel, db, cfg, yd, emit, path, candidate):
+def handle(panel, db, cfg, yd, emit, path, candidate, since=0):
     shop = cfg['cookie_id']
     stamp, chat, item, buyer, selected, collecting = candidate
     for value in (chat, item, buyer):
@@ -664,7 +667,7 @@ def handle(panel, db, cfg, yd, emit, path, candidate):
     dialog = cfg.get('confirm_renew') and cfg.get('auto_renew')
     pending = dialog and db.execute('''SELECT * FROM nc_intent WHERE shop=? AND buyer=?
         AND chat=? AND expires>?''',(shop,buyer,chat,int(nc_orders.clock(panel).timestamp()))).fetchone()
-    meaning = draft = None
+    plan = meaning = draft = None
     held_followup = (purchase and re.fullmatch(r'(?:怎么拍|怎么买|怎么付款|怎么下单|还在吗|还有效吗|还有货吗|锁定了吗)[？?]*',q)
                      and db.execute(nc_purchase.HELD,(shop,buyer,int(nc_orders.clock(panel).timestamp()))).fetchone())
     original_question=q
@@ -680,14 +683,17 @@ def handle(panel, db, cfg, yd, emit, path, candidate):
              ('普通账号现货','现货已锁定','重新询价','档期已变化'))):
         draft = dict(result('购买确认','核对现货'),checkout=True)
     elif (not pending and old and old['state']=='sent' and old['topic']=='普通账号现货'
-            and YES.fullmatch(q) and any(b.get('sku','').startswith('p:') for b in listings(cfg,item))
+            and not cfg.get('generative') and YES.fullmatch(q) and any(b.get('sku','').startswith('p:') for b in listings(cfg,item))
             and db.execute('''SELECT 1 FROM nc_offer WHERE shop=? AND item=? AND buyer=?
                             AND sku!='' AND updated>=?''',(shop,item,digest(buyer),
                             int(nc_orders.clock(panel).timestamp())-900)).fetchone()):
         # Keep the original q for the final remote session check.
         draft = result('普通账号现货','重新核对档期',engine='guide')
     elif not pending and not (dialog and re.search('续租|续费|续一个月',q)):
-        draft = reply(panel, db, cfg, item, q, buyer, allow_model=cfg.get('service_model', False))
+        if cfg.get('generative'):
+            plan = nc_dialogue.prepare(panel,db,cfg,item,q,buyer,messages,stamp,since)
+        if not plan:
+            draft = reply(panel, db, cfg, item, q, buyer, allow_model=cfg.get('service_model', False))
     elif (pending and pending['oid'] and not pending['accepted'] and cfg.get('service_model')
           and not YES.fullmatch(q) and not nc_sales.private(q) and not SECRET.search(q)
           and not ESCALATE.search(q) and re.fullmatch(r'[一-龥，。！？ ]{2,40}',q)):
@@ -701,13 +707,15 @@ def handle(panel, db, cfg, yd, emit, path, candidate):
             and again[0]['last_message'].strip() == original_question):
         claim('skipped', '会话已更新或被接管')
         return
-    if draft is None:
+    if plan:
+        draft = nc_dialogue.render(panel,db,cfg,item,q,buyer,plan)
+    elif draft is None:
         draft = renewal_dialog(panel,db,cfg,chat,buyer,q,messages,old,meaning)
         if draft:
             draft = checked(draft)
         else:
             draft = reply(panel, db, cfg, item, q, buyer)
-    if draft['topic'] in ('可售库存', '购买指引', '本人租期', '邮件已提交', '发货进度', '普通账号现货'):
+    if not plan and draft['topic'] in ('可售库存', '购买指引', '本人租期', '邮件已提交', '发货进度', '普通账号现货'):
         # The platform read and optional model call may span a sale or a cancellation.
         if draft.get('engine') == 'guide':
             draft = checked(stock(panel,db,cfg,item,q,nc_orders.clock(panel),True,buyer))
@@ -717,6 +725,10 @@ def handle(panel, db, cfg, yd, emit, path, candidate):
             draft = checked(draft)
         else:
             draft = reply(panel, db, cfg, item, q, buyer)
+    if cfg.get('generative'):
+        if '直接拍当前商品' in draft['text']:
+            draft['text']='当前仅测试客服，请勿下单。'
+        emit('dialogue_' + draft['engine'])
     version = panel.nc_console.state(db)['rev']
     rev = claim('sending', draft['topic'])
     if rev is None:
@@ -771,7 +783,13 @@ def install(panel):
                     question = request.form.get('question', '').strip()
                     if not 0 < len(question) <= 300 or (items and item not in items):
                         abort(400)
-                    preview = reply(panel, db, cfg, item, question, allow_model=request.form.get('model') == '1')
+                    generate = request.form.get('generate') == '1'
+                    plan = nc_dialogue.prepare(panel,db,cfg,item,question,None,[],0,0) if generate else None
+                    if plan:
+                        preview = nc_dialogue.render(panel,db,cfg,item,question,None,plan)
+                    else:
+                        preview = reply(panel, db, cfg, item, question,
+                                        allow_model=not generate and request.form.get('model') == '1')
                 elif action in ('take', 'resume'):
                     state, topic = ('manual', '卖家接管') if action == 'take' else ('ready', '已恢复')
                     ts = int(nc_orders.clock(panel).timestamp()*1000)

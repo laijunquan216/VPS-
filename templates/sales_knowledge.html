@@ -49,7 +49,7 @@
 </style>
 <section id="kb">
   <div class="row apart"><h1>AI 知识中心</h1><div class="row"><a href="{{ url_for('sales_settings') }}">问答与接入设置</a><a href="{{ url_for('sales_desk') }}">销售与客服</a></div></div>
-  <p>V1.18 · 本地资料与预览{% if revision %} · 修订 {{ revision }}{% else %} · 内置初稿{% endif %}。不会改变在线回复、真实售价或库存。请勿填写客户资料和凭据。</p>
+  <p>V1.19 · 生成式客服资料{% if revision %} · 修订 {{ revision }}{% else %} · 内置初稿{% endif %}。已纳入的资料可用于生成式客服。保存不修改售价或库存。请勿填写客户资料和凭据。</p>
   <nav class="row">{% for tab,name in tabs.items() %}<a href="{{ url_for('sales_knowledge',tab=tab) }}" {% if kind==tab %}aria-current="page"{% endif %}>{{ name }}</a>{% endfor %}</nav>
   {% if kind=='preview' %}
   <div class="cols">

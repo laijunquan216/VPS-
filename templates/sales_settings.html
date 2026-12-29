@@ -65,7 +65,7 @@
           {{ csrf_input() }}
           <label>模型名称<input name="model" value="{{ cfg.model }}" maxlength="120" required placeholder="填写服务商提供的模型 ID"></label>
           <label>模型 API Key<input type="password" name="secret" autocomplete="new-password" maxlength="1024" placeholder="{{ '留空保留原密钥' if cfg.configured else '填写模型服务密钥' }}"></label>
-          <label class="inline"><input type="checkbox" name="enabled" value="1" {% if cfg.enabled %}checked{% endif %}>启用 AI 辅助匹配</label>
+          <label class="inline"><input type="checkbox" name="enabled" value="1" {% if cfg.enabled %}checked{% endif %}>启用模型服务（含原有辅助匹配）</label>
           <div class="row">
             <button name="action" value="model">保存设置</button>
             {% if cfg.configured %}<button class="secondary" name="action" value="test" formnovalidate>测试已保存配置</button>{% endif %}
@@ -76,7 +76,8 @@
       <section class="panel">
         <h2>客服如何回答</h2>
         <p>库存、价格、站点和已匹配的问答优先在面板查询。个人订单、租期和密码等问题交给人工核对。</p>
-        <p>开启后，无法直接匹配的问题会连同候选标题发给模型。模型只选资料，回复使用对应的标准答案、教程原文或即时库存。请勿在问题或标题中填写隐私和凭据。</p>
+        <p>旧版辅助识别中，无法直接匹配的问题会连同候选标题发给模型。模型只选资料，回复使用对应的标准答案、教程原文或即时库存。请勿在问题或标题中填写隐私和凭据。</p>
+        <p>生成式客服需单独在自动销售中开启，仅限指定买家。先在 <a href="{{ url_for('sales_assistant') }}">AI 智能客服</a> 勾选生成式预览，确认模型支持 JSON。启用服务后，现有客服草稿也可能调用模型。</p>
         <p>先保存配置，再测试连接。即使开关关闭，点击测试也会向模型发送一次固定的库存问题，可能产生费用。</p>
         <a href="{{ url_for('sales_desk') }}">试一条客户咨询 →</a>
       </section>

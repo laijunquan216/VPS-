@@ -157,6 +157,10 @@
             <input type="checkbox" role="switch" form="settings" name="assistant" value="1" {% if cfg.get('assistant') %}checked{% endif %}></label>
           <label class="inline"><span>AI 辅助识别<small>本地未命中时，向已启用的模型发送通过筛查的问句和候选标题。仅用于选择答案。</small></span>
             <input type="checkbox" role="switch" form="settings" name="service_model" value="1" {% if cfg.get('service_model') %}checked{% endif %}></label>
+          <label class="inline"><span>生成式客服 · 限定测试<small>仅绑定一个普通账号现货商品。开启客服自动回复，关闭旧 AI 辅助、交易和库存自动化。</small></span>
+            <input type="checkbox" role="switch" form="settings" name="generative" value="1" {% if cfg.get('generative') %}checked{% endif %}></label>
+          <label>测试买家 ID<input form="settings" name="test_buyers" maxlength="660" value="{{ cfg.get('test_buyers',[])|join(', ') }}" placeholder="最多 10 个，以英文逗号分隔"></label>
+          <p>仅在限定测试中生效。将向所选模型发送筛查后的问题、最近最多 8 条对话、商品知识和可售摘要，可能产生费用。勿使用真实客户隐私。<a href="{{ url_for('sales_settings',tab='ai') }}">模型设置</a></p>
         </fieldset>
         {% if not running %}
           <button form="settings" disabled id="save" class="wide">保存配置</button>
@@ -168,7 +172,8 @@
         {% if running %}
           <form method="post">{{ csrf_input() }}<button name="action" value="pause" class="wide">暂停联动</button></form>
         {% else %}
-          <p class="hint">开启后按保存的设置处理新订单和真实库存。{% if cfg.get("assistant") %}已选客服自动回复，将向真实买家发送消息。{% endif %}每轮依次检查一件商品的库存，同一商品的规格一起处理。请先停用旧适配器和重复发货规则。档期增删和闲鱼确认需配套 Ydisks 补丁。</p>
+          {% if cfg.get('generative') %}<p class="hint">仅向已保存的 {{ cfg.test_buyers|length }} 个测试买家发送真实客服消息。请先关闭 Ydisks 其他机器人。</p>{% else %}
+          <p class="hint">开启后按保存的设置处理新订单和真实库存。{% if cfg.get("assistant") %}已选客服自动回复，将向真实买家发送消息。{% endif %}每轮依次检查一件商品的库存，同一商品的规格一起处理。请先停用旧适配器和重复发货规则。档期增删和闲鱼确认需配套 Ydisks 补丁。</p>{% endif %}
           <form method="post">{{ csrf_input() }}<input type="hidden" name="rev" value="{{ rev }}">
             <label class="inline">确认使用已保存的配置<input type="checkbox" name="confirm" value="yes" required></label>
             <button name="action" value="activate" class="wide secondary" {% if not saved or not rows %}disabled{% endif %}>启用真实联动</button>
@@ -177,7 +182,7 @@
         {% if summary %}
           <div class="hint"><b>{{ summary.stamp }} · {{ '需要核对' if summary.errors or summary.notes else '巡检完成' }}</b>
           {% if summary.turn %}<p>本轮商品 {{ summary.turn.item }}（{{ summary.turn.position }}/{{ summary.turn.total }}）</p>{% endif %}
-          {% for k,t in [('renewed','成功续租'),('email_submitted','邮箱提交'),('platform_confirmed','确认发货'),('stock_updated','库存调整'),('dates_updated','档期提交'),('dates_verified','档期核实'),('service_sent','客服已回复'),('service_manual','转人工'),('service_uncertain','客服发送待核实')] %}
+          {% for k,t in [('renewed','成功续租'),('email_submitted','邮箱提交'),('platform_confirmed','确认发货'),('stock_updated','库存调整'),('dates_updated','档期提交'),('dates_verified','档期核实'),('dialogue_generated','采用模型草稿'),('dialogue_fallback','模型回退'),('dialogue_local','本地客服草稿'),('service_sent','客服已回复'),('service_manual','转人工'),('service_uncertain','客服发送待核实')] %}
             {% if summary.totals.get(k) %}<p>{{ t }} {{ summary.totals[k] }} 次</p>{% endif %}
           {% endfor %}
           {% for note in summary.notes %}<p class="warn">{{ note }}</p>{% endfor %}</div>

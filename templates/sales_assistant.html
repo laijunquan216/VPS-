@@ -49,10 +49,12 @@
         <label>买家问题<textarea name="question" id="question" maxlength="300" required placeholder="输入问题或点上面的例句">{{ question or '' }}</textarea></label>
         <label class="line"><input type="checkbox" name="model" value="1">本次允许 AI 辅助识别</label>
         <p>本地无法回答时，勾选后可将问句和候选标题发给已启用的模型。请勿输入隐私或凭据。</p>
+        <label class="line"><input type="checkbox" name="generate" value="1">本次优先使用生成式预览</label>
+        <p>需绑定一个普通现货商品并配置同名知识资料。将向已启用的模型发送筛查后的问题、商品资料、案例、策略与库存摘要，可能产生费用。预览不读取聊天历史。</p>
         <button name="action" value="preview">预览回复</button>
       </form>
       {% if preview %}
-      <div class="line"><b>{{ preview.topic }}</b><span class="badge">{{ 'AI 选答' if preview.engine == 'ai' else '本地处理' }}</span>
+      <div class="line"><b>{{ preview.topic }}</b><span class="badge">{{ {'ai':'AI 选答','generated':'AI 生成','fallback':'本地回退'}.get(preview.engine,'本地处理') }}</span>
         {% if preview.manual %}<span class="badge warn">将转人工</span>{% endif %}</div>
       <div class="answer" role="status">{{ preview.text }}</div>
       {% endif %}
