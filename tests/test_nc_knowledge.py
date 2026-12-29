@@ -102,3 +102,21 @@ class KnowledgeTests(SalesFixture, unittest.TestCase):
         for text in ['示例规则','示范回复']:
             self.assertIn(text,str(kb.assemble(entries,'rs','怎么用模拟站')))
             self.assertNotIn(text,str(kb.assemble(entries,'g12','怎么用模拟站')))
+
+    def test_upgrade_preserves_shop_changes_and_removals(self):
+        import json
+        old={k:v for k,v in kb.initial().items() if k not in kb.ADDITIONS}
+        old['rs']['spec']='自定义配置'
+        old['local']=dict(kind='policy',enabled=True,title='追问只答新增信息',body='自定义内容',scope='')
+        with nc_support.writer(self.a) as db:
+            db.execute('CREATE TABLE merchant_context(id INTEGER PRIMARY KEY,revision INTEGER,doc TEXT)')
+            db.execute('CREATE TABLE merchant_library_v21(version INTEGER PRIMARY KEY)')
+            db.execute('INSERT INTO merchant_context VALUES(1,4,?)',(json.dumps(old),))
+        version,entries=kb.load(self.a)
+        self.assertEqual(version,4)
+        self.assertEqual(entries['rs']['spec'],'自定义配置')
+        self.assertEqual(entries['local']['body'],'自定义内容')
+        self.assertNotIn('brief_followups',entries)
+        self.assertIn('site_vip_scope',entries)
+        self.assertEqual(self.post('site',key='site_vip_scope',revision=4,action='delete').status_code,303)
+        self.assertNotIn('site_vip_scope',kb.load(self.a)[1])

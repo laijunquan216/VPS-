@@ -1,5 +1,6 @@
 """Replay sanitized round-six prompts with a real model and a fake shop."""
 import argparse
+from collections import Counter
 import getpass
 import json
 import os
@@ -9,6 +10,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
 from test_nc_dialogue import DialogueTests
+import nc_memory
 
 QUESTIONS = [
     ('有货吗',), ('只能用到24号是吗',), ('只有这个吗',), ('有满月的吗',),
@@ -37,6 +39,7 @@ def main():
     parser.add_argument('--model', default='gpt-6.1-sol')
     parser.add_argument('--host', choices=['api-lb.cubence.ai','api.cubence.ai'], default='api-lb.cubence.ai')
     parser.add_argument('--extended', action='store_true', help='额外回放 9 组独立买家对话')
+    parser.add_argument('--diagnostics', action='store_true', help='仅在临时测试库开启调试并打印脱敏草稿和耗时')
     args = parser.parse_args()
     groups=[QUESTIONS]
     if args.extended:
@@ -63,6 +66,10 @@ def main():
         else:
             print('离线回退演练，不调用真实模型。')
             case.start()
+        if args.diagnostics:
+            response = case.client.post('/sales/memory',data=dict(_csrf=case.token,action='config',timeout=15,days=180,debug=1))
+            if response.status_code != 303:
+                raise RuntimeError('临时调试未启用')
         history = []
         def remote(method,path,body=None):
             result = case.remote(method,path,body)
@@ -70,7 +77,8 @@ def main():
                 result['messages'] += history[-60:]
             return result
         case.api.side_effect = remote
-        generated = 0
+        counts = Counter()
+        attempts = 0
         index=0
         for group,chain in enumerate(groups,1):
             history.clear()
@@ -85,15 +93,30 @@ def main():
                 totals = case.step()
                 if len(case.sent) != index:
                     raise RuntimeError('模拟会话缺少回复或出现重复发送')
-                generated += totals.get('dialogue_generated',0)
+                counts.update({k[9:]:v for k,v in totals.items() if k.startswith('dialogue_')})
                 diagnostic = (json.loads(case.config()['report']).get('diagnostics') or ['本地处理'])[-1]
                 print(' / '.join(parts), '→', case.sent[-1], '｜', diagnostic, flush=True)
+                if args.diagnostics:
+                    key = ('shop1',nc_memory.digest(identity['buyer_user_id']),'item1')
+                    with case.a.monitor.db() as db:
+                        traces = nc_memory.load(case.a,db,key,case.stamp).get('debug',[])
+                    if traces and traces[-1]['ts']==case.stamp:
+                        trace = traces[-1]
+                        attempts += len(trace['drafts'])
+                        print('  ',trace['intent'],json.dumps(trace['drafts'],ensure_ascii=False))
+                    else:
+                        print('  未记录当轮草稿')
                 history.append(case.msg.copy())
                 case.stamp += 1
                 history.append(dict(case.msg,direction='outgoing',status='sent',
                                     sent_at=case.stamp,content=case.sent[-1]))
-        print('模型草稿采用次数', generated, '，请逐条核对事实和语气。')
-        return int(args.live and not generated)
+        if sum(counts.values()) != total:
+            raise RuntimeError('回复来源计数与回放轮数不一致')
+        print(f"共 {total} 轮，AI 生成 {counts['generated']}，AI 识别后 NC 核验 {counts['facts']}，"
+              f"本地处理 {counts['local']}，本地回退 {counts['fallback']}。")
+        if args.diagnostics:
+            print('记录到的模型尝试次数',attempts,'，请逐条核对事实和语气。')
+        return int(args.live and not counts['generated'])
     finally:
         case.doCleanups()
 

@@ -51,6 +51,18 @@ seed('case', 'sleep', '最长休眠时间', '首次启用先等十几分钟，�
 seed('case', 'limit', '怎么恢复高速|半夜会清零吗', '看过去 24 小时的累计用量，午夜不会清零。低于限速条件后由 Netcup 自动解除。', 'g12')
 
 
+# Editable guidance for new and upgraded shops. Keep seller overrides and deletions.
+ADDITIONS = {
+    'brief_followups': ('policy','追问只答新增信息','买家问机房只说地点，问内存只报容量。刚说过有教程就别再重复。买家说只用过 qB 时可答“下载做种还是用 qB，订阅交给 Vertex 就行。”'),
+    'site_vip_scope': ('site','馒头 VIP 与盒子备案','先弄清楚客户问的是会员权益、备案还是上传统计。VIP 和备案分开核对。客户说“开了”就接着答原问题。说“以后开了呢”仍按假设回答，不修改当前身份。历史速查表不能证明最新规则。'),
+    'site_quota': ('site','单种限速 HR 与上传统计','站点单种速度、上传记账上限和服务器总带宽分别计算。站内记账可能低于 qB 实际上传。涉及 HR 时先看站点和具体种子的保种要求，不建议直接删种。'),
+    'delivery_training': ('support','预装与教程','买家问“是配完给我吗”，可说明能预装软件，个人订阅需要买家自己设置。只说发货后会提供图文教程，不承诺在哪发送。'),
+    'offer_guidance': ('policy','同款不同截止日','首次给一台合适的现货。买家只是问“能用到几号”就答时间，不再逐项介绍机器。没查到原档期先说明情况，不能擅自换档期。'),
+}
+for key,(kind,title,body) in ADDITIONS.items():
+    seed(kind,key,title,body)
+
+
 def initial():
     return {k: dict(v, enabled=True, scope=v.get('scope', '')) for k, v in DEFAULTS.items()}
 
@@ -60,8 +72,16 @@ def read(db):
         row = db.execute('SELECT revision,doc FROM merchant_context WHERE id=1').fetchone()
         if row:
             entries=json.loads(row[1])
-            if not any(e['kind'] in LIBRARY for e in entries.values()) and not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='merchant_library_v21'").fetchone():
-                entries.update({k:e for k,e in initial().items() if e['kind'] in LIBRARY})
+            marker=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='merchant_library_v21'").fetchone()
+            if not marker or not db.execute('SELECT 1 FROM merchant_library_v21 WHERE version=211').fetchone():
+                include_library=not marker and not any(e['kind'] in LIBRARY for e in entries.values())
+                titles={normalized(e['title']) for e in entries.values()}
+                for k,entry in initial().items():
+                    if len(entries)>=300:
+                        break
+                    if k in ADDITIONS or (include_library and entry['kind'] in LIBRARY):
+                        if normalized(entry['title']) not in titles:
+                            entries.setdefault(k,entry)
             return row[0], entries
     return 0, initial()
 
@@ -120,6 +140,7 @@ def save(panel, kind):
             abort(400)
         db.execute('CREATE TABLE IF NOT EXISTS merchant_context(id INTEGER PRIMARY KEY, revision INTEGER, doc TEXT)')
         db.execute('CREATE TABLE IF NOT EXISTS merchant_library_v21(version INTEGER PRIMARY KEY)')
+        db.execute('INSERT OR IGNORE INTO merchant_library_v21 VALUES(211)')
         db.execute('INSERT OR REPLACE INTO merchant_context(id,revision,doc) VALUES(1,?,?)',
                    (version+1, json.dumps(entries, ensure_ascii=False)))
         return key

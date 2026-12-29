@@ -106,7 +106,12 @@ func (p *ncPanelShop) RequestSessionIdentity(chat.Session) {}
 // SendText 模拟买家回复邮箱和二次确认，拒绝在聊天内发送机器信息。
 func (p *ncPanelShop) SendText(_ context.Context, in chat.OutgoingInput) (*chat.Message, error) {
 	p.sent++
-	if p.sent == 3 && p.guide && !strings.Contains(in.Text, "https://nckc.ljq216.de/docs") {
+	// 教程仅作文字提醒。发货回执和其他聊天均不得附带外链。
+	lower := strings.ToLower(in.Text)
+	if strings.Contains(lower, "://") || strings.Contains(lower, "www.") || strings.Contains(lower, "ljq216.de") {
+		return nil, chat.ErrSend
+	}
+	if p.sent == 3 && p.guide && !strings.Contains(in.Text, "后续会提供使用教程。") {
 		return nil, chat.ErrSend
 	}
 	if p.session.LastMessageAt > 0 && (!strings.Contains(in.Text, "现货") || !strings.Contains(in.Text, "72.00") || !strings.Contains(in.Text, "RS1000")) {

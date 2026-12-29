@@ -21,16 +21,32 @@ CONTACT = re.compile(r'https?[:/]|www\.|://|@|(?:[a-z0-9-]+\.)+[a-z]{2,}|'
                      r'(?:\d[-()]*){7,}|[\u200b-\u200f\u202a-\u202e\u2060-\u206f]',re.I)
 
 
-def blocked(text,contacts_only=False):
+def privacy_reason(text,contacts_only=False,*,private=True):
     normalized=unicodedata.normalize('NFKC',text)
     normalized=re.sub(r'20\d\d-\d\d-\d\d \d\d:\d\d','日期',normalized)
     normalized=re.sub(r'(?i)(?<=[a-z0-9])。(?=(?:com|cn|org|net|io|cc|de|xyz|me|top|ai)(?![a-z]))', '.', normalized)
-    return bool(CONTACT.search(re.sub(r'\s+','',normalized)) or (not contacts_only and nc_support.CREDENTIAL.search(normalized)))
+    hit=CONTACT.search(re.sub(r'\s+','',normalized))
+    if hit:
+        if '.' in hit[0] or ':' in hit[0]:
+            return '疑似网址或网络地址'
+        if hit[0][0].isdigit():
+            return '疑似长号码'
+        return '疑似联系方式、引流或不可见字符'
+    if contacts_only:
+        return ''
+    if nc_support.CREDENTIAL.search(normalized):
+        return '疑似凭据或敏感号码'
+    if private and re.search('邮箱|身份证|手机号|我叫|姓名|电话|住址|订单号|账号|[a-z0-9_-]{16,}',normalized,re.I):
+        return '涉及身份字段或长标识'
+    return ''
+
+
+def blocked(text,contacts_only=False):
+    return bool(privacy_reason(text,contacts_only,private=False))
 
 
 def redact(text):
-    if not isinstance(text,str) or blocked(text) or re.search(
-            '邮箱|身份证|手机号|我叫|姓名|电话|住址|订单号|账号|[a-z0-9_-]{16,}',text,re.I):
+    if not isinstance(text,str) or privacy_reason(text):
         return '（已隐藏）'
     return text[:300]
 
@@ -150,7 +166,7 @@ def remember(panel,db,key,stamp,plan,draft,sent_ts):
         put(panel,db,key,'profile',stamp,plan['facts'])
     if settings(db)['debug_until']>stamp:
         traces=current.get('debug',[])
-        traces.append(dict(ts=stamp,question=redact(plan['question']),drafts=plan.get('attempts',[]),
+        traces.append(dict(ts=stamp,question=redact(plan['question']),intent=plan['intent'],drafts=plan.get('attempts',[]),
                            answer=redact(draft['text']),source=draft['engine'],status=plan.get('diagnostic','')))
         put(panel,db,key,'debug',stamp,[x for x in traces if x['ts']>stamp-DAY][-30:])
 

@@ -59,11 +59,12 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
         os.environ['NC_SALES_AI_URL']=f'http://127.0.0.1:{http.server_port}/v1/chat/completions'
         self.start()
         response=self.client.post('/sales/assistant',data=dict(_csrf=self.token,action='preview',
-                                    item='item1',question='有货吗',generate=1))
-        self.assertIn('AI 生成',response.get_data(as_text=True))
+                                    item='item1',question='我想了解下还有现货吗',generate=1))
+        self.assertIn('AI 识别，NC 核验',response.get_data(as_text=True))
         self.assertFalse(self.sent)
+        self.incoming('我想了解下还有现货吗')
         self.step()
-        self.assertIn('我刚查了下，RS1000',self.sent[0])
+        self.assertTrue(self.sent[0].startswith('RS1000'))
         self.assertIn('120T 满流量',self.sent[0])
         self.assertEqual(len(calls),2)
         payload=json.loads(calls[1]['messages'][1]['content'])
@@ -116,6 +117,7 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
 
     def test_stale_and_injection(self):
         self.start()
+        self.incoming('我想了解下还有现货吗')
         def sale(*args,**kwargs):
             with self.a.monitor.db() as db:
                 db.execute("UPDATE servers SET is_rented=1 WHERE reset_day=24")
@@ -182,7 +184,7 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
             self.assertNotIn('下单',self.sent[-1])
             self.incoming('怎么交易？这是我的电话13800000000')
             self.step()
-            self.assertEqual(m.call_count,1)
+            m.assert_not_called()
 
     def test_round_six(self):
         self.start()
@@ -201,7 +203,7 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
             ('没试过','guide','有的，可以预装 Vertex，发货后会提供图文教程。','预装'),
             ('都没','guide','第一次用没关系，后续会提供 RSS 教程。','第一次'),
             ('不会用，有教程吗','guide','有的，发货后会提供图文教程。','图文'),
-            ('刷流','clarify','你想了解什么？','发货后'),
+            ('刷流','clarify','你想了解什么？','Vertex'),
             ('会教我怎么用吗','guide','可以问我，卡在哪一步就告诉我。','可以问我'),
             ('直接下单吗','buy','','请勿下单'),
             ('我考虑一下','chat','好的，慢慢考虑。','考虑')]
@@ -276,6 +278,7 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
         self.start()
         with self.a.monitor.db() as db:
             db.execute('DELETE FROM nc_full_sample')
+        self.incoming('我想了解下还有现货吗')
         with patch('nc_support.complete',return_value=dict(intent='stock',text='120T 满流量')) as model:
             self.step()
             self.assertNotIn('满流量',self.sent[-1])
@@ -325,6 +328,7 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
         self.assertEqual(self.client.post(url,data=dict(action='config')).status_code,403)
         form=dict(_csrf=self.token,action='config',timeout=18,days=90,debug=1)
         self.assertEqual(self.client.post(url,data=form).status_code,303)
+        self.incoming('我想了解下还有现货吗')
         with patch('nc_support.complete',side_effect=[dict(text='访问 foo.example'),dict(text='我查一下。')]) as m:
             self.step()
             self.assertEqual(m.call_count,2)
@@ -335,6 +339,8 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
         self.assertEqual(page.status_code,200)
         html=page.get_data(as_text=True)
         self.assertIn('草稿 1',html)
+        self.assertIn('疑似网址或网络地址',html)
+        self.assertIn(' ms）',html)
         self.assertIn('采纳或纠正',html)
         self.assertIn('已隐藏',html)
         self.assertNotIn('foo.example',html)
@@ -424,3 +430,67 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
         with patch('nc_support.complete',side_effect=edit):
             self.step()
         self.assertEqual(len(self.sent),1)
+
+    def test_direct_answers_bypass_model_and_keep_single_fact(self):
+        self.start()
+        with patch('nc_support.complete') as provider:
+            for question,expected in [('多少钱','72 元一台。'),('能用到几号','可以用到 2027-01-24 01:00（北京时间）。'),
+                ('这个硬盘多大呀','320 GB SSD。'),('内存呢','8 GB 内存。'),('带宽呢','2.5 Gbps。'),
+                ('在哪里的机房','德国机房。'),('怎么计算双向流量','上传和下载加起来算，共用同一份额度。'),
+                ('那超了会怎样','超额限速至 200 Mbps。'),('午夜就恢复吗','按月重置，具体看这台机器的流量重置时间。')]:
+                self.incoming(question)
+                self.assertEqual(self.step().get('dialogue_local'),1,question)
+                self.assertEqual(self.sent[-1],expected,question)
+            provider.assert_not_called()
+
+    def test_direct_stock_rechecked_after_session_read(self):
+        self.start()
+        def sold(method,path,body=None):
+            if path.startswith('/chat/sessions?') and self.api.call_count>1:
+                with self.a.monitor.db() as db:
+                    db.execute('UPDATE servers SET is_rented=1 WHERE reset_day=24')
+            return self.remote(method,path,body)
+        self.api.side_effect=sold
+        with patch('nc_support.complete') as provider:
+            self.step()
+            provider.assert_not_called()
+            self.assertNotIn('01-24',self.sent[0])
+            self.assertIn('01-26',self.sent[0])
+
+    def test_site_limits_do_not_use_server_limits(self):
+        self.start()
+        with patch('nc_support.complete',return_value=dict(intent='traffic',text='')) as model:
+            self.incoming('馒头单种限速多少？')
+            self.step()
+            self.assertEqual(model.call_count,2)
+            self.assertNotIn('200 Mbps',self.sent[-1])
+            model.return_value=dict(text='单种速度要看站内公告。')
+            self.incoming('那限速多少？')
+            self.step()
+            self.assertIn('单种速度',self.sent[-1])
+            self.assertNotIn('200 Mbps',self.sent[-1])
+
+    def test_seller_reminders_are_contextual(self):
+        self.start()
+        with patch('nc_support.complete',return_value=dict(text='发货后会提供图文教程。')) as m:
+            self.incoming('有教程吗')
+            self.step()
+            m.return_value=dict(text='下载做种还是用 qB，订阅交给 Vertex，发货后会提供图文教程，不懂的在闲鱼问我就行。')
+            self.incoming('之前只用过 qB')
+            self.step()
+            self.assertIn('教程',m.call_args.args[2]['summary']['已说明'])
+            self.assertEqual(self.sent[-1],'下载做种还是用 qB，订阅交给 Vertex。')
+            m.return_value=dict(text='发货后会在闲鱼聊天里提供图文教程。')
+            self.incoming('那教程在哪看')
+            self.step()
+            self.assertEqual(self.sent[-1],dialog.TUTORIAL)
+        reminder='以前用过就好，不过还是要以馒头最新公告为准。'
+        self.assertEqual(dialog.trim_repeats(reminder,{'已说明':['备案']},'用过了'),'以前用过就好。')
+        self.assertEqual(dialog.trim_repeats(reminder,{'已说明':['备案']},'要备案吗'),reminder)
+
+    def test_custom_product_facts_do_not_inherit_seed_values(self):
+        data=dict(spec='英国，6 核、16 GB、1 TB SSD。',traffic='滚动过去 24 小时，午夜不清零。')
+        self.assertEqual(dialog.product_answer(data,'spec','硬盘呢'),'1 TB SSD。')
+        self.assertEqual(dialog.product_answer(data,'spec','内存呢'),'16 GB 内存。')
+        self.assertEqual(dialog.product_answer(data,'traffic','午夜就恢复吗'),data['traffic'])
+        self.assertEqual(dialog.product_answer(data,'spec','带宽呢'),data['spec'])
