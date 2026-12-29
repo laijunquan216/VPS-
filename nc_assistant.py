@@ -156,7 +156,9 @@ def personal(panel, db, cfg, item, buyer, now, delivery):
         f'约 {days} 天 {hours} 小时' if remaining >= 3600 else '不足 1 小时')
     guidance = '如需续租，请提前在原订单联系卖家确认。'
     listing = cfg.get('renewals', {}).get(str(r['gid']))
-    if listing and cfg.get('auto_renew') and panel.nc_console.state(db)['active']:
+    if cfg.get('confirm_renew'):
+        guidance = '需要办理请回复「续租」，先确认机器。'
+    elif listing and cfg.get('auto_renew') and panel.nc_console.state(db)['active']:
         try:
             _, end = nc_renewal.candidate(panel, db, r['shop'], buyer, r['gid'], now, int(now.timestamp()))
             guidance = (f"按当前档期可续至 {end:%Y-%m-%d %H:%M}。请在本店拍 1 件对应的续租商品"
@@ -283,7 +285,9 @@ def poll(panel, db, ledger, cfg, started, yd, emit):
     for s in sessions:
         item, chat, buyer = s.get('role_item_id'), s.get('chat_id'), s.get('buyer_user_id')
         stamp = s.get('last_message_at')
-        if (not chat or not buyer or not item or not listings(cfg, item) or counts[chat] != 1
+        renew_item = cfg.get('confirm_renew') and any(
+            v['item_id']==item for v in cfg.get('renewals',{}).values())
+        if (not chat or not buyer or not item or not (listings(cfg, item) or renew_item) or counts[chat] != 1
                 or not authorized(s, shop, item, buyer, chat) or type(stamp) is not int
                 or not max(since, now - 600000) < stamp <= now + 30000):
             continue
@@ -310,6 +314,83 @@ def poll(panel, db, ledger, cfg, started, yd, emit):
     return errors
 
 
+YES = re.compile(r'(?:是的?|嗯嗯?|对的?|好的?|好啊|好吧|行|可以|ok|没问题|确认(?:续租)?|那就续一个月吧|续一个月)[。！!]*', re.I)
+
+
+def renewal_dialog(panel, db, cfg, chat, buyer, q, messages, old, meaning=None):
+    shop = cfg['cookie_id']
+    now = nc_orders.clock(panel)
+    ts = int(now.timestamp())
+    row = panel.nc_console.state(db)
+    intent = db.execute('SELECT * FROM nc_intent WHERE shop=? AND buyer=?',(shop,buyer)).fetchone()
+    if intent and (intent['rev']!=row['rev'] or intent['expires']<=ts):
+        intent = None
+    if intent and intent['chat']!=chat:
+        return result('跨会话续租','请回到原会话确认续租，避免重复下单。')
+    if not intent and not re.search('续租|续费|续一个月',q):
+        return None
+    if ESCALATE.search(q) or SECRET.search(q) or nc_support.CREDENTIAL.search(q):
+        return result('人工核对')
+    if meaning=='decline' or re.search('不续|先不|不用|算了|再说|考虑|取消',q):
+        return result('暂缓续租','好的，暂不办理续租。')
+    if intent and intent['accepted']:
+        if YES.fullmatch(q) or q in ('收到','谢谢','已付款','已拍'):
+            return dict(result('待核对付款','好的，请勿重复下单，以订单核对结果为准。'),keep=True)
+        return result('核对已确认续租','已有续租确认，请先联系卖家核对，避免重复付款。',True)
+    choices = nc_renewal.leases(db,shop,buyer,ts)
+    if not choices:
+        return result('未绑定租户')
+    previous = sorted(messages,key=lambda m:m['sent_at'],reverse=True)
+    adjacent = (intent and old and old['state']=='sent' and len(previous)>1 and
+                previous[1].get('direction')=='outgoing' and previous[1].get('id')==intent['prompt']
+                and (len(previous)==2 or previous[1]['sent_at']>previous[2]['sent_at']))
+    selected = None
+    confirm = False
+    if intent:
+        if not adjacent:
+            return result('续租会话有变化')
+        if intent['oid']:
+            if not YES.fullmatch(q) and meaning!='clarify':
+                return result('续租需求待核实','暂未确认续租，我请卖家核对您的需求。',True)
+            selected = next((o for o in choices if o['id']==intent['oid']),None)
+            confirm = meaning!='clarify'
+        else:
+            selected = next((o for o in choices if q=='#'+str(o['server_id'])),None)
+            if not selected and YES.fullmatch(q):
+                return dict(result('选择续租机器','还需要确认是哪台，请回复上面列出的 # 加编号。'),plan=(0,0,0,'',0))
+            if not selected:
+                return result('核对机器','暂未选定机器，请卖家协助核对。',True)
+    elif not re.fullmatch(r'(?:老板[，, ]*)?(?:我想|我要|帮我|怎么|如何|想)?(?:续租|续费|续一个月)(?:一下|一个月|吧|多少钱)?[？?！!。]*',q):
+        return result('核对续租需求')
+    elif len(choices)>1:
+        for lease in choices:
+            try:
+                nc_renewal.candidate(panel,db,shop,buyer,lease['gid'],now,ts,lease['id'])
+            except Hold:
+                return result('多台租赁需核对')
+        options = '、'.join(f"#{o['server_id']}（{when(panel,o['ends'])}到期）" for o in choices)
+        return dict(result('选择续租机器',f'您要续哪台？{options}。请回复 # 加编号。'),plan=(0,0,0,'',0))
+    else:
+        selected = choices[0]
+    if not selected:
+        return result('租期变化')
+    gid = selected['gid']
+    listing = cfg['renewals'].get(str(gid))
+    if not listing:
+        return result('未配置续租商品')
+    try:
+        o,end = nc_renewal.candidate(panel,db,shop,buyer,gid,now,ts,selected['id'])
+    except Hold:
+        return result('续租档期待核对')
+    item,cents = listing['item_id'],listing['amount_cents']
+    plan = (o['id'],o['ends'],int(end.timestamp()),item,cents)
+    if confirm:
+        if plan!=tuple(intent[k] for k in ('oid','previous','until_ts','item','cents')):
+            return result('续租报价已变化')
+        return dict(result('续租待付款',f'请在本店拍 1 件续租商品（商品 ID {item}），金额 {cents/100:g} 元。请在 15 分钟内下单并付款。'),plan=plan,accept=True)
+    return dict(result('确认续租机器',f"服务器 #{o['server_id']} 当前到期时间为 {when(panel,o['ends'])}，续租 {cents/100:g} 元至 {end:%Y-%m-%d %H:%M}，确认续租吗？"),plan=plan)
+
+
 def handle(panel, db, cfg, yd, emit, path, candidate):
     shop = cfg['cookie_id']
     stamp, chat, item, buyer, selected, collecting = candidate
@@ -323,6 +404,8 @@ def handle(panel, db, cfg, yd, emit, path, candidate):
             old = current(db, shop, chat)
             if old and (old['stamp'] >= stamp or blocked(db, shop, chat)):
                 return None
+            if status in ('manual','external'):
+                db.execute('DELETE FROM nc_intent WHERE shop=? AND chat=?',(shop,chat))
             return record(db, shop, chat, item, buyer, stamp, status, topic)
 
     if not open_chat(selected):
@@ -378,7 +461,18 @@ def handle(panel, db, cfg, yd, emit, path, candidate):
         claim('manual', '会话身份或商品已变更')
         emit('service_manual')
         return
-    draft = reply(panel, db, cfg, item, q, buyer, allow_model=cfg.get('service_model', False))
+    dialog = cfg.get('confirm_renew') and cfg.get('auto_renew')
+    pending = dialog and db.execute('''SELECT * FROM nc_intent WHERE shop=? AND buyer=?
+        AND chat=? AND expires>?''',(shop,buyer,chat,int(nc_orders.clock(panel).timestamp()))).fetchone()
+    meaning = draft = None
+    if not pending and not (dialog and re.search('续租|续费|续一个月',q)):
+        draft = reply(panel, db, cfg, item, q, buyer, allow_model=cfg.get('service_model', False))
+    elif (pending and pending['oid'] and not pending['accepted'] and cfg.get('service_model')
+          and not YES.fullmatch(q) and not nc_sales.private(q) and not SECRET.search(q)
+          and not ESCALATE.search(q) and re.fullmatch(r'[一-龥，。！？ ]{2,40}',q)):
+        # Model may decline or ask again, never authorize a transaction.
+        meaning = nc_support.classify(panel,q,dict(decline='拒绝或推迟续租',
+            clarify='可能同意续租一个月，需要再次核实',manual='其他需求、疑问或不确定'))
     # Re-read local session metadata after model latency; never undo an external handoff.
     again = [s for s in yd('GET', path)['sessions'] if s['chat_id'] == chat]
     if not (len(again) == 1 and authorized(again[0], shop, item, buyer, chat)
@@ -386,6 +480,12 @@ def handle(panel, db, cfg, yd, emit, path, candidate):
             and again[0]['last_message'].strip() == q):
         claim('skipped', '会话已更新或被接管')
         return
+    if draft is None:
+        draft = renewal_dialog(panel,db,cfg,chat,buyer,q,messages,old,meaning)
+        if draft:
+            draft = checked(draft)
+        else:
+            draft = reply(panel, db, cfg, item, q, buyer)
     if draft['topic'] in ('可售库存', '购买指引', '本人租期', '邮件已提交', '发货进度'):
         # The platform read and optional model call may span a sale or a cancellation.
         if draft.get('engine') == 'ai':
@@ -394,6 +494,7 @@ def handle(panel, db, cfg, yd, emit, path, candidate):
             draft = checked(draft)
         else:
             draft = reply(panel, db, cfg, item, q, buyer)
+    version = panel.nc_console.state(db)['rev']
     rev = claim('sending', draft['topic'])
     if rev is None:
         return
@@ -410,6 +511,13 @@ def handle(panel, db, cfg, yd, emit, path, candidate):
         with db:
             db.execute("""UPDATE nc_service_chat SET state=?,revision=revision+1
                        WHERE shop=? AND chat=? AND revision=?""", (status, shop, chat, rev))
+            if dialog and not draft.get('keep') and db.execute('SELECT changes()').fetchone()[0]:
+                db.execute('DELETE FROM nc_intent WHERE shop=? AND buyer=? AND chat=?',(shop,buyer,chat))
+                if status=='sent' and draft.get('plan'):
+                    ts = int(nc_orders.clock(panel).timestamp())
+                    db.execute('INSERT OR REPLACE INTO nc_intent VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+                               (shop,buyer,chat,*draft['plan'],version,ts+900,sent['id'],
+                                ts if draft.get('accept') else 0))
         if status == 'unknown':
             emit('service_uncertain')
 
@@ -442,6 +550,8 @@ def install(panel):
                             (state, topic, ts, shop, request.form.get('id'), request.form.get('revision')))
                         if not changed.rowcount:
                             abort(409)
+                        db.execute('''DELETE FROM nc_intent WHERE shop=? AND chat=(
+                            SELECT chat FROM nc_service_chat WHERE id=?)''',(shop,request.form.get('id')))
                     flash('已更新本会话的 NC 客服状态。', 'success')
                     return redirect(url_for('sales_assistant'), 303)
                 else:

@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% set title = '老租户绑定' %}
+{% set active = 'rentals' %}
+{% block content %}
+<section class="panel">
+<div class="section-head"><h2>老租户绑定 · {{ shop or '请先保存店铺' }}</h2><a href="/sales/console">自动销售设置</a></div>
+<p class="hint">暂停联动后操作。核对买家 ID 再绑定，昵称仅供查找。绑定会为在租机器建立受保护的历史租赁记录，不发送邮件。换绑请先解除。退租前请先结束订单保护，到期后绑定自动失效。</p>
+<form method="post">{{ csrf_input() }}<button name="lookup" value="1">读取最近 100 个会话</button> {{ note }}</form>
+<datalist id="buyers">{% for id,name in buyers.items() %}<option value="{{ id }}">{{ name }} · {{ id }}</option>{% endfor %}</datalist>
+{% for s in machines %}
+<form method="post" style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:18px 0;border-bottom:1px solid var(--border)">
+{{ csrf_input() }}<input type="hidden" name="sid" value="{{ s.id }}"><input type="hidden" name="check" value="{{ s.check }}">
+<div style="flex:1"><strong>{{ s.name }}</strong> · {{ s.renter_name or '未填租户' }}<br>{{ s.end }}</div>
+{% if s.owner %}{{ s.owner.shop }} · {{ s.owner.buyer }}
+{% if s.owner.legacy and s.owner.shop == shop %}<button name="remove" value="1" {% if active %}disabled{% endif %}>解除绑定</button>{% else %}请到订单管理核对{% endif %}
+{% else %}<input list="buyers" name="buyer" placeholder="搜索昵称或填写买家 ID" required><label><input type="checkbox" required name="verified" value="1">已核对</label><button {% if active or not shop %}disabled{% endif %}>绑定</button>{% endif %}
+</form>{% else %}<p>暂无在租服务器</p>{% endfor %}
+</section>
+{% endblock %}

@@ -44,6 +44,12 @@ def schema(db):
         UNIQUE(shop,number), UNIQUE(order_id,previous),
         CHECK((order_id IS NULL AND previous IS NULL AND ends IS NULL AND reason!='')
            OR (order_id IS NOT NULL AND previous IS NOT NULL AND ends IS NOT NULL AND ends>previous AND reason='')))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS nc_legacy(
+        id INTEGER PRIMARY KEY REFERENCES nc_orders(id), fingerprint TEXT NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS nc_intent(
+        shop TEXT, buyer TEXT, chat TEXT, oid INTEGER, previous INTEGER, until_ts INTEGER,
+        item TEXT, cents INTEGER, rev INTEGER, expires INTEGER, prompt INTEGER, accepted INTEGER,
+        PRIMARY KEY(shop,buyer))""")
     db.execute("CREATE INDEX IF NOT EXISTS nc_history ON nc_orders(customer_id,id)")
 
 
@@ -204,6 +210,8 @@ def change(panel, data):
         order = db.execute('SELECT * FROM nc_orders WHERE id=?', (oid,)).fetchone()
         if not order or not oid.isdecimal():
             raise Conflict('未找到订单。')
+        if action != 'close' and db.execute('SELECT 1 FROM nc_legacy WHERE id=?',(oid,)).fetchone():
+            raise Conflict('历史租赁绑定不支持重新发货。')
         current = order['state']
         remote = db.execute('SELECT payment FROM nc_yd_orders WHERE order_id=?', (oid,)).fetchone()
         if remote and (action == 'confirm' or (remote['payment'] != 'paid' and
@@ -295,11 +303,14 @@ def conflicts(db, now, sid=None, *, scope='all', name=None, email=None, edits=No
 
 def backup(db):
     return {table: [dict(r) for r in db.execute(f'SELECT * FROM {table} ORDER BY id')]
-            for table in ('nc_customers', 'nc_orders', 'nc_renewals')}
+            for table in ('nc_customers', 'nc_orders', 'nc_renewals', 'nc_legacy')}
 
 
 def restore(db, data, now):
     previous = backup(db)
+    if isinstance(data, dict) and 'nc_legacy' not in data:
+        data = dict(data, nc_legacy=[])
+    db.execute('DELETE FROM nc_intent')
     if isinstance(data, dict) and 'nc_renewals' not in data:
         data = dict(data, nc_renewals=[])
     if any(previous.values()):

@@ -227,3 +227,134 @@ class RenewalTests(YdisksFixture, unittest.TestCase):
         self.detail.update(order_id='late',created_at=self.now.isoformat())
         self.run_shop()
         self.assertEqual(self.records()[-1]['reason'],'renew_conflict')
+
+    def legacy(self, count=1):
+        import nc_renewal
+        self.settings.update(assistant=1,confirm_renew=1)
+        self.assertEqual(self.change('save',**self.settings).status_code,303)
+        self.assertEqual(self.client.get('/sales/tenants').status_code,200)
+        for _ in range(count):
+            sid = self.add(rented=1)
+            with self.a.monitor.db() as db:
+                db.execute("UPDATE servers SET renter_name='old' WHERE id=?",(sid,))
+                s = list(nc_renewal.tenants(self.a,db,'shop1',self.now))[-1]
+            form=dict(sid=str(sid),buyer='u1',verified='1',check=s['check'],_csrf=self.token)
+            self.assertEqual(self.client.post('/sales/tenants',data=form).status_code,303)
+            self.assertEqual(self.client.post('/sales/tenants',data=form).status_code,409)
+        self.change('activate',confirm='yes')
+        self.assertEqual(self.state()['active'],1)
+        self.messages=[]
+        return sid
+
+    def say(self,q):
+        from unittest.mock import Mock
+        stamp=int(self.now.timestamp()*1000)+len(self.messages)+1
+        s=dict(account_id='shop1',chat_id='chat',account_role='seller',role_item_id='i1',
+               buyer_user_id='u1',peer_user_id='u1',last_message=q,last_message_at=stamp,
+               handoff=dict(explicit=False,paused=False))
+        self.messages.append(dict(account_id='shop1',chat_id='chat',sender_id='u1',content=q,
+            direction='incoming',status='received',sent_at=stamp,message_type='text'))
+        def remote(method,path,data=None):
+            if method=='POST':
+                self.messages.append(dict(account_id='shop1',chat_id='chat',direction='outgoing',
+                    id=stamp,status='sent',sent_at=stamp+1,content=data['text']))
+                return dict(message=self.messages[-1])
+            return dict(session=s,sessions=[s],messages=self.messages)
+        with closing(self.a.get_conn()) as db:
+            nc_assistant.handle(self.a,db,json.loads(self.state()['settings']),remote,Mock(),
+                                '/chat/sessions',(stamp,'chat','i1','u1',s,False))
+        return self.messages[-1]['content']
+
+    def test_bound_multi(self):
+        sid=self.legacy(2)
+        self.assertIn('哪台',self.say('老板，续租'))
+        self.assertIn('编号',self.say('好'))
+        self.assertIn('确认续租',self.say('#'+str(sid)))
+        self.assertIn('商品 ID r1',self.say('嗯'))
+        self.assertFalse(self.records())
+        with patch.object(nc_assistant,'poll',return_value=0):
+            self.run_shop()
+            self.run_shop()
+        self.assertEqual(len(self.records()),1)
+        self.assertEqual(self.records()[0]['reason'],'')
+        with closing(self.a.get_conn()) as db:
+            self.assertEqual([r[0] for r in db.execute('SELECT id FROM servers WHERE is_renewed=1')],[sid])
+        self.send.assert_not_called()
+
+    def test_bound_negative(self):
+        self.legacy()
+        self.assertIn('确认续租',self.say('续费'))
+        self.assertIn('暂不',self.say('嗯，先不续了'))
+        with patch.object(nc_assistant,'poll',return_value=0):
+            self.run_shop()
+        self.assertEqual(self.records()[0]['reason'],'renew_match')
+
+    def test_context_required(self):
+        self.legacy()
+        self.assertNotIn('商品 ID',self.say('好'))
+        self.say('续租')
+        self.messages[-1]['id']+=1
+        self.assertNotIn('商品 ID',self.say('是的'))
+        for q in ('嗯','对','好','是的','OK','那就续一个月吧'):
+            self.assertTrue(nc_assistant.YES.fullmatch(q))
+        for q in ('好贵啊','好，另一台也续','好？','不对'):
+            self.assertFalse(nc_assistant.YES.fullmatch(q))
+
+    def test_legacy_contact_changed(self):
+        sid=self.legacy()
+        self.say('续租')
+        self.say('对')
+        with self.a.monitor.db() as db:
+            db.execute("UPDATE servers SET renter_email='changed@example.invalid' WHERE id=?",(sid,))
+        with patch.object(nc_assistant,'poll',return_value=0):
+            self.run_shop()
+        self.assertEqual(self.records()[0]['reason'],'renew_conflict')
+
+    def test_expired_acceptance(self):
+        self.legacy()
+        self.say('续租')
+        self.say('是的')
+        self.now+=timedelta(minutes=16)
+        self.detail.update(created_at=self.now.isoformat())
+        with patch.object(nc_assistant,'poll',return_value=0):
+            self.run_shop()
+        self.assertEqual(self.records()[0]['reason'],'renew_match')
+
+    def test_takeover_cancels(self):
+        self.legacy()
+        self.say('续租')
+        self.say('好')
+        with closing(self.a.get_conn()) as db:
+            row=nc_assistant.current(db,'shop1','chat')
+            self.assertTrue(db.execute('SELECT accepted FROM nc_intent').fetchone()[0])
+            r=self.client.post('/sales/assistant',data=dict(_csrf=self.token,id=row['id'],
+                revision=row['revision'],action='take'))
+            self.assertEqual(r.status_code,303)
+            self.assertIsNone(db.execute('SELECT 1 FROM nc_intent').fetchone())
+
+    def test_lookup_and_release(self):
+        self.legacy()
+        self.change('pause')
+        from nc_renewal import tenants
+        with patch.object(nc_console.Client,'__call__',return_value=dict(sessions=[
+            dict(account_id='shop1',account_role='seller',buyer_user_id='u1',peer_user_id='u1',peer_name='买家甲'),
+            dict(account_id='other',account_role='seller',buyer_user_id='u2',peer_user_id='u2',peer_name='买家乙')])):
+            page=self.client.post('/sales/tenants',data=dict(_csrf=self.token,lookup=1)).get_data(as_text=True)
+            self.assertIn('买家甲',page)
+            self.assertNotIn('买家乙',page)
+        with closing(self.a.get_conn()) as db:
+            s=list(tenants(self.a,db,'shop1',self.now))[-1]
+            self.assertEqual(self.client.post('/sales/tenants',data=dict(_csrf=self.token,
+                sid=s['id'],check=s['check'],remove=1)).status_code,303)
+            self.assertEqual(db.execute('SELECT state FROM nc_orders').fetchone()[0],'closed')
+            self.assertEqual(db.execute('SELECT is_rented FROM servers WHERE id=?',(s['id'],)).fetchone()[0],1)
+
+    def test_model_cannot_approve(self):
+        self.settings.update(service_model=1)
+        self.legacy()
+        self.say('续租')
+        with patch.object(nc_assistant.nc_support,'classify',return_value='clarify') as model:
+            self.assertIn('确认续租',self.say('这样也成吧'))
+            model.assert_called_once()
+        with closing(self.a.get_conn()) as db:
+            self.assertEqual(db.execute('SELECT accepted FROM nc_intent').fetchone()[0],0)
