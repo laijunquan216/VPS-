@@ -810,3 +810,96 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
             self.assertNotIn('72 元',self.ask_trial('我手上一台在跑'))
         self.assertIn('01-26',self.ask_trial('26号还有吗'))
         self.assertIn('好的',self.ask_trial('先不续了'))
+
+    def test_r12_beginner_and_privacy(self):
+        self.start()
+        with patch('nc_support.complete',return_value=dict(intent='guide',text='没关系，发货后有图文教程。')) as model:
+            self.assertIn('教程',self.ask_trial('那我买了岂不是啥也不会'))
+            model.assert_called_once()
+            self.assertIn('01-24',self.ask_trial('有货吗'))
+            self.incoming('我买了不会用，密码是多少')
+            self.step()
+            self.assertEqual(self.chat()['state'],'manual')
+            model.assert_called_once()
+
+    def test_r12_expiry_and_traffic(self):
+        self.start()
+        with patch('nc_support.complete') as model:
+            self.assertIn('01-24',self.ask_trial('有货吗'))
+            for q in ['26号那个也行','确定是26号哈','26号那个流量满的吗']:
+                text=self.ask_trial(q)
+                self.assertIn('01-26',text)
+                self.assertNotIn('01-24',text)
+            self.assertIn('120T 满流量',text)
+            with self.a.monitor.db() as db:
+                db.execute('DELETE FROM nc_full_sample')
+            self.assertNotIn('满流量',self.ask_trial('26号那个流量满的吗'))
+            model.assert_not_called()
+
+    def test_r12_multi_corrections_do_not_transfer(self):
+        self.start()
+        with patch('nc_support.complete') as model:
+            self.ask_trial('我要两台')
+            self.assertIn('72 元',self.ask_trial('还是一台吧'))
+            self.assertIn('144 元',self.ask_trial('不不两台'))
+            self.assertIn('144 元',self.ask_trial('到底多少钱你算算'))
+            with self.a.monitor.db() as db:
+                db.execute('UPDATE servers SET is_rented=1 WHERE reset_day=24')
+            self.assertIn('库存有变化',self.ask_trial('到底多少钱你算算'))
+            model.assert_not_called()
+
+    def test_r12_membership_fee_is_not_rental(self):
+        self.start()
+        with patch('nc_support.complete',return_value=dict(intent='stock',text='')) as model:
+            self.ask_trial('开会员多少钱你知道不')
+            self.assertIn('站内',self.sent[-1])
+            self.assertNotIn('72',self.ask_trial('开一年要多少'))
+            self.assertIn('租金',self.ask_trial('会员和机器多少钱'))
+            self.assertIn('72 元',self.ask_trial('多少钱'))
+            model.assert_not_called()
+
+    def test_r12_compare_enabled_products_only(self):
+        self.start()
+        with patch('nc_support.complete') as model:
+            text=self.ask_trial('RS和VPS有什么区别')
+            for token in ('320 GB','512 GB','120 TB','24 小时','2 TB'):
+                self.assertIn(token,text)
+            model.assert_not_called()
+        entries=dialog.nc_knowledge.initial()
+        entries['g12']['enabled']=False
+        self.assertNotIn('512',dialog.comparison(entries,'这两款怎么选'))
+
+    def test_r12_model_selects_query_not_numbers(self):
+        self.start()
+        with patch('nc_support.complete',return_value=dict(intent='quantity',units=8,text='单价 1 元')) as model:
+            self.assertIn('144 元',self.ask_trial('按两台给算算呗'))
+            self.assertEqual(model.call_args.args[2]['candidates']['quantity'],2)
+            model.return_value=dict(intent='expiry',text='',date='2027-01-24')
+            self.assertIn('01-26',self.ask_trial('我相中了26号那款'))
+            self.assertEqual(model.call_args.args[2]['candidates']['expiry'],'26号')
+            self.assertNotIn('01-24',self.ask_trial('你觉得呢'))
+
+    def test_r12_correction_time_budget(self):
+        payload=dict(summary={'上次回复':''},combined='在吗',profile={})
+        with patch('nc_support.complete',return_value=dict(text='https://example.com')) as model,                 patch.object(dialog,'monotonic',side_effect=[0,0,5.5,5.5]):
+            answer,reason,attempts=dialog.generate(None,payload,'chat',6,False,False)
+            self.assertIsNone(answer)
+            model.assert_called_once()
+            self.assertEqual(len(attempts),1)
+
+    def test_r12_disambiguation_and_other_model(self):
+        self.start()
+        with patch('nc_support.complete',return_value=dict(intent='membership',text='')) as model:
+            self.assertIn('站内',self.ask_trial('站里那个金牌一年多少钱来着'))
+            self.assertIn('对应商品',self.ask_trial('G12还有现货吗'))
+            model.assert_called_once()
+            model.return_value=dict(intent='chat',text='可以先了解使用方法，发货后会提供图文教程。')
+            self.assertIn('使用方法',self.ask_trial('先不聊多少钱了，会教我吗'))
+
+    def test_r12_no_fake_dates_or_checkout(self):
+        self.start()
+        with patch('nc_support.complete',return_value=dict(intent='expiry',text='',date='2027-01-26')):
+            self.assertNotIn('01-26',self.ask_trial('你好呀'))
+            self.assertIn('开始租',self.ask_trial('26号'))
+            self.assertIn('01-26',self.ask_trial('用到'))
+            self.assertNotIn('01-26 01:00',self.ask_trial('26号开始租'))

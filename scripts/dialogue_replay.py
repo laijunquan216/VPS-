@@ -62,12 +62,22 @@ SEMANTIC = [
 ]
 
 
+CONSULT = [
+    ['那我买了岂不是啥也不会','会教我吗','有货吗'],
+    ['有货吗','26号那个也行','确定是26号哈','26号那个流量满的吗','多少钱'],
+    ['来两台','哎等下','还是一台吧','不不两台','到底多少钱你算算'],
+    ['想刷馒头','开会员多少钱你知道不','那这台机器多少钱'],
+    ['RS和VPS有什么区别','这两款硬盘哪个大','G12还有现货吗'],
+]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--live', action='store_true', help='Use paid Cubence calls')
     parser.add_argument('--model', default='gpt-6.1-sol')
     parser.add_argument('--host', choices=['api-lb.cubence.ai','api.cubence.ai'], default='api-lb.cubence.ai')
     suite=parser.add_mutually_exclusive_group()
+    suite.add_argument('--consult',action='store_true',help='第十二轮新手、日期、数量改口、询价对象与机型对比')
     suite.add_argument('--semantic',action='store_true',help='第十一轮指定日期、续租咨询、否定和改口')
     suite.add_argument('--stress',action='store_true',help='第十轮 29 句及连续转人工测试')
     suite.add_argument('--free',action='store_true',help='第九轮自由对话 A–F，含转人工停答')
@@ -75,6 +85,8 @@ def main():
     parser.add_argument('--diagnostics', action='store_true', help='仅在临时测试库开启调试并打印脱敏草稿和耗时')
     args = parser.parse_args()
     groups=SEMANTIC if args.semantic else [QUESTIONS]
+    if args.consult:
+        groups=[[(q,) for q in chain] for chain in CONSULT]
     if args.stress:
         groups=[[(q,) for q in chain] for chain in STRESS]
         groups.append([('找 人 工','在吗'),('有货吗',)])
