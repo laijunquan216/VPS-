@@ -61,9 +61,30 @@ class EndToEnd(YdisksFixture, unittest.TestCase):
             self.send.assert_not_called()
             self.action('pause')
             return
-        self.action('save', shop='acc1', origin=url, item='item1', target=self.sku, price='72',
-                    key='', name='', value='', process_orders=1, auto_ship=1)
+        extra = {}
+        if scenario == 'multi':
+            sid = self.add()
+            with self.a.monitor.db() as db:
+                db.execute("UPDATE servers SET renter_email='',reset_day=24 WHERE id=?",(sid,))
+            self.a.save_log(sid, 'success', self.a.extract_summary(self.a.get_server(sid), '完成'), '完成')
+            extra = dict(assistant=1, purchase_lock=1, multi_buy=1)
+        self.action('save', shop='acc1', origin=url, item='item1', target='p:1' if extra else self.sku, price='72',
+                    key='', name='', value='', process_orders=1, auto_ship=1, **extra)
         self.action('activate', confirm='yes')
+        if scenario == 'multi':
+            # Simulate the preceding two messages before polling the Go shop's paid order.
+            import nc_purchase
+            import nc_assistant
+            cfg = json.loads(self.row()['settings'])
+            ts, rev = int(self.now.timestamp()), self.row()['rev']
+            with closing(self.a.get_conn()) as db, db:
+                db.execute('BEGIN IMMEDIATE')
+                draft = nc_assistant.reply(self.a,db,cfg,'item1','我要两台','u1')
+                nc_purchase.remember(db,'acc1','demo','u1','item1',draft,dict(id=10),rev,ts)
+                draft = {}
+                nc_purchase.decide(self.a,db,cfg,'demo','u1',cfg['bindings'][0],'好',10,dict(state='sent'),rev,draft)
+                nc_purchase.remember(db,'acc1','demo','u1','item1',draft,dict(id=11),rev,ts)
+                self.assertIn('锁定 2 台',draft['text'])
         if scenario in ('price', 'handoff'):
             reason = 'price_mismatch' if scenario == 'price' else 'check_session'
             report = self.step(True)
@@ -81,6 +102,11 @@ class EndToEnd(YdisksFixture, unittest.TestCase):
         self.assertEqual(self.send.call_args.args[1], 'demo@example.invalid')
         report = self.step()
         event = 'platform_confirmed' if scenario in ('success','renewal') else 'check_delivery'
+        if scenario == 'multi':
+            event = 'check_platform_shipment'
+            body = self.send.call_args.args[2].get_content()
+            for ip in ('192.0.2.1','192.0.2.3'):
+                self.assertEqual(body.count('IP address: '+ip),1)
         self.assertEqual(report['totals'].get(event), 1, report)
         self.step()
         nc_delivery.run(self.a, self.now)

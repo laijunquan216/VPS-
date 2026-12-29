@@ -86,7 +86,7 @@ def bind(panel,db,shop,now,form):
 def leases(db,shop,buyer,ts):
     return db.execute("""SELECT o.*,l.fingerprint,y.payment,d.status delivery,d.sent FROM nc_orders o
         JOIN nc_customers c ON c.id=o.customer_id LEFT JOIN nc_legacy l ON l.id=o.id
-        LEFT JOIN nc_yd_orders y ON y.order_id=o.id LEFT JOIN nc_delivery d ON d.order_id=o.id
+        LEFT JOIN nc_bundle b ON b.id=o.id LEFT JOIN nc_yd_orders y ON y.order_id=coalesce(b.parent,o.id) LEFT JOIN nc_delivery d ON d.order_id=o.id
         WHERE o.channel='闲鱼' AND o.shop=? AND c.buyer=? AND o.state='confirmed'
         AND o.starts<=? AND o.ends>? ORDER BY o.id""",(shop,buyer,ts,ts)).fetchall()
 

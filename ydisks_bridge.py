@@ -160,6 +160,7 @@ class Bridge:
                     'invalid_binding')
             group[key] = b
             skus.add(b['sku'])
+        self.multi_buy = cfg.get('multi_buy') is True and cfg.get('purchase_lock') is True
         self.checkout = self.reserved = None
         self.select_stock = None
         self.pools = set()
@@ -393,10 +394,14 @@ class Bridge:
 
     def binding(self, o):
         require(o['status'] == 'pending_ship' and not o.get('system_shipped') and
-                o['quantity'] == '1' and not o.get('is_bargain'), 'manual_order')
+                not o.get('is_bargain'), 'manual_order')
         group = self.bindings.get(o['item_id'], {})
         b = next((b for b in group.values() if spec(b) == spec(o)), None)
         require(b is not None, 'unmapped_spec')
+        if o['quantity']!='1':
+            require(self.multi_buy and b['sku'] in self.pools and
+                    o['quantity'] in tuple(map(str,range(2,11))), 'manual_order')
+            b = dict(b,amount_cents=b['amount_cents']*int(o['quantity']))
         require(re.fullmatch(r'[0-9]{1,8}(?:\.[0-9]{1,2})?', o['amount']) and
                 Decimal(o['amount']) * 100 == b['amount_cents'], 'price_mismatch')
         if b['sku'] in self.pools:
@@ -500,7 +505,7 @@ class Bridge:
     def finish_shipment(self, job, detail):
         num = job['num']
         state = self.db.execute('SELECT state FROM consign WHERE num=?', (num,)).fetchone()
-        if not state or not self.enroll:
+        if detail.get('quantity')!='1' or not state or not self.enroll:
             self.emit('check_platform_shipment', order=num)
             return
         require(state[0] == 'ready', 'shipment_uncertain')
@@ -514,7 +519,7 @@ class Bridge:
         current = self.panel('status', who)['order']
         fields = dict(who, sku=job['sku'], amount_cents=job['cents'], state='confirmed',
                       delivery='sent', payment='paid', revision=job['revision'])
-        require(current['review'] is False and all(current[k] == v for k, v in fields.items()),
+        require(current.get('units',1)==1 and current['review'] is False and all(current[k] == v for k, v in fields.items()),
                 'check_delivery')
         # Reserve before sending. A crash or ambiguous response requires manual inspection.
         changed = self.db.execute("UPDATE consign SET state='uncertain' WHERE num=? AND state='ready'",
@@ -554,6 +559,7 @@ class Bridge:
             require(self.since <= timestamp(o['created_at']) <= self.clock() + 60, 'outside_window')
             require(self.clock() - timestamp(o['created_at']) <= 1800, 'old_order')
             b = self.binding(o)
+            require(o['quantity']=='1' or self.checkout,'manual_order')
             sku = b['sku']
             if sku in self.pools:
                 counts = self.inventory()
@@ -581,6 +587,8 @@ class Bridge:
             data = self.panel(route, dict(who, **fields))['order']
             require(all(data[k] == v for k, v in who.items()) and
                     data['sku'] == job['sku'] and data['amount_cents'] == job['cents'], 'nc_mismatch')
+            if o['status']=='pending_ship':
+                require(str(data.get('units',1))==o['quantity'],'order_changed')
             return data
 
         def payable(detail):
@@ -592,7 +600,7 @@ class Bridge:
                     order('payment', status='review', amount_cents=job['cents'])
                 raise Hold('review_refund')
             b = self.binding(detail)
-            require(accepts(b,job), 'mapping_changed')
+            require(accepts(b,job) and detail['quantity']==o['quantity'], 'mapping_changed')
 
         payable(o)
         if job['result'] is None:

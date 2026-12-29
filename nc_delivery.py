@@ -27,6 +27,16 @@ def schema(db):
         sent INTEGER)""")
     db.execute("CREATE INDEX IF NOT EXISTS nc_delivery_due ON nc_delivery(status,due)")
 
+    # Child rows protect each machine/log. Only the parent owns the SMTP attempt.
+    db.execute("""CREATE TRIGGER IF NOT EXISTS nc_bundle_delivery AFTER UPDATE ON nc_delivery
+        WHEN EXISTS (SELECT 1 FROM nc_bundle WHERE parent=NEW.order_id AND id=NEW.order_id)
+        BEGIN
+          UPDATE nc_delivery SET address=NEW.address,masked=NEW.masked,status=NEW.status,
+            due=NEW.due,attempts=NEW.attempts,failures=NEW.failures,revision=NEW.revision,
+            updated=NEW.updated,reason=NEW.reason,sent=NEW.sent
+          WHERE order_id IN (SELECT id FROM nc_bundle WHERE parent=NEW.order_id AND id!=NEW.order_id);
+        END""")
+
 
 def mailbox(raw):
     value = raw.strip(' ')
@@ -47,7 +57,7 @@ def owner(db, sid, ts, future=False):
     # A reservation must never block delivery to the previous tenant before handover.
     when = "o.starts>?" if future else "o.starts<=?"
     return db.execute(f"""SELECT o.id FROM nc_orders o LEFT JOIN nc_delivery d ON d.order_id=o.id
-                          LEFT JOIN nc_yd_orders y ON y.order_id=o.id
+                          LEFT JOIN nc_bundle b ON b.id=o.id LEFT JOIN nc_yd_orders y ON y.order_id=coalesce(b.parent,o.id)
                           WHERE o.server_id=? AND o.state='confirmed' AND {when} AND o.ends>?
                           AND (y.order_id IS NOT NULL OR d.status!='stopped') LIMIT 1""", (sid, ts, ts)).fetchone()
 
@@ -81,6 +91,14 @@ def checked_address(data):
 
 def bind(panel, db, order, ts, data):
     """Caller validates payment and owns the write transaction."""
+    import nc_orders
+    group=nc_orders.members(db,order)
+    for part in group:
+        result=bind_one(panel,db,part,ts,data)
+    return result
+
+
+def bind_one(panel,db,order,ts,data):
     address = checked_address(data)
     sid, oid = order['server_id'], order['id']
     s = db.execute("SELECT * FROM servers WHERE id=?", (sid,)).fetchone()
@@ -156,6 +174,12 @@ def stop(db, oid, ts):
 def mark_sent(db, order, ts, address, zone, reason):
     db.execute("""UPDATE nc_delivery SET status='sent',sent=?,reason=?,updated=?,revision=revision+1
                   WHERE order_id=?""", (ts, reason, ts, order['id']))
+    import nc_orders
+    for part in nc_orders.members(db,order):
+        stamp_server(db,part,ts,address,zone)
+
+
+def stamp_server(db,order,ts,address,zone):
     if order['state'] == 'confirmed' and order['starts'] <= ts < order['ends']:
         db.execute("""UPDATE servers SET delivery_email_sent_at=?,renter_email=?
                       WHERE id=? AND is_rented=1 AND renter_name=? AND renter_email IN ('',?)""",
@@ -186,11 +210,14 @@ def manage(panel, db, order, ts, data):
                       WHERE order_id=?""", (panel.encrypt_credential(address), mask(address), ts, oid))
         return '已更正本单邮箱，发货计划保持不变。'
     if action == 'retry' and d['status'] == 'failed' and data.get('checked') == '1':
-        log = latest(db, order['server_id'])
-        if not log or (order['kind'] == 'future' and d['log_id'] != log['id']):
-            raise Invalid('未找到对应的交接记录，请核对重置任务。')
+        import nc_orders
+        for part in nc_orders.members(db,order):
+            log = latest(db, part['server_id'])
+            if not log or (part['kind'] == 'future' and d['log_id'] != log['id']):
+                raise Invalid('未找到对应的交接记录，请核对重置任务。')
+            db.execute('UPDATE nc_delivery SET log_id=? WHERE order_id=?',(log['id'],part['id']))
         db.execute("""UPDATE nc_delivery SET status='queued',reason='',due=max(due,?),failures=0,
-                      log_id=?,updated=?,revision=revision+1 WHERE order_id=?""", (ts, log['id'], ts, oid))
+                      updated=?,revision=revision+1 WHERE order_id=?""", (ts, ts, oid))
         return '已重新加入发货队列。'
     raise Invalid('当前状态无法执行此操作，请核对发货记录。')
 
@@ -260,6 +287,27 @@ def prepare(panel, db, order, d):
     return cfg, address, message
 
 
+def prepare_group(panel,db,group,ts):
+    if len(group)==1:
+        return prepare(panel,db,group[0],record(db,group[0]['id']))
+    blocks=[]
+    for index,part in enumerate(group,1):
+        d=record(db,part['id'])
+        if not d or d['status'] not in ('queued','retry') or part['state']!='confirmed' or not part['starts']<=ts<part['ends']:
+            raise Invalid('合单明细状态异常，整单暂停发货')
+        current=prepare(panel,db,part,d)
+        if index==1:
+            cfg,address,message=current
+        elif current[1]!=address:
+            raise Invalid('合单收件邮箱不一致')
+        end=datetime.fromtimestamp(part['ends'],panel.TIMEZONE)
+        blocks.append(f"【{index}/{len(group)}】{part['machine']} · 到期 {end:%Y-%m-%d %H:%M}（北京时间）\n"
+                      +current[2].get_content())
+    message.replace_header('Subject',f'[服务器发货] 共 {len(group)} 台')
+    message.set_content('\n\n'.join(blocks))
+    return cfg,address,message
+
+
 def claim(panel, oid, ts, console_rev=None):
     with closing(panel.get_conn()) as db, db:
         db.execute('BEGIN IMMEDIATE')
@@ -277,14 +325,15 @@ def claim(panel, oid, ts, console_rev=None):
             db.execute("""UPDATE nc_delivery SET status='stopped',reason='平台付款状态需核实',
                           updated=?,revision=revision+1 WHERE order_id=?""", (ts, oid))
             return
-        sid = o['server_id']
-        if db.execute("""SELECT 1 FROM task_queue WHERE server_id=? AND status IN ('queued','running','retrying')
+        import nc_orders
+        group=nc_orders.members(db,o)
+        if any(db.execute("""SELECT 1 FROM task_queue WHERE server_id=? AND status IN ('queued','running','retrying')
                          UNION ALL SELECT 1 FROM monitor_tasks WHERE server_id=? AND status IN ('queued','running','retrying')
-                         LIMIT 1""", (sid, sid)).fetchone():
+                         LIMIT 1""", (part["server_id"],)*2).fetchone() for part in group):
             db.execute("""UPDATE nc_delivery SET due=?,reason='等待服务器任务结束' WHERE order_id=?""", (ts+60, oid))
             return
         try:
-            bundle = prepare(panel, db, o, d)
+            bundle = prepare_group(panel,db,group,ts)
         except Exception as exc:
             reason = str(exc) if isinstance(exc, Invalid) else '无法生成发货邮件，请核对配置和加密密钥'
             db.execute("""UPDATE nc_delivery SET status='failed',reason=?,updated=?,revision=revision+1
@@ -340,6 +389,7 @@ def run(panel, now=None):
                       (SELECT id FROM nc_orders WHERE state!='confirmed' OR ends<=?)""", (ts, ts))
         console_rev = panel.nc_console.state(db)['rev']
         due = db.execute("""SELECT order_id FROM nc_delivery WHERE status IN ('queued','retry')
+                            AND NOT EXISTS (SELECT 1 FROM nc_bundle b WHERE b.id=nc_delivery.order_id AND b.id!=b.parent)
                             AND due<=? ORDER BY due,order_id LIMIT 10""", (ts,)).fetchall()
     for (oid,) in due:
         if not panel.nc_console.before_delivery(panel, oid):

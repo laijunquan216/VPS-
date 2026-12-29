@@ -119,7 +119,7 @@ func (p *ncPanelShop) SendText(_ context.Context, in chat.OutgoingInput) (*chat.
 
 // TestNCPanelHTTP 仅由 NC 的测试脚本通过 Go overlay 注入，不编入生产程序。
 func TestNCPanelHTTP(t *testing.T) {
-	for _, scenario := range []string{"success", "failure", "price", "handoff", "assistant", "renewal"} {
+	for _, scenario := range []string{"success", "failure", "price", "handoff", "assistant", "renewal", "multi"} {
 		t.Run(scenario, func(t *testing.T) {
 			// srv、store 和 cleanup 使用独立 SQLite 与无账号运行时的测试服务器。
 			srv, store, cleanup := newTestServer(t)
@@ -135,7 +135,10 @@ func TestNCPanelHTTP(t *testing.T) {
 			}
 			srv.applications.orders, srv.applications.chat, srv.applications.itemStock = p, p, p
 			// amount 控制成交价异常场景。
-			amount := "72"
+			amount, quantity := "72", "1"
+			if scenario == "multi" {
+				amount, quantity = "144", "2"
+			}
 			if scenario == "price" {
 				amount = "72.01"
 			}
@@ -143,7 +146,7 @@ func TestNCPanelHTTP(t *testing.T) {
 			if _, err := store.DB.ExecContext(t.Context(), `UPDATE cookies SET auto_confirm=1,auto_consign=1 WHERE id='acc1'`); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := store.DB.ExecContext(t.Context(), `INSERT INTO orders(order_id,item_id,buyer_id,order_status,cookie_id,chat_id,quantity,amount,created_at) VALUES('001','item1','u1','pending_ship','acc1','demo','1',?,'2026-12-28 04:00:00')`, amount); err != nil {
+			if _, err := store.DB.ExecContext(t.Context(), `INSERT INTO orders(order_id,item_id,buyer_id,order_status,cookie_id,chat_id,quantity,amount,created_at) VALUES('001','item1','u1','pending_ship','acc1','demo',?,?,'2026-12-28 04:00:00')`, quantity, amount); err != nil {
 				t.Fatal(err)
 			}
 			if scenario == "renewal" {
@@ -176,7 +179,7 @@ func TestNCPanelHTTP(t *testing.T) {
 				t.Fatal("库存或档期未同步")
 			}
 			// want 是各场景应触发的聊天次数和平台确认次数。
-			want := map[string][2]int{"success": {3, 1}, "failure": {2, 0}, "price": {0, 0}, "handoff": {0, 0}, "assistant": {1, 0}, "renewal": {3, 1}}
+			want := map[string][2]int{"success": {3, 1}, "failure": {2, 0}, "price": {0, 0}, "handoff": {0, 0}, "assistant": {1, 0}, "renewal": {3, 1}, "multi": {3, 0}}
 			if [2]int{p.sent, p.shipped} != want[scenario] {
 				t.Fatalf("消息 %d，发货 %d", p.sent, p.shipped)
 			}

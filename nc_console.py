@@ -141,6 +141,8 @@ def parse(form, old, choices, now):
             require(source in choices or b in cfg.get('bindings', []), '该档期已不可售，请刷新库存。')
             settings['bindings'].append(b)
     settings['purchase_lock'] = form.get('purchase_lock')=='1'
+    settings['multi_buy'] = form.get('multi_buy')=='1'
+    require(not settings['multi_buy'] or settings['purchase_lock'],'多台合购需开启购买锁定。')
     if settings['purchase_lock']:
         require(settings['assistant'] and flags['process_orders'] and
                 any(b['sku'].startswith('p:') for b in settings['bindings']),
@@ -417,17 +419,21 @@ def before_delivery(panel, oid):
                      or not cfg.get('flags', {}).get('process_orders')
                      or (gate['online'] and not cfg.get('check_online'))):
             return False
-        if not cfg.get('check_online') or not cfg.get('flags', {}).get('process_orders'):
+        group=db.execute('SELECT * FROM nc_bundle WHERE id=?',(oid,)).fetchone()
+        if group and (not gate or not cfg.get('multi_buy')):
+            return False
+        if not group and (not cfg.get('check_online') or not cfg.get('flags', {}).get('process_orders')):
             return True
         shop = cfg['cookie_id']
         o = db.execute(api.LEDGER + ' AND o.id=?', (shop, oid)).fetchone()
         if not o or o['payment'] != 'paid':
-            return True
+            return not group
         if not row['active']:
             return False
         try:
             client = Client(cfg['origin'], panel.decrypt_credential(row['secret']), '/api/v1')
-            require(client('GET', '/accounts/runtime-status')[shop]['connected'] is True, 'account_offline')
+            if cfg.get('check_online'):
+                require(client('GET', '/accounts/runtime-status')[shop]['connected'] is True, 'account_offline')
             b = Bridge(dict(cfg, since=row['started']), None, client)
             num = ident(o['number'])
             detail = b.detail(num)
@@ -439,7 +445,7 @@ def before_delivery(panel, oid):
             sku = o['slot'].split('/', 1)[1]
             require(detail['item_id'] in b.bindings and detail['status'] == 'pending_ship'
                     and not detail.get('system_shipped') and not detail.get('is_bargain')
-                    and detail.get('quantity') == '1' and Decimal(detail['amount'])*100 == o['cents'],
+                    and detail.get('quantity') == (str(group['units']) if group else '1') and Decimal(detail['amount'])*100 == o['cents'],
                     'check_payment')
             if detail['item_id'] in b.calendars:
                 from ydisks_bridge import day, spec
@@ -447,7 +453,11 @@ def before_delivery(panel, oid):
                 require(sku.startswith(str(c['group_id']) + '/future/') and c['amount_cents'] == o['cents']
                         and spec(detail) == ('起租日期', day(o['starts'])), 'mapping_changed')
             else:
-                require(b.binding(detail)['sku'] == sku, 'mapping_changed')
+                source=b.binding(detail)['sku']
+                from ydisks_bridge import pool_matches
+                require(source==sku or pool_matches(source,sku),'mapping_changed')
+                if group:
+                    require(detail['item_id']==group['item'] and pool_matches(source,sku),'mapping_changed')
             active(db, row['rev'])
             return True
         except Exception as exc:

@@ -1,5 +1,6 @@
-"""Opt-in single-unit checkout. Only the local order ledger owns inventory."""
+"""Opt-in stock checkout. Only the local order ledger owns inventory."""
 from datetime import datetime
+import json
 import re
 import secrets
 
@@ -31,15 +32,27 @@ def release(db, shop, chat, ts):
 def remember(db, shop, chat, buyer, item, draft, sent, rev, ts):
     db.execute('DELETE FROM nc_purchase_prompt WHERE shop=? AND chat=?',(shop,chat))
     if draft.get('hold_id'):
-        db.execute('UPDATE nc_purchase_hold SET delivered=1 WHERE oid=?',(draft['hold_id'],))
+        db.execute("""UPDATE nc_purchase_hold SET delivered=1 WHERE oid=?
+            OR oid IN (SELECT id FROM nc_bundle WHERE parent=?)""",(draft['hold_id'],)*2)
     elif draft.get('offer') and draft['offer'][0] and not draft['manual']:
         sku,cents,_ = draft['offer']
+        if draft.get('plan_skus'):
+            sku=json.dumps(draft['plan_skus'])
         db.execute('INSERT INTO nc_purchase_prompt VALUES(?,?,?,?,?,?,?,?,?)',
                    (shop,chat,digest(buyer),item,sku,cents,rev,sent['id'],ts+nc_orders.TTL))
 
 
-def notice(panel, row):
+def notice(panel, db, row):
     expiry = datetime.fromtimestamp(row['expires'],panel.TIMEZONE)
+    group = nc_orders.members(db,row)
+    if len(group)>1:
+        dates = {}
+        for r in group:
+            end = datetime.fromtimestamp(r['ends'],panel.TIMEZONE)
+            dates[end] = dates.get(end,0)+1
+        parts = '，'.join(f'{n} 台至 {end:%m月%d日 %H:%M}' for end,n in dates.items())
+        return (f"已为您锁定 {len(group)} 台，{parts}。请在北京时间 {expiry:%m月%d日 %H:%M:%S} 前"
+                f"一次拍当前商品 {len(group)} 件，合计 {row['cents']/100:.2f} 元。请勿拆单，付款后确认邮箱，统一发一封邮件。")
     end = datetime.fromtimestamp(row['ends'],panel.TIMEZONE)
     return (f"已为您锁定 1 台，租期至 {end:%m月%d日 %H:%M}。请在北京时间 {expiry:%m月%d日 %H:%M:%S} "
             f"前拍当前商品 1 件并付款 {row['cents']/100:.2f} 元，付款后按提示确认邮箱。")
@@ -49,7 +62,7 @@ HELD = """SELECT o.*,h.chat,h.item,h.rev,h.delivered FROM nc_purchase_hold h
           JOIN nc_orders o ON o.id=h.oid AND h.shop=o.shop
           JOIN nc_customers c ON c.id=o.customer_id
           WHERE o.shop=? AND o.channel='闲鱼' AND c.buyer=? AND o.state='held'
-          AND o.number LIKE 'NC-HOLD-%' AND o.expires>?"""
+          AND o.number LIKE 'NC-HOLD-%' AND o.expires>? ORDER BY o.id"""
 
 
 def decide(panel, db, cfg, chat, buyer, binding, q, previous, old, rev, draft):
@@ -68,7 +81,7 @@ def decide(panel, db, cfg, chat, buyer, binding, q, previous, old, rev, draft):
         return
     if held:
         if held['chat']==chat and held['item']==item and held['rev']==rev and held['delivered']:
-            draft.update(topic='现货已锁定',text=notice(panel,held))
+            draft.update(topic='现货已锁定',text=notice(panel,db,held))
         else:
             draft.update(topic='核对预留',text='已有预留，请回原会话核对，不要重复下单。',manual=True)
         return
@@ -76,24 +89,43 @@ def decide(panel, db, cfg, chat, buyer, binding, q, previous, old, rev, draft):
     if not (ACCEPT.fullmatch(q) and prompt and prompt['buyer']==digest(buyer) and prompt['item']==item and
             prompt['rev']==rev and old and old['state']=='sent' and previous==prompt['prompt']
             and prompt['expires']>ts and prompt['cents']==binding['amount_cents']
-            and pool_matches(binding['sku'],prompt['sku'])):
+            and (prompt['sku'].startswith('[') or pool_matches(binding['sku'],prompt['sku']))):
         draft.update(topic='重新询价',text='请回复「有货吗」重新确认当前价格和到期时间，暂时别拍。')
         return
+    plan=[prompt['sku']]
+    if prompt['sku'].startswith('['):
+        plan=json.loads(prompt['sku'])
+        require(cfg.get('multi_buy') and 2<=len(plan)<=10 and all(pool_matches(binding['sku'],sku) for sku in plan),'purchase_review')
+        if q.rstrip('。！!') in ('就这台','给我留一台','来一台'):
+            draft.update(topic='重新询价',text='数量有变化，请回复「有货吗」重新查询单台现货。')
+            return
     nc_orders.expire(db,ts)
-    slot = next((key for key,opt in nc_orders.options(panel,db,now).items()
-                 if key.split('/',1)[1]==prompt['sku'] and opt['ends']>ts+nc_orders.TTL),None)
-    if not slot:
-        draft.update(topic='档期已变化',text='刚才那档已无法预留，请先别拍。回复「有货吗」可查最新现货。')
-        return
-    number = 'NC-HOLD-'+secrets.token_hex(12)
-    nc_orders.create(panel,db,now,dict(channel='闲鱼',shop=shop,buyer=buyer,number=number,
-                     slot=slot,amount=f"{prompt['cents']/100:.2f}"))
-    order = db.execute("SELECT * FROM nc_orders WHERE shop=? AND channel='闲鱼' AND number=?",
-                       (shop,number)).fetchone()
-    db.execute('INSERT INTO nc_purchase_hold(oid,shop,chat,item,rev,prompt) VALUES(?,?,?,?,?,?)',
-               (order['id'],shop,chat,item,rev,prompt['prompt']))
+    available = {}
+    for key,opt in nc_orders.options(panel,db,now).items():
+        if opt['ends']>ts+nc_orders.TTL:
+            available.setdefault(key.split('/',1)[1],[]).append(key)
+    slots=[]
+    for sku in plan:
+        if not available.get(sku):
+            draft.update(topic='档期已变化',text='刚才那档已无法预留，请先别拍。回复「有货吗」可查最新现货。')
+            return
+        slots.append(available[sku].pop())
+    order=None
+    for slot in slots:
+        number = 'NC-HOLD-'+secrets.token_hex(12)
+        total = len(plan)*prompt['cents']
+        nc_orders.create(panel,db,now,dict(channel='闲鱼',shop=shop,buyer=buyer,number=number,
+                         slot=slot,amount='' if order else f"{total//100}.{total%100:02d}"))
+        part = db.execute("SELECT * FROM nc_orders WHERE shop=? AND channel='闲鱼' AND number=?",
+                           (shop,number)).fetchone()
+        order=order or part
+        if len(plan)>1:
+            db.execute('INSERT INTO nc_bundle VALUES(?,?,?,?,?)',
+                       (part['id'],order['id'],len(plan),prompt['cents'],item))
+        db.execute('INSERT INTO nc_purchase_hold(oid,shop,chat,item,rev,prompt) VALUES(?,?,?,?,?,?)',
+                   (part['id'],shop,chat,item,rev,prompt['prompt']))
     db.execute('DELETE FROM nc_purchase_prompt WHERE shop=? AND chat=?',(shop,chat))
-    draft.update(topic='现货已锁定',text=notice(panel,order),hold_id=order['id'])
+    draft.update(topic='现货已锁定',text=notice(panel,db,order),hold_id=order['id'])
 
 
 def attach(panel, db, shop, rev, order, binding):
@@ -112,13 +144,20 @@ def attach(panel, db, shop, rev, order, binding):
                 and row['created']<=created<row['expires'] and created<=ts+60,'purchase_review')
         sku = row['slot'].split('/',1)[1]
         require(pool_matches(binding['sku'],sku),'purchase_review')
+        group=nc_orders.members(db,row)
+        require(str(len(group))==order['quantity'] and all(pool_matches(binding['sku'],r['slot'].split('/',1)[1])
+                for r in group),'purchase_review')
         if existing:
             require(row['buyer']==buyer and db.execute('SELECT 1 FROM nc_yd_orders WHERE order_id=?',
                     (row['id'],)).fetchone(),'purchase_review')
             return sku
         require(row['delivered'] and not db.execute('SELECT 1 FROM nc_renewals WHERE shop=? AND number=?',
                 (shop,num)).fetchone(),'purchase_review')
-        db.execute('UPDATE nc_orders SET number=? WHERE id=?',(num,row['id']))
+        require(not num.upper().startswith(('NC-HOLD-','NC-PART-')),'purchase_review')
+        for r in group:
+            require(r['state']=='held' and r['number'].startswith('NC-HOLD-'),'purchase_review')
+            number=num if r['id']==row['id'] else 'NC-PART-'+str(row['id'])+'-'+str(r['id'])
+            db.execute('UPDATE nc_orders SET number=? WHERE id=?',(number,r['id']))
         db.execute('INSERT INTO nc_yd_orders(order_id,updated) VALUES(?,?)',(row['id'],ts))
         return sku
 

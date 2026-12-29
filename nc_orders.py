@@ -37,6 +37,11 @@ def schema(db):
         FOREIGN KEY(customer_id,channel,shop) REFERENCES nc_customers(id,channel,shop))""")
     db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS nc_active_slot ON nc_orders(server_id,ends)
                   WHERE state IN ('held','confirmed')""")
+    db.execute("""CREATE TABLE IF NOT EXISTS nc_bundle(
+        id INTEGER PRIMARY KEY REFERENCES nc_orders(id), parent INTEGER NOT NULL REFERENCES nc_orders(id),
+        units INTEGER NOT NULL CHECK(units BETWEEN 2 AND 10), unit_price INTEGER NOT NULL CHECK(unit_price>0),
+        item TEXT NOT NULL)""")
+    db.execute("CREATE INDEX IF NOT EXISTS nc_bundle_parent ON nc_bundle(parent)")
     db.execute("""CREATE TABLE IF NOT EXISTS nc_renewals(
         id INTEGER PRIMARY KEY AUTOINCREMENT, shop TEXT NOT NULL, number TEXT NOT NULL,
         item TEXT NOT NULL, cents INTEGER NOT NULL CHECK(cents>0), created INTEGER NOT NULL,
@@ -51,6 +56,24 @@ def schema(db):
         item TEXT, cents INTEGER, rev INTEGER, expires INTEGER, prompt INTEGER, accepted INTEGER,
         PRIMARY KEY(shop,buyer))""")
     db.execute("CREATE INDEX IF NOT EXISTS nc_history ON nc_orders(customer_id,id)")
+
+
+def members(db, order):
+    """Return the complete group in allocation order. Never accept a child as a payment."""
+    group = db.execute('SELECT * FROM nc_bundle WHERE id=?',(order['id'],)).fetchone()
+    if not group:
+        return [order]
+    rows = db.execute("""SELECT o.* FROM nc_orders o JOIN nc_bundle b ON b.id=o.id
+        WHERE b.parent=? AND b.units=? AND b.unit_price=? AND b.item=? ORDER BY o.id""",
+        (order['id'],group['units'],group['unit_price'],group['item'])).fetchall()
+    if (len(rows)!=group['units'] or rows[0]['id']!=order['id']
+            or order['cents']!=group['units']*group['unit_price']
+            or len({r['server_id'] for r in rows})!=len(rows)
+            or any(r['kind']!='stock' or r['channel']!='闲鱼' or
+                   any(r[k]!=order[k] for k in ('shop','customer_id','gid','created','expires','label'))
+                   for r in rows)):
+        raise Conflict('多台订单不完整，请核对主单。')
+    return rows
 
 
 def clock(panel):
@@ -212,6 +235,9 @@ def change(panel, data):
         order = db.execute('SELECT * FROM nc_orders WHERE id=?', (oid,)).fetchone()
         if not order or not oid.isdecimal():
             raise Conflict('未找到订单。')
+        delivered = action=='close' and db.execute(
+            "SELECT 1 FROM nc_delivery WHERE order_id=? AND status='sent'",(oid,)).fetchone()
+        group = [order] if delivered else members(db,order)
         if order['number'].startswith('NC-HOLD-') and action!='cancel':
             raise Conflict('购买预留仅允许取消，等待平台核验付款。')
         if action != 'close' and db.execute('SELECT 1 FROM nc_legacy WHERE id=?',(oid,)).fetchone():
@@ -235,7 +261,8 @@ def change(panel, data):
             new, message = 'closed', '已结束订单保护。出租或预订记录仍保留，请核对后在出租管理处理。'
         else:
             raise Conflict('订单状态已变化或操作不适用，请刷新核对。')
-        db.execute('UPDATE nc_orders SET state=?,closed_at=? WHERE id=?', (new, ts, oid))
+        db.executemany('UPDATE nc_orders SET state=?,closed_at=? WHERE id=? AND state=?',
+                       [(new,ts,r['id'],current) for r in group])
         return message
 
 
@@ -307,11 +334,13 @@ def conflicts(db, now, sid=None, *, scope='all', name=None, email=None, edits=No
 
 def backup(db):
     return {table: [dict(r) for r in db.execute(f'SELECT * FROM {table} ORDER BY id')]
-            for table in ('nc_customers', 'nc_orders', 'nc_renewals', 'nc_legacy')}
+            for table in ('nc_customers', 'nc_orders', 'nc_renewals', 'nc_legacy', 'nc_bundle')}
 
 
 def restore(db, data, now):
     previous = backup(db)
+    if isinstance(data,dict) and 'nc_bundle' not in data:
+        data = dict(data,nc_bundle=[])
     if isinstance(data, dict) and 'nc_legacy' not in data:
         data = dict(data, nc_legacy=[])
     db.execute('DELETE FROM nc_intent')
@@ -340,6 +369,12 @@ def restore(db, data, now):
                      OR EXISTS(SELECT 1 FROM nc_orders x WHERE x.channel='闲鱼' AND x.shop=r.shop
                              AND x.number=r.number)""").fetchone():
         raise Conflict('续租流水与原订单不一致。')
+    if db.execute("PRAGMA foreign_key_check(nc_bundle)").fetchone():
+        raise Conflict('多台订单缺少明细。')
+    for parent, count in db.execute('SELECT parent,count(*) FROM nc_bundle GROUP BY parent'):
+        order = db.execute('SELECT * FROM nc_orders WHERE id=?',(parent,)).fetchone()
+        if count<2 or len(members(db,order))!=count:
+            raise Conflict('多台订单数量不符。')
     for sid, spans in locks(db, now).items():
         server = db.execute('SELECT * FROM servers WHERE id=?', (sid,)).fetchone()
         seen = {}
@@ -377,11 +412,14 @@ def install(panel):
             choices = options(panel, db, now)
             query = """WITH ledger AS (
                 SELECT o.*,c.buyer,y.payment,d.status AS delivery,d.masked,d.attempts,d.revision,d.reason,
-                       d.due,d.sent,d.message_id,
-                    CASE WHEN state='held' AND expires<=? THEN 'expired'
-                         WHEN state='confirmed' AND ends<=? THEN 'ended' ELSE state END AS effective
+                       d.due,d.sent,coalesce(main.message_id,d.message_id) AS message_id,
+                       b.parent,b.units,b.unit_price,root.number AS platform_number,
+                    CASE WHEN o.state='held' AND o.expires<=? THEN 'expired'
+                         WHEN o.state='confirmed' AND o.ends<=? THEN 'ended' ELSE o.state END AS effective
                 FROM nc_orders o JOIN nc_customers c ON o.customer_id=c.id
-                LEFT JOIN nc_yd_orders y ON y.order_id=o.id
+                LEFT JOIN nc_bundle b ON b.id=o.id LEFT JOIN nc_orders root ON root.id=b.parent
+                LEFT JOIN nc_yd_orders y ON y.order_id=coalesce(b.parent,o.id)
+                LEFT JOIN nc_delivery main ON main.order_id=b.parent
                 LEFT JOIN nc_delivery d ON d.order_id=o.id)
                 SELECT * FROM ledger WHERE 1=1"""
             params = [ts, ts]
@@ -390,8 +428,8 @@ def install(panel):
                 params.append(request.args['oid'])
             if q:
                 query += " AND (" + " OR ".join(f'instr(lower({k}),lower(?))>0' for k in
-                                                 ('number','buyer','label','machine','shop','model')) + ")"
-                params.extend([q] * 6)
+                                                 ('number','platform_number','buyer','label','machine','shop','model')) + ")"
+                params.extend([q] * 7)
             if customer:
                 query += " AND customer_id=?"
                 params.append(customer)

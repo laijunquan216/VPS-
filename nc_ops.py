@@ -68,7 +68,7 @@ def orders(db, ts):
         EXISTS(SELECT 1 FROM task_queue t WHERE t.server_id=o.server_id
                AND t.status IN ('queued','running','retrying')) AS busy
         FROM nc_orders o LEFT JOIN nc_delivery d ON d.order_id=o.id
-        LEFT JOIN nc_yd_orders y ON y.order_id=o.id
+        LEFT JOIN nc_bundle b ON b.id=o.id LEFT JOIN nc_yd_orders y ON y.order_id=coalesce(b.parent,o.id)
         WHERE (o.state='confirmed' AND o.ends>?) OR (o.state='held' AND o.expires>?)
            OR d.status='uncertain' OR (y.payment='paid_review' AND o.state NOT IN ('closed','cancelled'))
         ORDER BY o.ends,o.id""", (ts, ts))

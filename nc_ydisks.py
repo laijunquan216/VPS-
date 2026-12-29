@@ -134,9 +134,9 @@ def inventory(panel, db, now):
     return dict(as_of=int(now.timestamp()), version=digest(json.dumps(items, sort_keys=True)), items=items)
 
 
-LEDGER = """SELECT o.*,c.buyer,y.payment,y.acknowledged,d.status AS delivery,d.revision,d.sent,d.attempts
+LEDGER = """SELECT o.*,b.units,c.buyer,y.payment,y.acknowledged,d.status AS delivery,d.revision,d.sent,d.attempts
             FROM nc_orders o JOIN nc_customers c ON c.id=o.customer_id
-            JOIN nc_yd_orders y ON y.order_id=o.id LEFT JOIN nc_delivery d ON d.order_id=o.id
+            LEFT JOIN nc_bundle b ON b.id=o.id JOIN nc_yd_orders y ON y.order_id=o.id LEFT JOIN nc_delivery d ON d.order_id=o.id
             WHERE o.channel='闲鱼' AND o.shop=?"""
 
 
@@ -146,7 +146,7 @@ def summary(row, ts):
         state = 'expired'
     if state == 'confirmed' and row['ends'] <= ts:
         state = 'ended'
-    return dict(order_no=row['number'], buyer_id=row['buyer'], customer_id=row['customer_id'],
+    return dict(**({'units': row['units']} if row['units'] else {}), order_no=row['number'], buyer_id=row['buyer'], customer_id=row['customer_id'],
                 sku=row['slot'].split('/', 1)[1], amount_cents=row['cents'], state=state,
                 payment=row['payment'], starts=row['starts'], ends=row['ends'], expires=row['expires'],
                 delivery=row['delivery'], attempts=row['attempts'] or 0, sent_at=row['sent'],
@@ -190,6 +190,7 @@ def payment(panel, db, now, row, data):
         raise Rejected('amount_mismatch')
     if status == old or (old == 'paid_review' and status == 'paid'):
         return
+    group = orders.members(db,row)
     if status in ('refunded', 'paid_review'):
         # Never reclaim a server or assume a message already in SMTP can be recalled.
         if row['delivery'] in ('waiting', 'queued', 'retry', 'failed'):
@@ -197,15 +198,23 @@ def payment(panel, db, now, row, data):
     elif status == 'paid' and old in ('pending', 'cancelled'):
         if row['state'] == 'held' and old == 'pending':
             try:
-                orders.confirm(panel, db, now, row)
+                db.execute('SAVEPOINT confirm_group')
+                for part in group:
+                    if part['state']!='held' or part['expires']<=ts:
+                        raise orders.Conflict('预留已失效')
+                    orders.confirm(panel, db, now, part)
             except orders.Conflict:
+                db.execute('ROLLBACK TO confirm_group')
                 status = 'paid_review'
+            finally:
+                db.execute('RELEASE confirm_group')
         else:
             status = 'paid_review'
     elif status != 'cancelled' or old != 'pending':
         raise Rejected('stale_payment')
     if status in ('cancelled', 'refunded') and row['state'] == 'held':
-        db.execute("UPDATE nc_orders SET state='cancelled',closed_at=? WHERE id=?", (ts, oid))
+        db.executemany("UPDATE nc_orders SET state='cancelled',closed_at=? WHERE id=? AND state='held'",
+                       [(ts,r['id']) for r in group])
     db.execute("UPDATE nc_yd_orders SET payment=?,updated=? WHERE order_id=?", (status, ts, oid))
 
 

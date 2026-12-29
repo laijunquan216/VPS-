@@ -149,7 +149,7 @@
           <label class="inline"><span>{{ labels[0] }}<small>{{ labels[1] }}</small></span>
             <input type="checkbox" role="switch" name="{{ k }}" value="1" {% if cfg.get('flags',{}).get(k) %}checked{% endif %}></label>
           {% endfor %}
-          {% for key, label, note in [('purchase_lock','确认购买后锁定 15 分钟','仅普通账号单台现货。需开启客服和自动接单。无预留、超时付款转人工，暂停会释放未下单预留。'),('auto_renew','付款后自动续租','仅处理续租专用商品，按原重置日延长一次，不重发密码。'),('confirm_renew','续租前确认机器','需开启客服和自动续租。先确认原机，再拍续租商品，未确认付款转人工。'),('expiry_alert','到期前 24 小时提醒管理员','保存后生效，暂停联动期间仍在异常中心提醒。'),('check_online','检查账号在线状态','需 accounts:read 权限。掉线时暂停本轮联动，恢复后重查待发货订单。'),('follow_up','邮箱纠错与提醒','需自动接单。格式错误提示一次，10 分钟提醒，30 分钟转人工。')] %}
+          {% for key, label, note in [('purchase_lock','确认购买后锁定 15 分钟','仅普通账号现货。需开启客服和自动接单。无预留、超时付款转人工，暂停会释放未下单预留。'),('multi_buy','多台合购与统一邮件','需开启购买锁定。普通账号同款现货一次 2–10 台，按到期先后组合。闲鱼端需人工确认发货。'),('auto_renew','付款后自动续租','仅处理续租专用商品，按原重置日延长一次，不重发密码。'),('confirm_renew','续租前确认机器','需开启客服和自动续租。先确认原机，再拍续租商品，未确认付款转人工。'),('expiry_alert','到期前 24 小时提醒管理员','保存后生效，暂停联动期间仍在异常中心提醒。'),('check_online','检查账号在线状态','需 accounts:read 权限。掉线时暂停本轮联动，恢复后重查待发货订单。'),('follow_up','邮箱纠错与提醒','需自动接单。格式错误提示一次，10 分钟提醒，30 分钟转人工。')] %}
           <label class="inline"><span>{{ label }}<small>{{ note }}</small></span>
             <input type="checkbox" role="switch" form="settings" name="{{ key }}" value="1" {% if cfg.get(key) %}checked{% endif %}></label>
           {% endfor %}

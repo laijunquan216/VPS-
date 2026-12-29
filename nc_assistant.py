@@ -54,7 +54,7 @@ def listings(cfg, item):
 def matches(binding, sku):
     if 'group_id' in binding:
         return sku.startswith(str(binding['group_id']) + '/future/')
-    return sku == binding['sku']
+    return sku == binding['sku'] or pool_matches(binding['sku'],sku)
 
 
 def when(panel, ts):
@@ -62,7 +62,7 @@ def when(panel, ts):
 
 
 LONGER = re.compile(r'久一?点|长一?点|更长|更久|更晚|晚一?点|时间长|时间短|太短|再长|再晚|多几天')
-UNITS = re.compile(r'([0-9]+|[一二两三四五六七八九十]+)台')
+UNITS = re.compile(r'([0-9]+|[一二两三四五六七八九十]+)\s*台')
 
 
 def select_offer(db, shop, rev, order, binding, slots, now):
@@ -130,13 +130,18 @@ def ordinary(panel,db,cfg,item,binding,q,now,buyer,buy):
             total = sum(r['quantity'] for r in rows)
             if units>total:
                 return answer(f'这款目前只有 {total} 台现货，不够 {units} 台，请先别拍。')
-            parts, left = [],units
+            parts, left, plan = [],units, []
             for r in rows:
                 take=min(left,r['quantity'])
                 parts.append(f"{take} 台到 {when(panel,r['ends'])}")
+                plan.extend([r['sku']]*take)
                 left-=take
                 if not left:
                     break
+            if cfg.get('multi_buy') and cfg.get('purchase_lock') and units<=10 and units*cents<=9999999999:
+                quota = '均为 120T 满流量，' if all(full_quota(panel,db,now,r) for r in rows if r['sku'] in plan) else ''
+                text = f'{model}，{quota}'+ '，'.join(parts)+f'。每台 {price} 元，合计 {units*cents/100:.2f} 元。确认购买 {units} 台吗？确认后再拍。'
+                return dict(answer(text,plan[0]),plan_skus=plan)
             return answer('，'.join(parts)+f'。每台 {price} 元，合计 {units*cents/100:.2f} 元。多台请等卖家核对后再拍。',manual=True)
     if re.search('多台|几台|多少台',q):
         return answer(f"这款现货共 {sum(r['quantity'] for r in rows)} 台，每台 {price} 元。您需要几台？")
@@ -252,6 +257,13 @@ def personal(panel, db, cfg, item, buyer, now, delivery):
     if not buyer:
         return result('身份待核对')
     bound = listings(cfg, item)
+    if not delivery and any(b.get('sku','').startswith('p:') for b in bound):
+        active = [r for r in nc_renewal.leases(db,cfg['cookie_id'],buyer,int(now.timestamp()))
+                  if r['payment']=='paid' and any(matches(b,r['slot'].split('/',1)[1]) for b in bound)]
+        if active:
+            dates = Counter(r['ends'] for r in active)
+            parts = [f'{dates[end]} 台至 {when(panel,end)}' for end in sorted(dates)]
+            return result('本人租期',f"{active[0]['model']}（北京时间）"+'，'.join(parts)+'。如需续租请先确认机器。')
     rows = db.execute(nc_ydisks.LEDGER + """ AND c.buyer=? AND o.state='confirmed'
         AND o.ends>? AND y.payment='paid' ORDER BY o.starts""",
         (cfg['cookie_id'], buyer, int(now.timestamp())))
@@ -598,6 +610,8 @@ def handle(panel, db, cfg, yd, emit, path, candidate):
     meaning = draft = None
     held_followup = (purchase and re.fullmatch(r'(?:怎么拍|怎么买|怎么付款|怎么下单|还在吗|还有效吗|还有货吗|锁定了吗)[？?]*',q)
                      and db.execute(nc_purchase.HELD,(shop,buyer,int(nc_orders.clock(panel).timestamp()))).fetchone())
+    if purchase and cfg.get('multi_buy') and UNITS.search(q) and not pending and not ESCALATE.search(q):
+        held_followup = db.execute(nc_purchase.HELD,(shop,buyer,int(nc_orders.clock(panel).timestamp()))).fetchone()
     if purchase and not pending and (held_followup or nc_purchase.CANCEL.fullmatch(q) or
             (nc_purchase.ACCEPT.fullmatch(q) and old and old['topic'] in
              ('普通账号现货','现货已锁定','重新询价','档期已变化'))):

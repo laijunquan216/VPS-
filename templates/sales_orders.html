@@ -79,8 +79,9 @@
     {% for o in orders %}
     <article class="item">
       <div>
+        {% if o.units %}<small>合单 #{{ o.parent }} · {{ o.units }} 台 × ¥{{ '%.2f'|format(o.unit_price/100) }} · 统一邮件</small>{% endif %}
         <span class="tag">{{ states[o.effective] }}</span>#{{ o.id }} · {{ o.channel }} / {{ o.shop }}
-        <strong>{{ o.number }}{% if o.cents is not none %} · ¥{{ o.cents//100 }}.{{ '%02d'|format(o.cents%100) }}{% endif %}</strong>
+        <strong>{{ o.platform_number or o.number }}{% if o.cents is not none %} · ¥{{ o.cents//100 }}.{{ '%02d'|format(o.cents%100) }}{% endif %}</strong>
         <a href="{{ url_for('sales_orders',customer=o.customer_id) }}">{{ o.label }}</a>
         {% if o.payment %}
           <small>Ydisks · {{ {'pending':'未付款','paid':'已付款','cancelled':'已取消','refunded':'已退款','paid_review':'付款异常，需人工核对'}[o.payment] }}</small>
@@ -103,7 +104,9 @@
         {% endif %}
       </div>
       <div>
-        {% if o.effective=='held' %}
+        {% if o.parent and o.parent!=o.id and o.delivery!='sent' %}
+          <a href="?oid={{ o.parent }}">前往主单 #{{ o.parent }} 操作</a>
+        {% elif o.effective=='held' %}
           <strong>锁定至 {{ stamp(o.expires)[5:] }}</strong>
           <form method="post" action="{{ url_for('sales_orders') }}">
             {{ csrf_input() }}<input type="hidden" name="id" value="{{ o.id }}">
@@ -124,7 +127,7 @@
           {% if o.effective=='expired' %}<small>释放于 {{ stamp(o.expires) }}</small>{% endif %}
           {% if o.effective=='confirmed' %}
             {% if not o.payment or o.payment=='paid' or o.delivery=='uncertain' %}{{ mail.actions(o) }}{% endif %}
-            <details><summary>提前结束订单保护</summary>
+            <details><summary>提前结束{% if o.units and o.delivery!='sent' %}整单 {{ o.units }} 台{% else %}本台{% endif %}保护</summary>
               <form method="post" action="{{ url_for('sales_orders') }}">
                 {{ csrf_input() }}<input type="hidden" name="id" value="{{ o.id }}">
                 <label><input type="checkbox" name="ack" value="1" required>已核对退租。出租或预订记录将保留，需另行处理。</label>

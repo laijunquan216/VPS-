@@ -390,8 +390,8 @@ class ServiceTests(YdisksFixture, unittest.TestCase):
         self.assertIn('拍当前商品',self.sent[-1])
         self.assertIn('01-24',self.sent[-1])
 
-    def lock_shop(self):
-        self.enable('p:1',purchase_lock=1,process_orders=1)
+    def lock_shop(self,**flags):
+        self.enable('p:1',purchase_lock=1,process_orders=1,**flags)
         self.paid_orders=[]
         self.previous={}
         def remote(method,path,body=None):
@@ -414,9 +414,9 @@ class ServiceTests(YdisksFixture, unittest.TestCase):
         self.step()
         return self.sent[-1]
 
-    def payment_event(self,buyer='u1',num='n1'):
+    def payment_event(self,buyer='u1',num='n1',qty='1',amount='72.50'):
         self.paid_orders=[dict(cookie_id='shop1',item_id='item1',order_id=num,buyer_id=buyer,
-            status='pending_ship',order_status='pending_ship',quantity='1',amount='72.50',
+            status='pending_ship',order_status='pending_ship',quantity=qty,amount=amount,
             created_at=self.now.isoformat())]
         # Isolate the existing post-payment email conversation.
         with patch.object(console.Bridge,'confirm_address',return_value=None):
@@ -537,3 +537,109 @@ class ServiceTests(YdisksFixture, unittest.TestCase):
         self.assertEqual(self.held_rows()[0]['server_id'],1)
         self.assertEqual(self.payment_event()['errors'],0)
         self.assertEqual(self.held_rows()[0]['server_id'],1)
+
+    def multi_shop(self):
+        for _ in range(2):
+            sid=self.add()
+            with self.a.monitor.db() as db:
+                db.execute("UPDATE servers SET renter_email='',reset_day=24 WHERE id=?",(sid,))
+            self.a.save_log(sid,'success',self.a.extract_summary(self.a.get_server(sid),'完成'),'完成')
+        self.lock_shop(multi_buy=1)
+        quote=self.speak('我要三台')
+        self.assertIn('2 台到',quote)
+        self.assertIn('01-26',quote)
+        self.assertIn('217.50',quote)
+        self.assertIn('锁定 3 台',self.speak('好'))
+
+    def multi_mail(self):
+        self.multi_shop()
+        self.assertEqual(self.payment_event(qty='3',amount='217.50')['errors'],0)
+        self.assertEqual(self.payment_event(qty='3',amount='217.50')['errors'],0)
+        for _ in range(2):
+            self.call('email',dict(self.address,order_no='n1'))
+
+    def test_multi_delivery(self):
+        self.multi_mail()
+        import nc_delivery
+        for _ in range(2):
+            nc_delivery.run(self.a,self.now)
+        self.send.assert_called_once()
+        msg=self.send.call_args.args[2]
+        self.assertIn('3 台',msg['Subject'])
+        for r in self.held_rows():
+            self.assertIn(r['machine'],msg.get_content())
+            self.assertEqual(self.a.get_server(r['server_id'])['renter_email'],self.address['email'])
+        self.assertIn('01-24',msg.get_content())
+        self.assertIn('01-26',msg.get_content())
+        self.assertEqual(len(self.call('results')['results']),1)
+        self.assertIn('合单',self.client.get('/sales/orders?q=n1').get_data(as_text=True))
+
+    def test_multi_mismatch_cancel(self):
+        self.multi_shop()
+        self.assertEqual(self.payment_event(qty='2',amount='145')['errors'],1)
+        self.assertEqual(self.payment_event(num='wrong',qty='3',amount='217.49')['errors'],1)
+        self.assertEqual([r['state'] for r in self.held_rows()],['held']*3)
+        self.paid_orders=[]
+        self.speak('取消预留')
+        self.assertEqual([r['state'] for r in self.held_rows()],['cancelled']*3)
+
+    def test_multi_invalid_install(self):
+        self.multi_mail()
+        import nc_delivery
+        self.a.save_log(1,'failed','bad','bad')
+        nc_delivery.run(self.a,self.now)
+        self.send.assert_not_called()
+        self.assertEqual(self.call('results')['results'][0]['delivery'],'failed')
+
+    def test_multi_conflict_rolls_back_all(self):
+        self.multi_shop()
+        with self.a.monitor.db() as db:
+            db.execute("UPDATE servers SET reset_day=25 WHERE id=1")
+        self.assertEqual(self.payment_event(qty='3',amount='217.50')['errors'],1)
+        self.assertEqual([r['state'] for r in self.held_rows()],['held']*3)
+        self.assertEqual(self.call('status',dict(self.who,order_no='n1'))['order']['payment'],'paid_review')
+        self.assertFalse(any(self.a.get_server(i)['is_rented'] for i in (1,2,3)))
+
+    def test_multi_refund_gate(self):
+        self.multi_mail()
+        self.paid_orders[0].update(status='refunding',order_status='refunding')
+        import nc_delivery
+        nc_delivery.run(self.a,self.now)
+        self.send.assert_not_called()
+        with self.a.monitor.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM nc_delivery WHERE status='stopped'").fetchone()[0],3)
+
+    def test_multi_uncertain_and_resolve(self):
+        import nc_delivery
+        import nc_orders
+        self.multi_mail()
+        self.send.return_value=('uncertain','check')
+        nc_delivery.run(self.a,self.now)
+        nc_delivery.run(self.a,self.now+timedelta(minutes=30))
+        self.send.assert_called_once()
+        with self.a.monitor.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM nc_delivery WHERE status='uncertain'").fetchone()[0],3)
+            backup=nc_orders.backup(db)
+            self.assertEqual(len(backup['nc_bundle']),3)
+            nc_orders.restore(db,backup,self.now)
+        rev=self.call('results')['results'][0]['revision']
+        data=dict(action='resolve',checked='1',result='accepted',revision=str(rev))
+        with self.assertRaises(nc_orders.Conflict):
+            nc_orders.change(self.a,dict(data,id='2'))
+        nc_orders.change(self.a,dict(data,id='1'))
+        with self.a.monitor.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM nc_delivery WHERE status='sent'").fetchone()[0],3)
+        nc_orders.change(self.a,dict(action='close',id='2',ack='1'))
+        self.assertEqual([r['state'] for r in self.held_rows()],['confirmed','closed','confirmed'])
+
+    def test_multi_shortage_and_race(self):
+        self.add()
+        with self.a.monitor.db() as db:
+            db.execute("UPDATE servers SET renter_email='',reset_day=24 WHERE id=2")
+        self.lock_shop(multi_buy=1)
+        self.assertIn('不够',self.speak('我要3台'))
+        self.assertIn('145.00',self.speak('要 2 台'))
+        self.speak('有货吗','u2')
+        self.speak('好','u2')
+        self.assertIn('无法预留',self.speak('嗯'))
+        self.assertEqual(len(self.held_rows()),1)
