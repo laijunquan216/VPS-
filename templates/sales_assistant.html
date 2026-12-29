@@ -54,8 +54,9 @@
         <button name="action" value="preview">预览回复</button>
       </form>
       {% if preview %}
-      <div class="line"><b>{{ preview.topic }}</b><span class="badge">{{ {'ai':'AI 选答','generated':'AI 生成','fallback':'本地回退'}.get(preview.engine,'本地处理') }}</span>
+      <div class="line"><b>{{ preview.topic }}</b><span class="badge">{{ {'ai':'AI 选答','generated':'AI 生成','facts':'AI 识别，NC 核验','fallback':'本地回退'}.get(preview.engine,'本地处理') }}</span>
         {% if preview.manual %}<span class="badge warn">将转人工</span>{% endif %}</div>
+      {% if preview.diagnostic %}<small>{{ preview.diagnostic }}</small>{% endif %}
       <div class="answer" role="status">{{ preview.text }}</div>
       {% endif %}
     </section>

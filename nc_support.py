@@ -1,4 +1,5 @@
 """Admin-managed FAQs, model settings and scoped client tokens in a separate DB."""
+from contextvars import ContextVar
 from contextlib import closing, contextmanager
 import hashlib
 import http.client
@@ -133,11 +134,16 @@ def classify(panel, question, catalog, test=False):
         return result['pick']
 
 
+model_status = ContextVar('model_status', default='模型无结果')
+
+
 def complete(panel, prompt, payload, *, test=False, generate=False):
     """OpenAI-compatible JSON transport. Never follow redirects or log model data."""
+    model_status.set("模型并发已满")
     if not MODEL_SLOTS.acquire(blocking=False):
         return None
     try:
+        model_status.set("检查模型设置和地址")
         url = endpoint()
         with reader(panel) as db:
             row = db.execute('SELECT * FROM provider WHERE id=1').fetchone()
@@ -154,21 +160,30 @@ def complete(panel, prompt, payload, *, test=False, generate=False):
             if row['model'].lower().startswith('qwen'):
                 params['enable_thinking'] = False
         body = json.dumps(params, ensure_ascii=False).encode()
+        model_status.set("请求过长")
         if len(body)>48000:
             return None
         p = urlsplit(url)
         transport = http.client.HTTPSConnection if p.scheme == 'https' else http.client.HTTPConnection
+        model_status.set("连接失败")
         with closing(transport(p.hostname, p.port, timeout=6)) as conn:
             conn.request('POST', p.path, body, {'Content-Type': 'application/json',
                                                'Authorization': 'Bearer ' + key})
             with conn.getresponse() as response:
                 if response.status != 200:
+                    model_status.set(f"HTTP {response.status}")
                     return None
+                model_status.set("响应过长")
                 raw = response.read(32769)
                 if len(raw) > 32768:
                     return None
+        model_status.set("响应格式错误")
         result = json.loads(json.loads(raw)['choices'][0]['message']['content'])
+        model_status.set("模型返回空值")
         return result
+    except TimeoutError:
+        model_status.set("模型超时")
+        return None
     except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, IndexError, AttributeError,
             RecursionError, http.client.HTTPException, panel.CredentialEncryptionError):
         # Errors can contain headers or customer text. Never log or echo them.

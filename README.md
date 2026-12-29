@@ -2,9 +2,9 @@
 
 轻量 Web 面板，用于统一管理多台 VPS 的定时重置、SSH 自动化任务、流量统计与通知。
 
-## V1.19 生成式客服限定测试
+## V1.20 生成式客服限定测试
 
-新增可选的 OpenAI 兼容生成式客服、最近八条会话上下文和测试买家名单。先在「AI 智能客服」做单次预览，再按 [客服测试步骤](YDISKS.md#v119-生成式客服限定测试) 核对范围。默认关闭，旧版辅助分类和交易逻辑继续独立使用。模型不能直接执行交易。NC 安装清单新增 nc_dialogue.py，Ydisks 继续使用 nc-v1.8.2。旧版本手工更新请同步 nc_knowledge.py、nc_dialogue.py、nc_sales.py、nc_support.py、nc_assistant.py、nc_console.py 和配套模板。
+新增可选的 OpenAI 兼容生成式客服、最近十六条筛查后的会话上下文和新手需求摘要和测试买家名单。先在「AI 智能客服」做单次预览，再按 [客服测试步骤](YDISKS.md#v120-客服回放与实测) 核对范围。默认关闭，旧版辅助分类和交易逻辑继续独立使用。模型不能直接执行交易。NC 安装清单新增 nc_dialogue.py，Ydisks 继续使用 nc-v1.8.2。旧版本手工更新请同步 app.py、nc_knowledge.py、nc_dialogue.py、nc_sales.py、nc_support.py、nc_assistant.py、nc_console.py 和配套模板。
 
 ## V1.18 AI 知识中心
 

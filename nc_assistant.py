@@ -729,6 +729,9 @@ def handle(panel, db, cfg, yd, emit, path, candidate, since=0):
         if '直接拍当前商品' in draft['text']:
             draft['text']='当前仅测试客服，请勿下单。'
         emit('dialogue_' + draft['engine'])
+        source={'generated':'AI 生成','facts':'AI 识别，NC 核验','fallback':'本地回退','local':'本地处理'}.get(draft['engine'],'本地')
+        reason=(plan or {}).get('diagnostic','本地规则')
+        emit('model_trace', label=source+' · '+reason)
     version = panel.nc_console.state(db)['rev']
     rev = claim('sending', draft['topic'])
     if rev is None:
@@ -787,6 +790,7 @@ def install(panel):
                     plan = nc_dialogue.prepare(panel,db,cfg,item,question,None,[],0,0) if generate else None
                     if plan:
                         preview = nc_dialogue.render(panel,db,cfg,item,question,None,plan)
+                        preview['diagnostic']=plan.get('diagnostic','')
                     else:
                         preview = reply(panel, db, cfg, item, question,
                                         allow_model=not generate and request.form.get('model') == '1')

@@ -160,7 +160,7 @@
           <label class="inline"><span>生成式客服 · 限定测试<small>仅绑定一个普通账号现货商品。开启客服自动回复，关闭旧 AI 辅助、交易和库存自动化。</small></span>
             <input type="checkbox" role="switch" form="settings" name="generative" value="1" {% if cfg.get('generative') %}checked{% endif %}></label>
           <label>测试买家 ID<input form="settings" name="test_buyers" maxlength="660" value="{{ cfg.get('test_buyers',[])|join(', ') }}" placeholder="最多 10 个，以英文逗号分隔"></label>
-          <p>仅在限定测试中生效。将向所选模型发送筛查后的问题、最近最多 8 条对话、商品知识和可售摘要，可能产生费用。勿使用真实客户隐私。<a href="{{ url_for('sales_settings',tab='ai') }}">模型设置</a></p>
+          <p>仅在限定测试中生效。将向所选模型发送筛查后的问题、最近最多 16 条对话、商品知识和可售摘要，可能产生费用。勿使用真实客户隐私。<a href="{{ url_for('sales_settings',tab='ai') }}">模型设置</a></p>
         </fieldset>
         {% if not running %}
           <button form="settings" disabled id="save" class="wide">保存配置</button>
@@ -168,7 +168,7 @@
         {% else %}<p class="hint">暂停后可修改配置。联动订单的待发邮件会等待原店铺恢复，已提交的邮件无法撤回。</p>{% endif %}
       </section>
       <section class="panel">
-        <div class="line"><h2>真实联动</h2><small>每分钟巡检一轮</small></div>
+        <div class="line"><h2>真实联动</h2><small>{{ '限定客服每 5 秒检查' if cfg.get('generative') else '每分钟巡检一轮' }}</small></div>
         {% if running %}
           <form method="post">{{ csrf_input() }}<button name="action" value="pause" class="wide">暂停联动</button></form>
         {% else %}
@@ -182,9 +182,11 @@
         {% if summary %}
           <div class="hint"><b>{{ summary.stamp }} · {{ '需要核对' if summary.errors or summary.notes else '巡检完成' }}</b>
           {% if summary.turn %}<p>本轮商品 {{ summary.turn.item }}（{{ summary.turn.position }}/{{ summary.turn.total }}）</p>{% endif %}
-          {% for k,t in [('renewed','成功续租'),('email_submitted','邮箱提交'),('platform_confirmed','确认发货'),('stock_updated','库存调整'),('dates_updated','档期提交'),('dates_verified','档期核实'),('dialogue_generated','采用模型草稿'),('dialogue_fallback','模型回退'),('dialogue_local','本地客服草稿'),('service_sent','客服已回复'),('service_manual','转人工'),('service_uncertain','客服发送待核实')] %}
+          {% for k,t in [('renewed','成功续租'),('email_submitted','邮箱提交'),('platform_confirmed','确认发货'),('stock_updated','库存调整'),('dates_updated','档期提交'),('dates_verified','档期核实'),('dialogue_generated','采用模型草稿'),('dialogue_facts','模型识别后核验'),('dialogue_fallback','模型回退'),('dialogue_local','本地客服草稿'),('service_sent','客服已回复'),('service_manual','转人工'),('service_uncertain','客服发送待核实')] %}
             {% if summary.totals.get(k) %}<p>{{ t }} {{ summary.totals[k] }} 次</p>{% endif %}
           {% endfor %}
+          {% if summary.diagnostics %}<details><summary>最近客服草稿诊断（不含消息正文）</summary>
+          {% for trace in summary.diagnostics|reverse %}<p>{{ trace }}</p>{% endfor %}</details>{% endif %}
           {% for note in summary.notes %}<p class="warn">{{ note }}</p>{% endfor %}</div>
         {% endif %}
       </section>

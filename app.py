@@ -7929,6 +7929,9 @@ def start_scheduler():
     )
     scheduler.add_job(nc_ops.tick, "cron", args=[sys.modules[__name__]], minute="*", second=45,
                       max_instances=1, coalesce=True, executor="sales_ops")
+    scheduler.add_job(nc_console.trial_tick, "cron", args=[sys.modules[__name__]],
+                      second="0,5,10,15,25,30,35,40,45,50,55",
+                      max_instances=1, coalesce=True, executor="ydisks")
     scheduler.add_job(nc_console.tick, "cron", args=[sys.modules[__name__]], minute="*", second=20,
                       max_instances=1, coalesce=True, executor="ydisks")
     scheduler.add_job(nc_delivery.run, "cron", args=[sys.modules[__name__]], minute="*",

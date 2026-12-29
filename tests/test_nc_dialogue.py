@@ -183,3 +183,101 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
             self.incoming('怎么交易？这是我的电话13800000000')
             self.step()
             self.assertEqual(m.call_count,1)
+
+    def test_round_six(self):
+        self.start()
+        transcript=[]
+        def respond(method,path,body=None):
+            packet=self.remote(method,path,body)
+            if 'messages' in packet:
+                packet['messages']+=transcript
+            return packet
+        self.api.side_effect=respond
+        cases=[
+            ('有货吗','stock','','120T'),
+            ('只能用到24号是吗','confirm','','01-24'),
+            ('只有这个吗','longer','','01-26'),
+            ('有满月的吗','month','','没有满月'),
+            ('没试过','guide','有的，可以预装 Vertex，有图文教程。','预装'),
+            ('都没','guide','第一次用可以先看 RSS 教程。','第一次'),
+            ('不会用，有教程吗','guide','有的，跟着图文教程一步步来。','图文'),
+            ('刷流','clarify','你想了解什么？','RSS'),
+            ('会教我怎么用吗','guide','可以问我，卡在哪一步就告诉我。','可以问我'),
+            ('直接下单吗','buy','','请勿下单'),
+            ('我考虑一下','chat','好的，慢慢考虑。','考虑')]
+        for i,(question,intent,text,want) in enumerate(cases):
+            if i==4:
+                self.incoming('刷流都配置好了是吗？有教程吗')
+                transcript.append(self.msg.copy())
+            self.incoming(question)
+            with patch('nc_support.complete',return_value=dict(intent=intent,text=text)) as model:
+                self.step()
+                self.assertEqual(len(self.sent),i+1)
+                self.assertIn(want,self.sent[-1],question)
+                if i==1:
+                    self.assertNotIn('72',self.sent[-1])
+                if i==4:
+                    self.assertIn('配置好',model.call_args.args[2]['combined'])
+                if i==6:
+                    self.assertTrue(model.call_args.args[2]['summary']['新手'])
+                if i==9:
+                    self.assertIn('01-26',self.sent[-1])
+            transcript.append(self.msg.copy())
+            self.stamp+=1
+            transcript.append(dict(self.msg,direction='outgoing',status='sent',sent_at=self.stamp,content=self.sent[-1]))
+        self.assertEqual(len(set(self.sent)),len(cases))
+        base.console.trial_tick(self.a)
+        self.assertEqual(len(self.sent),len(cases))
+        report=json.loads(self.config()['report'])
+        self.assertTrue(report['diagnostics'])
+        self.assertNotIn('没试过',str(report))
+        self.send.assert_not_called()
+
+    def test_guide_without_keyword_or_placeholder(self):
+        self.start()
+        self.incoming('小白也能上手么')
+        with patch('nc_support.complete',return_value=dict(intent='guide',text='第一次用，先跟着图文教程添加 RSS。')):
+            self.assertEqual(self.step()['dialogue_generated'],1)
+            self.assertIn('第一次',self.sent[-1])
+
+    def test_bad_claims_and_outage(self):
+        for claim in ['已经配置好了','这台只要一元','加我微信','已经锁定','用到月底只需72元','下单吧','https://bad.example']:
+            self.assertIsNone(dialog.validate(dict(intent='guide',text=claim)),claim)
+        self.start()
+        self.incoming('刷流都配置好了是吗？有教程吗')
+        with patch('nc_support.complete',return_value=None):
+            base.console.trial_tick(self.a)
+        self.assertIn('预装',self.sent[-1])
+        self.assertIn('教程',self.sent[-1])
+        self.assertIn('模型无结果',str(json.loads(self.config()['report'])))
+        self.action('pause')
+        self.incoming('还有吗')
+        base.console.trial_tick(self.a)
+        self.assertEqual(len(self.sent),1)
+
+    def test_fast_tick_skips_regular_business(self):
+        self.form.pop('generative')
+        self.form.pop('test_buyers')
+        self.start()
+        base.console.trial_tick(self.a)
+        self.api.assert_not_called()
+
+    def test_declines_and_grounded_fallback(self):
+        self.start()
+        with patch('nc_support.complete',return_value=None):
+            for question,expected in [('有货吗','01-24'),('只能用到24号是吗','01-24'),('只有这个吗','01-26'),
+                                      ('有满月的吗','没有满月'),('不会用，有教程吗','图文教程'),
+                                      ('会教我怎么用吗','可以在这里问'),('我考虑一下','慢慢考虑')]:
+                self.incoming(question)
+                self.step()
+                self.assertIn(expected,self.sent[-1])
+
+    def test_no_invented_full_quota_or_other_models(self):
+        self.start()
+        with self.a.monitor.db() as db:
+            db.execute('DELETE FROM nc_full_sample')
+        with patch('nc_support.complete',return_value=dict(intent='stock',text='120T 满流量')) as model:
+            self.step()
+            self.assertNotIn('满流量',self.sent[-1])
+            self.assertFalse(any(x['full'] for x in model.call_args.args[2]['availability']))
+            self.assertNotIn('G12',str(model.call_args.args[2]))

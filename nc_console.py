@@ -226,7 +226,11 @@ def local_port(panel, shop, rev, allow_orders):
     return call
 
 
-def tick(panel):
+def trial_tick(panel):
+    tick(panel, trial_only=True)
+
+
+def tick(panel, trial_only=False):
     # Dedicated scheduler pool, nonblocking cross-process lock, no SMTP in this worker.
     import fcntl
     with closing(panel.get_conn()) as db:
@@ -235,11 +239,18 @@ def tick(panel):
             return
         cfg, rev = json.loads(row['settings']), row['rev']
         flags = cfg['flags']
+        if trial_only and not (cfg.get('generative') and cfg.get('assistant')
+                               and not any(flags.values()) and not cfg.get('auto_renew')):
+            return
+        diagnostics = []
         notes, totals, turn = [], {}, {}
         alerts = []
         online = None
 
         def emit(event, **details):
+            if event=='model_trace':
+                diagnostics.append(details['label'])
+                return
             totals[event] = totals.get(event, 0) + 1
             if event in ('attention', 'check_stock_gap', 'check_after_sale', 'check_platform_shipment',
                          'shipment_deferred', 'email_timeout', 'email_invalid', 'service_manual', 'service_uncertain'):
@@ -315,6 +326,10 @@ def tick(panel):
             alerts.append(('link_down', '', ''))
         summary = dict(stamp=nc_orders.clock(panel).strftime('%m-%d %H:%M:%S'), errors=errors,
                        notes=notes, totals=totals, turn=turn)
+        if cfg.get('generative'):
+            previous=json.loads(row['report'])
+            traces=previous.get('diagnostics',[]) if isinstance(previous,dict) else []
+            summary['diagnostics']=(traces+[summary['stamp']+' · '+d for d in diagnostics])[-12:]
         with db:
             saved = db.execute('UPDATE nc_console SET report=? WHERE id=1 AND rev=? AND active=1',
                        (json.dumps(summary), rev))
