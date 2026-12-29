@@ -107,14 +107,15 @@
           <strong>锁定至 {{ stamp(o.expires)[5:] }}</strong>
           <form method="post" action="{{ url_for('sales_orders') }}">
             {{ csrf_input() }}<input type="hidden" name="id" value="{{ o.id }}">
-            {% if not o.payment %}
+            {% if o.number.startswith('NC-HOLD-') %}<small>购买预留 · 等待买家付款</small>
+            {% elif not o.payment %}
             <details><summary>绑定邮箱并自动发货（可选）</summary>
               <small>现货确认后排队，预订等待重置交接。不填写则沿用原发货流程。</small>
               {{ mail.mailbox(true) }}
             </details>
             <label><input name="paid" type="checkbox" value="1" required>已核对买家、档期和付款</label>
             {% else %}<small>等待 Ydisks 同步，取消前先核对平台订单。</small>{% endif %}
-            <div class="tools">{% if not o.payment %}<button name="action" value="confirm">确认订单</button>{% endif %}
+            <div class="tools">{% if not o.payment and not o.number.startswith('NC-HOLD-') %}<button name="action" value="confirm">确认订单</button>{% endif %}
               <button name="action" value="cancel" class="secondary" formnovalidate>取消锁定</button></div>
           </form>
         {% else %}

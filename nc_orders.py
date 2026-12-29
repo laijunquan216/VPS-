@@ -205,11 +205,15 @@ def change(panel, data):
         expire(db, ts)
         action = data.get('action')
         if action == 'create':
+            if data.get('number','').strip().upper().startswith('NC-HOLD-'):
+                raise Conflict('请勿使用系统预留编号。')
             return create(panel, db, now, data)
         oid = field(data, 'id', 18)
         order = db.execute('SELECT * FROM nc_orders WHERE id=?', (oid,)).fetchone()
         if not order or not oid.isdecimal():
             raise Conflict('未找到订单。')
+        if order['number'].startswith('NC-HOLD-') and action!='cancel':
+            raise Conflict('购买预留仅允许取消，等待平台核验付款。')
         if action != 'close' and db.execute('SELECT 1 FROM nc_legacy WHERE id=?',(oid,)).fetchone():
             raise Conflict('历史租赁绑定不支持重新发货。')
         current = order['state']

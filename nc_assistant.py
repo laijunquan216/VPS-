@@ -10,6 +10,7 @@ from urllib.parse import urlencode
 from flask import abort, flash, redirect, render_template, request, url_for
 
 import nc_orders
+import nc_purchase
 import nc_renewal
 import nc_sales
 import nc_support
@@ -151,6 +152,10 @@ def ordinary(panel,db,cfg,item,binding,q,now,buyer,buy):
     full = full_quota(panel,db,now,chosen)
     quota = '120T 满流量，' if full else ''
     until = when(panel,chosen['ends'])
+    if cfg.get('purchase_lock'):
+        note = '跑得快的话一般够用。' if full and longer and later==1 else ''
+        return answer(f'{model} 现货，{price} 元，{quota}可用到 {until}（北京时间）。'
+                      f'{note}确认购买 1 台吗？确认后为您预留 15 分钟。',chosen['sku'],later)
     if longer and later==1:
         note = '120T 满流量，跑得快的话一般够用。' if full else '具体是否够用取决于您的用量。'
         return answer(f'这台能用到 {until}，{note}您看这个日期可以吗？',chosen['sku'],later)
@@ -514,13 +519,23 @@ def handle(panel, db, cfg, yd, emit, path, candidate):
         ident(value)
     params = dict(account_id=shop, chat_id=chat)
 
+    purchase = next((b for b in listings(cfg,item) if b.get('sku','').startswith('p:')),None) if cfg.get('purchase_lock') else None
     def claim(status, topic):
         with db:
             db.execute('BEGIN IMMEDIATE')
             old = current(db, shop, chat)
             if old and (old['stamp'] >= stamp or blocked(db, shop, chat)):
                 return None
+            if status=='sending' and draft.get('checkout'):
+                history = sorted(messages,key=lambda m:m['sent_at'],reverse=True)
+                previous = None
+                if (len(history)>1 and history[1].get('direction')=='outgoing'
+                        and (len(history)==2 or history[1]['sent_at']>history[2]['sent_at'])):
+                    previous = history[1].get('id')
+                nc_purchase.decide(panel,db,cfg,chat,buyer,purchase,q,previous,old,version,draft)
+                topic = draft['topic']
             if status in ('manual','external'):
+                nc_purchase.release(db,shop,chat,int(nc_orders.clock(panel).timestamp()))
                 db.execute('DELETE FROM nc_intent WHERE shop=? AND chat=?',(shop,chat))
             return record(db, shop, chat, item, buyer, stamp, status, topic)
 
@@ -581,7 +596,13 @@ def handle(panel, db, cfg, yd, emit, path, candidate):
     pending = dialog and db.execute('''SELECT * FROM nc_intent WHERE shop=? AND buyer=?
         AND chat=? AND expires>?''',(shop,buyer,chat,int(nc_orders.clock(panel).timestamp()))).fetchone()
     meaning = draft = None
-    if (not pending and old and old['state']=='sent' and old['topic']=='普通账号现货'
+    held_followup = (purchase and re.fullmatch(r'(?:怎么拍|怎么买|怎么付款|怎么下单|还在吗|还有效吗|还有货吗|锁定了吗)[？?]*',q)
+                     and db.execute(nc_purchase.HELD,(shop,buyer,int(nc_orders.clock(panel).timestamp()))).fetchone())
+    if purchase and not pending and (held_followup or nc_purchase.CANCEL.fullmatch(q) or
+            (nc_purchase.ACCEPT.fullmatch(q) and old and old['topic'] in
+             ('普通账号现货','现货已锁定','重新询价','档期已变化'))):
+        draft = dict(result('购买确认','核对现货'),checkout=True)
+    elif (not pending and old and old['state']=='sent' and old['topic']=='普通账号现货'
             and YES.fullmatch(q) and any(b.get('sku','').startswith('p:') for b in listings(cfg,item))
             and db.execute('''SELECT 1 FROM nc_offer WHERE shop=? AND item=? AND buyer=?
                             AND sku!='' AND updated>=?''',(shop,item,digest(buyer),
@@ -637,6 +658,10 @@ def handle(panel, db, cfg, yd, emit, path, candidate):
             db.execute("""UPDATE nc_service_chat SET state=?,revision=revision+1
                        WHERE shop=? AND chat=? AND revision=?""", (status, shop, chat, rev))
             changed = db.execute('SELECT changes()').fetchone()[0]
+            if changed and purchase and status=='manual':
+                nc_purchase.release(db,shop,chat,int(nc_orders.clock(panel).timestamp()))
+            if changed and purchase and status=='sent':
+                nc_purchase.remember(db,shop,chat,buyer,item,draft,sent,version,int(nc_orders.clock(panel).timestamp()))
             if changed and draft.get('offer') and status in ('sent','manual'):
                 db.execute('INSERT OR REPLACE INTO nc_offer VALUES(?,?,?,?,?,?,?,?)',
                     (shop,item,digest(buyer),*draft['offer'],int(nc_orders.clock(panel).timestamp()),version))
@@ -679,6 +704,9 @@ def install(panel):
                             (state, topic, ts, shop, request.form.get('id'), request.form.get('revision')))
                         if not changed.rowcount:
                             abort(409)
+                        if action=='take':
+                            chat = db.execute('SELECT chat FROM nc_service_chat WHERE id=?',(request.form.get('id'),)).fetchone()[0]
+                            nc_purchase.release(db,shop,chat,ts//1000)
                         db.execute('''DELETE FROM nc_intent WHERE shop=? AND chat=(
                             SELECT chat FROM nc_service_chat WHERE id=?)''',(shop,request.form.get('id')))
                     flash('已更新本会话的 NC 客服状态。', 'success')

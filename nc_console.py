@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 from flask import flash, jsonify, redirect, render_template, request, url_for
 
+import nc_purchase
 import nc_ops
 import nc_renewal
 import nc_assistant
@@ -26,7 +27,8 @@ SWITCHES = {
     'process_orders': ('自动接单与邮件发货', '匹配付款订单，向买家确认邮箱并交给 NC 发货'),
     'auto_ship': ('闲鱼确认发货', '邮件发送成功后再更新平台状态'),
 }
-REASONS = dict(invalid_pool='普通账号需单规格，不能重复绑定同组现货。',
+REASONS = dict(purchase_review='未匹配有效预留，请人工核对买家、商品、锁定时间与付款。',
+               invalid_pool='普通账号需单规格，不能重复绑定同组现货。',
                pool_empty='该型号暂无现货，请核对订单。',pool_changed='报价已变化或需人工核对，请勿自动换档。',
                invalid_binding='商品、规格或 NC 档期重复，请检查绑定。',
                invalid_calendar='动态档期与现有商品或分组重复。',
@@ -46,6 +48,7 @@ REASONS = dict(invalid_pool='普通账号需单规格，不能重复绑定同组
 
 def schema(db):
     nc_assistant.schema(db)
+    nc_purchase.schema(db)
     db.execute("""CREATE TABLE IF NOT EXISTS nc_console(
         id INTEGER PRIMARY KEY CHECK(id=1), rev INTEGER NOT NULL DEFAULT 0,
         settings TEXT NOT NULL DEFAULT '{}', secret TEXT NOT NULL DEFAULT '',
@@ -66,6 +69,8 @@ def schema(db):
 
 
 def pause(db):
+    db.execute('DELETE FROM nc_purchase_prompt')
+    db.execute("UPDATE nc_orders SET state='cancelled' WHERE state='held' AND number LIKE 'NC-HOLD-%' AND channel='闲鱼'")
     db.execute("UPDATE nc_console SET active=0,rev=rev+1 WHERE id=1")
 
 
@@ -135,6 +140,11 @@ def parse(form, old, choices, now):
             b.update(sku=source, stock_key=key, spec_name=name, spec_value=value)
             require(source in choices or b in cfg.get('bindings', []), '该档期已不可售，请刷新库存。')
             settings['bindings'].append(b)
+    settings['purchase_lock'] = form.get('purchase_lock')=='1'
+    if settings['purchase_lock']:
+        require(settings['assistant'] and flags['process_orders'] and
+                any(b['sku'].startswith('p:') for b in settings['bindings']),
+                '购买锁定需要普通账号现货绑定、客服自动回复和自动接单。')
     nc_renewal.configure(form, settings, choices)
     if flags['manage_dates']:
         require(settings['calendars'], '请先绑定至少一个动态档期分组。')
@@ -247,6 +257,9 @@ def tick(panel):
                                     lambda: nc_orders.clock(panel).timestamp())
                     bridge.select_stock = lambda order,b,slots: nc_assistant.select_offer(
                         db,shop,rev,order,b,slots,bridge.clock())
+                    if cfg.get('purchase_lock'):
+                        bridge.checkout = lambda order,b: nc_purchase.attach(panel,db,shop,rev,order,b)
+                        bridge.reserved = lambda: nc_purchase.reserved(db,shop,rev,int(bridge.clock()))
                     # A paused shop may have been manually restocked or sold meanwhile.
                     ledger.execute('DELETE FROM observed WHERE since < ?', (bridge.since,))
                     errors = 0

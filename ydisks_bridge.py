@@ -160,6 +160,7 @@ class Bridge:
                     'invalid_binding')
             group[key] = b
             skus.add(b['sku'])
+        self.checkout = self.reserved = None
         self.select_stock = None
         self.pools = set()
         for b in cfg['bindings']:
@@ -220,6 +221,11 @@ class Bridge:
         require(len(rows) == len(counts), 'duplicate_sku')
         for pool in self.pools:
             counts[pool] = sum(n for k,n in counts.items() if pool_matches(pool,k))
+        if self.reserved:
+            for item,n in self.reserved().items():
+                pool = self.bindings.get(item,{}).get('',{}).get('sku')
+                if pool in self.pools:
+                    counts[pool] += n
         for item, c in self.calendars.items():
             self.map_dates(item, c, rows)
         return counts
@@ -554,9 +560,12 @@ class Bridge:
                 available = sorted((k for k,n in counts.items() if n and pool_matches(sku,k)),
                                    key=lambda k:int(k.split('/')[-1]))
                 try:
-                    require(available,'pool_empty')
-                    sku = self.select_stock(o,b,available) if self.select_stock else available[0]
-                    require(sku in available,'pool_changed')
+                    if self.checkout:
+                        sku = self.checkout(o,b)
+                    else:
+                        require(available,'pool_empty')
+                        sku = self.select_stock(o,b,available) if self.select_stock else available[0]
+                        require(sku in available,'pool_changed')
                 except Hold:
                     # Never attach this payment to a different slot after restocking.
                     self.db.execute('''INSERT INTO jobs(num,buyer,item,sku,cents,result,done)

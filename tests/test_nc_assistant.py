@@ -389,3 +389,151 @@ class ServiceTests(YdisksFixture, unittest.TestCase):
         self.step()
         self.assertIn('拍当前商品',self.sent[-1])
         self.assertIn('01-24',self.sent[-1])
+
+    def lock_shop(self):
+        self.enable('p:1',purchase_lock=1,process_orders=1)
+        self.paid_orders=[]
+        self.previous={}
+        def remote(method,path,body=None):
+            if path.startswith('/orders?'):
+                return dict(success=True,page=1,total_pages=1,data=self.paid_orders)
+            if path.startswith('/orders/'):
+                return dict(success=True,data=next(o for o in self.paid_orders if path=='/orders/'+o['order_id']))
+            r=self.remote(method,path,body)
+            chat=self.s['chat_id']
+            if path.startswith('/chat/messages?') and chat in self.previous:
+                r['messages'].append(self.previous[chat])
+            if method=='POST':
+                r['message'].update(id=len(self.sent)+100,sent_at=self.stamp)
+                self.previous[chat]=r['message']
+            return r
+        self.api.side_effect=remote
+
+    def speak(self,text,buyer='u1'):
+        self.incoming(text,chat_id='chat-'+buyer,buyer_user_id=buyer,peer_user_id=buyer)
+        self.step()
+        return self.sent[-1]
+
+    def payment_event(self,buyer='u1',num='n1'):
+        self.paid_orders=[dict(cookie_id='shop1',item_id='item1',order_id=num,buyer_id=buyer,
+            status='pending_ship',order_status='pending_ship',quantity='1',amount='72.50',
+            created_at=self.now.isoformat())]
+        # Isolate the existing post-payment email conversation.
+        with patch.object(console.Bridge,'confirm_address',return_value=None):
+            console.tick(self.a)
+        self.send.assert_not_called()
+        return json.loads(self.config()['report'])
+
+    def held_rows(self):
+        with closing(self.a.get_conn()) as db:
+            return [dict(r) for r in db.execute('SELECT * FROM nc_orders ORDER BY id')]
+
+    def test_purchase_last_machine(self):
+        self.lock_shop()
+        for buyer in ('u1','u2'):
+            self.assertIn('确认购买',self.speak('怎么买？',buyer))
+        self.assertFalse(self.held_rows())
+        self.assertIn('已为您锁定',self.speak('嗯'))
+        self.assertFalse(self.call('inventory')['items'])
+        self.assertIn('无法预留',self.speak('好','u2'))
+        self.assertEqual(self.payment_event('u2','wrong')['errors'],1)
+        before,=self.held_rows()
+        self.assertEqual(before['state'],'held')
+        self.assertEqual(self.payment_event()['errors'],0)
+        self.payment_event()
+        after,=self.held_rows()
+        self.assertEqual(after['state'],'confirmed')
+        self.assertEqual((before['id'],before['server_id']),(after['id'],after['server_id']))
+        self.assertEqual(after['number'],'n1')
+        self.assertEqual(self.payment_event(num='duplicate')['errors'],1)
+        self.assertEqual(len(self.held_rows()),1)
+
+    def test_purchase_cancel_and_repeat(self):
+        self.lock_shop()
+        self.speak('有货吗')
+        self.speak('我要了')
+        before,=self.held_rows()
+        self.now+=timedelta(minutes=1)
+        self.stamp=int(self.now.timestamp()*1000)
+        self.assertIn('已为您锁定',self.speak('好的'))
+        self.assertEqual(self.held_rows(),[before])
+        self.assertIn('停止预留',self.speak('不买了'))
+        self.assertEqual(self.held_rows()[0]['state'],'cancelled')
+        self.assertTrue(self.call('inventory')['items'])
+        self.assertEqual(self.payment_event()['errors'],1)
+
+    def test_purchase_expire_and_late(self):
+        self.lock_shop()
+        self.speak('有货吗')
+        self.speak('好')
+        self.now+=timedelta(minutes=15)
+        self.stamp=int(self.now.timestamp()*1000)
+        self.assertTrue(self.call('inventory')['items'])
+        self.assertEqual(self.payment_event()['errors'],1)
+        self.paid_orders=[]
+        self.speak('有货吗','u2')
+        self.speak('是的','u2')
+        self.assertEqual([r['state'] for r in self.held_rows()],['expired','held'])
+
+    def test_purchase_context_and_pause(self):
+        self.lock_shop()
+        self.speak('有货吗')
+        self.previous['chat-u1']['id']+=99
+        self.assertIn('重新确认',self.speak('好'))
+        self.assertFalse(self.held_rows())
+        self.speak('有货吗')
+        self.speak('确认购买')
+        self.assertFalse(self.call('inventory')['items'])
+        self.action('pause')
+        self.assertTrue(self.call('inventory')['items'])
+
+    def test_purchase_concurrent_transactions(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        import nc_purchase
+        self.lock_shop()
+        for uid in ('u1','u2'):
+            self.speak('有货吗',uid)
+        barrier=threading.Barrier(2)
+        row=self.config()
+        cfg=json.loads(row['settings'])
+        def race(uid):
+            chat='chat-'+uid
+            draft={}
+            with closing(self.a.get_conn()) as db,db:
+                barrier.wait(timeout=5)
+                db.execute('BEGIN IMMEDIATE')
+                nc_purchase.decide(self.a,db,cfg,chat,uid,cfg['bindings'][0],'好',
+                    self.previous[chat]['id'],service.current(db,'shop1',chat),row['rev'],draft)
+            return draft['topic']
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            self.assertCountEqual(list(executor.map(race,('u1','u2'))),['现货已锁定','档期已变化'])
+        self.assertEqual(len(self.held_rows()),1)
+
+    def test_purchase_manual_and_checkout_inventory(self):
+        import nc_purchase
+        self.lock_shop()
+        self.speak('有货吗')
+        self.speak('就这台')
+        self.assertIn('已为您锁定',self.speak('怎么拍？'))
+        with closing(self.a.get_conn()) as db:
+            self.assertEqual(nc_purchase.reserved(db,'shop1',self.config()['rev'],self.now.timestamp()),{'item1':1})
+            row=service.current(db,'shop1','chat-u1')
+        self.assertIn('购买预留',self.client.get('/sales/orders').get_data(as_text=True))
+        self.assertEqual(self.client.post('/sales/assistant',data=dict(_csrf=self.token,id=row['id'],
+            revision=row['revision'],action='take')).status_code,303)
+        self.assertEqual(self.held_rows()[0]['state'],'cancelled')
+        self.assertTrue(self.call('inventory')['items'])
+
+    def test_purchase_later(self):
+        self.add()
+        with self.a.monitor.db() as db:
+            db.execute("UPDATE servers SET renter_email='',reset_day=24 WHERE id=2")
+        self.lock_shop()
+        self.assertIn('01-24',self.speak('有货吗'))
+        self.assertIn('01-24',self.speak('有没有久一点的'))
+        self.assertIn('01-26',self.speak('还是要长一点的'))
+        self.speak('就这台')
+        self.assertEqual(self.held_rows()[0]['server_id'],1)
+        self.assertEqual(self.payment_event()['errors'],0)
+        self.assertEqual(self.held_rows()[0]['server_id'],1)
