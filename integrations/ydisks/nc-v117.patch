@@ -1,0 +1,88 @@
+diff --git a/internal/application/orders/nc_consign.go b/internal/application/orders/nc_consign.go
+index 90577cb..7f15c21 100644
+--- a/internal/application/orders/nc_consign.go
++++ b/internal/application/orders/nc_consign.go
+@@ -5,0 +6 @@ import (
++	"strconv"
+@@ -19,0 +21 @@ type NCReceipt struct {
++	Quantity  string `json:"quantity,omitempty"`
+@@ -41 +43,13 @@ var ncConsignLock sync.Mutex
+-// matches 比对完整的单件实付快照，不接受议价或跨账号改挂。
++// units 保持旧单件回执兼容，仅接受规范的 1 至 10 件。
++func (n NCReceipt) units() string {
++	if n.Quantity == "" {
++		return "1"
++	}
++	q, err := strconv.Atoi(n.Quantity)
++	if err != nil || q < 1 || q > 10 || strconv.Itoa(q) != n.Quantity {
++		return ""
++	}
++	return n.Quantity
++}
++
++// matches 比对完整的实付快照，不接受议价或跨账号改挂。
+@@ -43 +57 @@ func (n NCReceipt) matches(o *Order, id string) bool {
+-	if o == nil || o.OrderID != id || n.Delivery != "sent" || n.Revision < 1 || n.CookieID == "" || n.BuyerID == "" || n.ItemID == "" || n.Amount <= 0 {
++	if o == nil || o.OrderID != id || n.CookieID == "" || n.BuyerID == "" || n.ItemID == "" || n.Amount <= 0 {
+@@ -48 +62 @@ func (n NCReceipt) matches(o *Order, id string) bool {
+-	return err == nil && cents == n.Amount && o.Quantity == "1" && o.IsBargain == 0 && o.CookieID == n.CookieID && o.ItemID == n.ItemID && o.BuyerID == n.BuyerID && o.SpecName == n.SpecName && o.SpecValue == n.SpecValue
++	return err == nil && cents == n.Amount && n.units() != "" && o.Quantity == n.units() && o.IsBargain == 0 && o.CookieID == n.CookieID && o.ItemID == n.ItemID && o.BuyerID == n.BuyerID && o.SpecName == n.SpecName && o.SpecValue == n.SpecValue
+@@ -52,0 +67,15 @@ func ConfirmNC(ctx context.Context, p NCOrderPort, userID int64, id string, n NC
++	if n.Delivery != "sent" || n.Revision < 1 {
++		return "", ErrNCReview
++	}
++	return verifyNC(ctx, p, userID, id, n, false)
++}
++
++// CheckNC verifies the platform snapshot without performing any shipment.
++func CheckNC(ctx context.Context, p NCOrderPort, userID int64, id string, n NCReceipt) (string, error) {
++	if n.Delivery != "check" {
++		return "", ErrNCReview
++	}
++	return verifyNC(ctx, p, userID, id, n, true)
++}
++
++func verifyNC(ctx context.Context, p NCOrderPort, userID int64, id string, n NCReceipt, checkOnly bool) (string, error) {
+@@ -80 +109 @@ func ConfirmNC(ctx context.Context, p NCOrderPort, userID int64, id string, n NC
+-	if parseErr != nil || amount != n.Amount || d.Quantity != "1" || d.SpecName != n.SpecName || d.SpecValue != n.SpecValue || NormalizeOrderStatus(d.OrderStatus) != "pending_ship" {
++	if parseErr != nil || amount != n.Amount || d.Quantity != n.units() || d.SpecName != n.SpecName || d.SpecValue != n.SpecValue || NormalizeOrderStatus(d.OrderStatus) != "pending_ship" {
+@@ -82,0 +112,3 @@ func ConfirmNC(ctx context.Context, p NCOrderPort, userID int64, id string, n NC
++	if checkOnly {
++		return "payable", nil
++	}
+diff --git a/internal/auth/api_key_scope.go b/internal/auth/api_key_scope.go
+index e876cf7..d89ae14 100644
+--- a/internal/auth/api_key_scope.go
++++ b/internal/auth/api_key_scope.go
+@@ -80 +80 @@ func orderScope(method, path string) (string, bool) {
+-	case method == http.MethodPost && exactPathSegments(path, "/api/v1/orders/", 2) && strings.HasSuffix(path, "/nc-consign"):
++	case method == http.MethodPost && exactPathSegments(path, "/api/v1/orders/", 2) && (strings.HasSuffix(path, "/nc-consign") || strings.HasSuffix(path, "/nc-check")):
+diff --git a/internal/server/nc_handlers.go b/internal/server/nc_handlers.go
+index 2f4f431..6cc76ff 100644
+--- a/internal/server/nc_handlers.go
++++ b/internal/server/nc_handlers.go
+@@ -21,0 +22,8 @@ func (s *Server) ncConsign(w http.ResponseWriter, r *http.Request) {
++	s.ncVerify(w, r, false)
++}
++
++func (s *Server) ncCheck(w http.ResponseWriter, r *http.Request) {
++	s.ncVerify(w, r, true)
++}
++
++func (s *Server) ncVerify(w http.ResponseWriter, r *http.Request, checkOnly bool) {
+@@ -38 +46 @@ func (s *Server) ncConsign(w http.ResponseWriter, r *http.Request) {
+-	if !account.AutoConfirm || !account.AutoConsign {
++	if !checkOnly && (!account.AutoConfirm || !account.AutoConsign) {
+@@ -43 +51,5 @@ func (s *Server) ncConsign(w http.ResponseWriter, r *http.Request) {
+-	status, err := orderapp.ConfirmNC(r.Context(), s.orders().services, account.UserID, chi.URLParam(r, "order_id"), body)
++	verify := orderapp.ConfirmNC
++	if checkOnly {
++		verify = orderapp.CheckNC
++	}
++	status, err := verify(r.Context(), s.orders().services, account.UserID, chi.URLParam(r, "order_id"), body)
+diff --git a/internal/server/versioned_order_routes.go b/internal/server/versioned_order_routes.go
+index 318ba80..228ce16 100644
+--- a/internal/server/versioned_order_routes.go
++++ b/internal/server/versioned_order_routes.go
+@@ -19,0 +20 @@ func (s *Server) mountVersionedOrders(r chi.Router) {
++		r.Post("/api/v1/orders/{order_id}/nc-check", s.ncCheck)

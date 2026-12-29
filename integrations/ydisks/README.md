@@ -1,10 +1,10 @@
-# Ydisks V1.8 × NC V1.12.1
+# Ydisks nc-v1.8.2 × NC V1.17
 
 从 NC 开发分支的源码根目录执行。首次使用先做隔离联调。安装 Ydisks 不会替你启用 NC 自动销售。上游原版镜像没有 NC 的两个专用权限。
 
 ## 先验证，不使用闲鱼账号
 
-管理脚本构建时对临时源码应用 order-title.patch，重编译订单页。镜像标签综合源码树和补丁版本，健康页 commit 对应基础源码树，镜像 nc.order-patch 标签记录补丁。旧镜像无需为 NC 只读检测升级。
+管理脚本构建时对临时源码应用 order-title.patch 和 nc-v117.patch，重编译订单页。镜像标签综合源码树和补丁版本，健康页 commit 对应基础源码树，镜像 nc.order-patch 标签记录补丁。旧镜像无需为 NC 只读检测升级。
 
 销售页面检查需要 Node，浏览器检查还需要 Playwright 和 Chromium。Linux 需要 Git、Bash、与上游 go.mod 对应的 Go 工具链及已安装 NC requirements.txt 的 Python。这里使用 Go 1.26.6。以下两种方式任选其一。
 
@@ -28,6 +28,8 @@ bash integrations/ydisks/manage.sh verify ../ydisks-nc
 
 | 子测试 | 预期结果 |
 | --- | --- |
+| multi | 2 件合计 144 元，复核后只发一封邮件，附教程，确认一次 |
+| split | 两笔 72 元订单分别复核，合并一封邮件，附教程，分两轮确认 |
 | success | 现货 3 台下调到 1 台，移除零库存旧日期、新增 1 月 26 日并回读。买家确认邮箱后模拟发送一次，平台确认一次 |
 | failure | 模拟发信失败，禁止确认平台发货 |
 | price | 72.00 元商品实付 72.01 元，拦截接单与发信 |
@@ -82,6 +84,7 @@ git checkout --detach f540c7a2dac8f8cf1c2d502997d7a48646070028
 git apply --check "$patch"
 git apply "$patch"
 git apply "$(dirname "$patch")/nc-v18.patch"
+git apply --unidiff-zero "$(dirname "$patch")/nc-v117.patch"
 (cd frontend && npm ci --ignore-scripts && npm run build)
 go test -count=1 -run '^TestNC' ./internal/nccontract ./internal/server ./internal/application/orders ./internal/xianyu/mtop
 go test -count=1 -run '^TestOpenAPIOperationsHaveContractScenarios$/^(postNCConsign|putNCSpecs)$' ./internal/server
@@ -95,6 +98,7 @@ echo "$work/ydisks-nc"
 
 | 接口 | 权限 | 处理 |
 |---|---|---|
+| `POST /api/v1/orders/{order_id}/nc-check` | `nc:consign` | delivery=check，逐笔刷新，不执行发货。仅 success=true 且 status=payable 时继续。quantity 为字符串 1–10，默认 1，金额为该订单实付总分。 |
 | `POST /api/v1/orders/{order_id}/nc-consign` | `nc:consign` | 核对店铺、买家、商品、金额、数量和规格，刷新订单，再按 status_only 确认。只接受 sent 和正整数 revision。已发货或已完成返回 already_shipped。 |
 | `PUT /api/v1/items/{cookie_id}/{item_id}/nc-specs` | `nc:specs` | 对照最新详情核实 expected 中全部键、日期、价格、数量。按 add 和 remove 调整规格，保留未删除规格的键。 |
 | 原有库存读写 | `items:read` / `items:manage` | 后台适配器加 `X-NC-Background: 1`，沿用上游后台请求节流。 |

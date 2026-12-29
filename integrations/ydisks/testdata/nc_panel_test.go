@@ -27,21 +27,23 @@ type ncPanelShop struct {
 	qty   int
 	dates []items.StockSKU
 	// sent 和 shipped 统计实际到达模拟平台的请求次数。
-	sent, shipped int
+	sent, shipped    int
+	quantity, amount string
+	guide            bool
 }
 
 // RefreshSingle 返回模拟平台的即时订单详情。
 func (p *ncPanelShop) RefreshSingle(context.Context, int64, string) (orders.SingleRefreshResult, error) {
-	return orders.SingleRefreshResult{Success: true, Detail: orders.RefreshDetail{Quantity: "1", Amount: "72", OrderStatus: "pending_ship"}}, nil
+	return orders.SingleRefreshResult{Success: true, Detail: orders.RefreshDetail{Quantity: p.quantity, Amount: p.amount, OrderStatus: "pending_ship"}}, nil
 }
 
 // ManualShip 确保回执只改变发货状态且不会重复发卡。
 func (p *ncPanelShop) ManualShip(_ context.Context, r orders.ManualShipRequest) (orders.ManualShipResult, error) {
 	p.shipped++
-	if r.NC == nil || r.ShipMode != "status_only" || len(r.OrderIDs) != 1 || r.OrderIDs[0] != "001" || p.sent != 3 {
+	if r.NC == nil || r.ShipMode != "status_only" || len(r.OrderIDs) != 1 || (r.OrderIDs[0] != "001" && r.OrderIDs[0] != "003") || p.sent != 3 {
 		return orders.ManualShipResult{}, orders.ErrNCReview
 	}
-	return orders.ManualShipResult{Results: []orders.ManualShipItemResult{{OrderID: "001", Status: "succeeded", Success: true}}}, nil
+	return orders.ManualShipResult{Results: []orders.ManualShipItemResult{{OrderID: r.OrderIDs[0], Status: "succeeded", Success: true}}}, nil
 }
 
 // GetStock 允许读取两个测试商品。
@@ -99,6 +101,9 @@ func (p *ncPanelShop) RequestSessionIdentity(chat.Session) {}
 // SendText 模拟买家回复邮箱和二次确认，拒绝在聊天内发送机器信息。
 func (p *ncPanelShop) SendText(_ context.Context, in chat.OutgoingInput) (*chat.Message, error) {
 	p.sent++
+	if p.sent == 3 && p.guide && !strings.Contains(in.Text, "https://nckc.ljq216.de/docs") {
+		return nil, chat.ErrSend
+	}
 	if p.session.LastMessageAt > 0 && (!strings.Contains(in.Text, "现货") || !strings.Contains(in.Text, "72.00") || !strings.Contains(in.Text, "RS1000")) {
 		return nil, chat.ErrSend
 	}
@@ -119,7 +124,7 @@ func (p *ncPanelShop) SendText(_ context.Context, in chat.OutgoingInput) (*chat.
 
 // TestNCPanelHTTP 仅由 NC 的测试脚本通过 Go overlay 注入，不编入生产程序。
 func TestNCPanelHTTP(t *testing.T) {
-	for _, scenario := range []string{"success", "failure", "price", "handoff", "assistant", "renewal", "multi"} {
+	for _, scenario := range []string{"success", "failure", "price", "handoff", "assistant", "renewal", "multi", "split"} {
 		t.Run(scenario, func(t *testing.T) {
 			// srv、store 和 cleanup 使用独立 SQLite 与无账号运行时的测试服务器。
 			srv, store, cleanup := newTestServer(t)
@@ -138,6 +143,13 @@ func TestNCPanelHTTP(t *testing.T) {
 			amount, quantity := "72", "1"
 			if scenario == "multi" {
 				amount, quantity = "144", "2"
+			}
+			p.quantity, p.amount = quantity, amount
+			p.guide = scenario == "multi" || scenario == "split"
+			if scenario == "split" {
+				if _, err := store.DB.ExecContext(t.Context(), `INSERT INTO orders(order_id,item_id,buyer_id,order_status,cookie_id,chat_id,quantity,amount,created_at) VALUES('003','item1','u1','pending_ship','acc1','demo','1','72','2026-12-28 04:00:00')`); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if scenario == "price" {
 				amount = "72.01"
@@ -179,7 +191,7 @@ func TestNCPanelHTTP(t *testing.T) {
 				t.Fatal("库存或档期未同步")
 			}
 			// want 是各场景应触发的聊天次数和平台确认次数。
-			want := map[string][2]int{"success": {3, 1}, "failure": {2, 0}, "price": {0, 0}, "handoff": {0, 0}, "assistant": {1, 0}, "renewal": {3, 1}, "multi": {3, 0}}
+			want := map[string][2]int{"success": {3, 1}, "failure": {2, 0}, "price": {0, 0}, "handoff": {0, 0}, "assistant": {1, 0}, "renewal": {3, 1}, "multi": {3, 1}, "split": {3, 2}}
 			if [2]int{p.sent, p.shipped} != want[scenario] {
 				t.Fatalf("消息 %d，发货 %d", p.sent, p.shipped)
 			}

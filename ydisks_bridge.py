@@ -142,6 +142,8 @@ def report(event, **fields):
 
 class Bridge:
     def __init__(self, cfg, nc, yd, db=None, emit=report, clock=time.time):
+        self.split_target = None
+        self.send_guide = cfg.get('send_guide') is True
         self.follow_up = cfg.get('follow_up') is True
         self.shop = ident(cfg['cookie_id'])
         self.since = timestamp(cfg['since'])
@@ -190,6 +192,10 @@ class Bridge:
                 CREATE TABLE IF NOT EXISTS jobs(
                   num TEXT PRIMARY KEY, buyer TEXT, item TEXT, sku TEXT, cents INTEGER,
                   chat TEXT, result TEXT, revision INTEGER, acked INTEGER, done INTEGER DEFAULT 0);
+                CREATE TABLE IF NOT EXISTS pieces(
+                  num TEXT PRIMARY KEY, hold TEXT NOT NULL, units INTEGER NOT NULL,
+                  expires INTEGER NOT NULL, created TEXT NOT NULL);
+                CREATE INDEX IF NOT EXISTS piece_hold ON pieces(hold);
                 CREATE TABLE IF NOT EXISTS consign(num TEXT PRIMARY KEY, state TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS date_map(
                   item TEXT,value TEXT,sku TEXT,cents INTEGER,PRIMARY KEY(item,value));
@@ -385,6 +391,7 @@ class Bridge:
         r = self.yd('GET', '/orders/' + num)
         require(r['success'] is True)
         o = r['data']
+        require('_split' not in o and '_hold' not in o,'invalid_response')
         require(o['order_id'] == num and o['cookie_id'] == self.shop and
                 o['status'] == o['order_status'] and
                 (not o.get('ownership_approval') or
@@ -502,10 +509,100 @@ class Bridge:
         if check and elapsed >= 600:
             self.prompt(num, 'remind', params, '请核对上方邮箱，正确请回复「确认 ' + check['code'] + '」。')
 
+    def pieces(self,num):
+        return self.db.execute("""SELECT * FROM pieces WHERE hold=(
+            SELECT hold FROM pieces WHERE num=?) ORDER BY rowid""",(num,)).fetchall()
+
+    def combined(self,numbers,*,shipping=False,parts=None):
+        """Rebuild an aggregate exclusively from individually rechecked orders."""
+        rows=[self.detail(n) for n in numbers]
+        if parts:
+            require(all(timestamp(p['created'])==timestamp(r['created_at']) for p,r in zip(parts,rows)),
+                    'split_changed')
+        first=rows[0]
+        require(2<=len(set(numbers))==len(rows)<=10,'split_changed')
+        for r in rows:
+            require(r['buyer_id']==first['buyer_id'] and r['item_id']==first['item_id']
+                    and r['quantity']=='1','split_changed')
+        cancelled=next((r for r in rows if r['status'] in ('refunding','cancelled','refunded')),None)
+        if cancelled:
+            return dict(first,status=cancelled['status'],order_status=cancelled['status'])
+        cents=0
+        for r in rows:
+            check=r
+            if shipping and r['status'] in ('shipped','completed'):
+                check=dict(r,status='pending_ship',system_shipped=False)
+            b=self.binding(check)
+            require(b['sku'] in self.pools,'split_changed')
+            cents+=b['amount_cents']
+        return dict(first,quantity=str(len(rows)),amount=f'{cents//100}.{cents%100:02d}',
+                    _split=numbers)
+
+    def purchase_detail(self,num):
+        parts=self.pieces(num)
+        if not parts:
+            return self.detail(num)
+        require(self.split_target and len(parts)==parts[0]['units'],'split_changed')
+        result=self.combined([p['num'] for p in parts],parts=parts)
+        result['_hold']=parts[0]['hold']
+        return result
+
+    def collect(self,num,job):
+        parts=self.pieces(num)
+        if not parts and not job and self.split_target:
+            detail=self.detail(num)
+            if detail['item_id'] not in self.bindings or not any(
+                    b['sku'] in self.pools for b in self.bindings[detail['item_id']].values()):
+                return True
+            target=self.split_target(detail)
+            if not target:
+                return True
+            hold,units,expires=target
+            require(detail['quantity']=='1','split_changed')
+            self.binding(detail)
+            created=timestamp(detail['created_at'])
+            require(self.since<=created<=self.clock()+60 and self.clock()-created<=1800,'outside_window')
+            require(self.db.execute('SELECT count(*) FROM pieces WHERE hold=?',(hold,)).fetchone()[0]<units,
+                    'split_changed')
+            self.db.execute('INSERT INTO pieces VALUES(?,?,?,?,?)',(num,hold,units,expires,detail['created_at']))
+            parts=self.pieces(num)
+        if not parts:
+            return True
+        if len(parts)<parts[0]['units']:
+            require(self.split_target and self.clock()<parts[0]['expires'],'split_timeout')
+            current=self.detail(num)
+            require(current['status']=='pending_ship','review_refund')
+            require(self.split_target(current)==(parts[0]['hold'],parts[0]['units'],parts[0]['expires']),
+                    'split_timeout')
+            self.emit('split_wait',order=num)
+            return False
+        leader=parts[0]['num']
+        if leader!=num and not self.db.execute('SELECT 1 FROM jobs WHERE num=?',(leader,)).fetchone():
+            self.process(leader)
+        return leader==num
+
     def finish_shipment(self, job, detail):
-        num = job['num']
+        parent = job['num']
+        parts=self.pieces(parent)
+        num=parent
+        if parts:
+            require(self.split_target and len(parts)==parts[0]['units'],'split_changed')
+            numbers=[p['num'] for p in parts]
+            detail=self.combined(numbers,shipping=True,parts=parts)
+            require(detail.get('_split')==numbers,'review_refund')
+            remaining=[n for n in numbers if not self.db.execute(
+                "SELECT 1 FROM consign WHERE num=? AND state='confirmed'",(n,)).fetchone()]
+            if not remaining:
+                self.db.execute("UPDATE jobs SET result='closed' WHERE num=?",(parent,))
+                return
+            num=remaining[0]
+            part=self.detail(num)
+            require(part['buyer_id']==job['buyer'] and part['item_id']==job['item'] and
+                    part['quantity']=='1' and part['status'] in ('pending_ship','shipped','completed'),
+                    'split_changed')
+            detail=dict(detail,status='pending_ship',system_shipped=False)
         state = self.db.execute('SELECT state FROM consign WHERE num=?', (num,)).fetchone()
-        if detail.get('quantity')!='1' or not state or not self.enroll:
+        if not state or not self.enroll:
             self.emit('check_platform_shipment', order=num)
             return
         require(state[0] == 'ready', 'shipment_uncertain')
@@ -515,11 +612,11 @@ class Bridge:
         binding = self.binding(detail)
         require(detail['buyer_id'] == job['buyer'] and detail['item_id'] == job['item'] and
                 accepts(binding,job), 'order_changed')
-        who = dict(order_no=num, buyer_id=job['buyer'])
+        who = dict(order_no=parent, buyer_id=job['buyer'])
         current = self.panel('status', who)['order']
         fields = dict(who, sku=job['sku'], amount_cents=job['cents'], state='confirmed',
                       delivery='sent', payment='paid', revision=job['revision'])
-        require(current.get('units',1)==1 and current['review'] is False and all(current[k] == v for k, v in fields.items()),
+        require(str(current.get('units',1))==detail['quantity'] and current['review'] is False and all(current[k] == v for k, v in fields.items()),
                 'check_delivery')
         # Reserve before sending. A crash or ambiguous response requires manual inspection.
         changed = self.db.execute("UPDATE consign SET state='uncertain' WHERE num=? AND state='ready'",
@@ -530,21 +627,31 @@ class Bridge:
         body = dict(cookie_id=self.shop, item_id=job['item'], buyer_id=job['buyer'],
                     spec_name=name, spec_value=value, revision=job['revision'],
                     delivery='sent', amount_cents=job['cents'])
+        if parts:
+            body['amount_cents']=job['cents']//len(parts)
+        elif detail['quantity']!='1':
+            body['quantity']=detail['quantity']
         try:
             result = self.yd('POST', '/orders/' + num + '/nc-consign', body)
             require(result['success'] is True and result['status'] in ('shipped', 'already_shipped'))
         except (Hold, OSError, ValueError, KeyError, TypeError):
             raise Hold('shipment_uncertain') from None
-        self.db.execute("UPDATE jobs SET result='closed' WHERE num=?", (num,))
         self.db.execute("UPDATE consign SET state='confirmed' WHERE num=?", (num,))
+        if not parts or len(remaining)==1:
+            self.db.execute("UPDATE jobs SET result='closed' WHERE num=?", (parent,))
         self.emit('platform_confirmed', order=num)
 
     def process(self, num):
         job = self.db.execute('SELECT * FROM jobs WHERE num=?', (num,)).fetchone()
         if job and job['result'] == 'blocked':
             raise Hold('order_blocked')
+        if not self.collect(num,job):
+            return
         if job and job['done']:
             if job['result'] == 'sent':
+                if self.pieces(num):
+                    self.finish_shipment(job,None)
+                    return
                 o = self.detail(num)
                 if o['status'] in ('shipped', 'completed') and o['buyer_id'] == job['buyer']:
                     self.db.execute("UPDATE jobs SET result='closed' WHERE num=?", (num,))
@@ -553,7 +660,7 @@ class Bridge:
                 else:
                     self.emit('check_after_sale', order=num)
             return
-        o = self.detail(num)
+        o = self.purchase_detail(num)
         who = dict(order_no=num, buyer_id=o['buyer_id'])
         if job is None:
             require(self.since <= timestamp(o['created_at']) <= self.clock() + 60, 'outside_window')
@@ -580,7 +687,7 @@ class Bridge:
             self.db.execute('INSERT INTO jobs(num,buyer,item,sku,cents) VALUES(?,?,?,?,?)',
                             (num, o['buyer_id'], o['item_id'], sku, b['amount_cents']))
             if self.enroll:
-                self.db.execute("INSERT INTO consign VALUES(?,'ready')", (num,))
+                self.db.executemany("INSERT INTO consign VALUES(?,'ready')", [(n,) for n in o.get('_split',[num])])
             job = self.db.execute('SELECT * FROM jobs WHERE num=?', (num,)).fetchone()
 
         def order(route, **fields):
@@ -612,7 +719,7 @@ class Bridge:
                     self.db.execute("UPDATE jobs SET result='blocked' WHERE num=?", (num,))
                 raise
             if data['payment'] == 'pending':
-                payable(self.detail(num))
+                payable(self.purchase_detail(num))
                 data = order('payment', status='paid', amount_cents=job['cents'])
             self.db.execute("UPDATE jobs SET result='tracking' WHERE num=?", (num,))
         else:
@@ -623,15 +730,16 @@ class Bridge:
             require(data['state'] == 'confirmed', 'check_order')
             address = self.confirm_address(job)
             if address:
-                payable(self.detail(num))
+                payable(self.purchase_detail(num))
                 order('email', email=address, verified=True)
                 self.emit('email_submitted', order=num)
         elif state in ('sent', 'failed', 'uncertain', 'stopped'):
             if state == 'sent':
                 params, _ = self.chat(job)
-                payable(self.detail(num))
+                payable(self.purchase_detail(num))
                 self.prompt(num, 'receipt', params,
-                            '订单尾号 %s 的发货邮件已提交发送，请查收并查看垃圾邮件文件夹。' % num[-6:])
+                            '订单尾号 %s 的发货邮件已提交发送，请查收并查看垃圾邮件文件夹。' % num[-6:]
+                            + ('使用教程 https://nckc.ljq216.de/docs' if self.send_guide else ''))
             else:
                 self.emit('check_delivery', order=num, status=state)
             if job['acked'] == data['revision']:
@@ -642,7 +750,7 @@ class Bridge:
             order('ack', revision=data['revision'])
             if state == 'sent':
                 self.db.execute('UPDATE jobs SET done=1 WHERE num=?', (num,))
-                self.finish_shipment(dict(job, revision=data['revision']), self.detail(num))
+                self.finish_shipment(dict(job, revision=data['revision']), self.purchase_detail(num))
             else:
                 self.db.execute('UPDATE jobs SET acked=revision WHERE num=?', (num,))
         else:
@@ -674,6 +782,12 @@ class Bridge:
             # Keep polling queued reservations even when they leave the paid list.
             tracked = dict.fromkeys(row[0] for row in self.db.execute(
                 "SELECT num FROM jobs WHERE done=0 OR result='sent' ORDER BY done,rowid"))
+            for n,expires in self.db.execute('''SELECT min(num),max(expires) FROM pieces
+                    GROUP BY hold HAVING count(*)<max(units)'''):
+                if expires>self.clock():
+                    tracked[n]=None
+                else:
+                    self.emit('attention',reason='split_timeout',order=n)
             attempt(lambda: tracked.update(dict.fromkeys(self.discover())), source='orders')
             for num in tracked:
                 attempt(lambda: self.process(num), order=num)

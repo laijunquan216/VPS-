@@ -580,19 +580,19 @@ def handle(panel, db, cfg, yd, emit, path, candidate):
     q = msg.get('content', '').strip()
     if msg.get('message_type') != 'text' or not 0 < len(q) <= 300:
         claim('manual', '非文本或长消息')
-        emit('service_manual')
+        emit('service_manual',item=digest(chat)[:16])
         return
     if re.match(r'^(?:邮箱|确认)\s+[0-9a-f]{8}\b', q, re.I) or '@' in q:
         if ESCALATE.search(q):
             claim('manual', '订单会话请人工核对')
-            emit('service_manual')
+            emit('service_manual',item=digest(chat)[:16])
         else:
             claim('skipped', '邮箱或确认消息')
         return
     if collecting:
         if ESCALATE.search(q):
             claim('manual', '订单会话请人工核对')
-            emit('service_manual')
+            emit('service_manual',item=digest(chat)[:16])
         else:
             claim('skipped', '订单正在确认邮箱')
         return
@@ -602,7 +602,7 @@ def handle(panel, db, cfg, yd, emit, path, candidate):
     old = current(db, shop, chat)
     if old and (old['buyer_hash'] != digest(buyer) or old['item'] != item):
         claim('manual', '会话身份或商品已变更')
-        emit('service_manual')
+        emit('service_manual',item=digest(chat)[:16])
         return
     dialog = cfg.get('confirm_renew') and cfg.get('auto_renew')
     pending = dialog and db.execute('''SELECT * FROM nc_intent WHERE shop=? AND buyer=?
@@ -666,7 +666,7 @@ def handle(panel, db, cfg, yd, emit, path, candidate):
                 and sent['direction'] == 'outgoing' and type(sent['id']) is int and sent['id'] > 0,
                 'service_uncertain')
         status = 'manual' if draft['manual'] else 'sent'
-        emit('service_' + status)
+        emit('service_' + status,item=digest(chat)[:16] if status=='manual' else item)
     finally:
         with db:
             db.execute("""UPDATE nc_service_chat SET state=?,revision=revision+1
@@ -687,7 +687,7 @@ def handle(panel, db, cfg, yd, emit, path, candidate):
                                (shop,buyer,chat,*draft['plan'],version,ts+900,sent['id'],
                                 ts if draft.get('accept') else 0))
         if status == 'unknown':
-            emit('service_uncertain')
+            emit('service_uncertain',item=digest(chat)[:16])
 
 
 def install(panel):

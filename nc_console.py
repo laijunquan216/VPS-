@@ -143,6 +143,12 @@ def parse(form, old, choices, now):
     settings['purchase_lock'] = form.get('purchase_lock')=='1'
     settings['multi_buy'] = form.get('multi_buy')=='1'
     require(not settings['multi_buy'] or settings['purchase_lock'],'多台合购需开启购买锁定。')
+    settings['fresh_payment'] = form.get('fresh_payment')=='1'
+    require(not settings['fresh_payment'] or flags['process_orders'],'平台复核需开启自动接单。')
+    settings['split_buy'] = form.get('split_buy')=='1'
+    settings['send_guide'] = form.get('send_guide')=='1'
+    require(not settings['split_buy'] or settings['multi_buy'],'分单需先开启多台合购。')
+    require(not settings['send_guide'] or flags['process_orders'],'发送教程需开启自动接单。')
     if settings['purchase_lock']:
         require(settings['assistant'] and flags['process_orders'] and
                 any(b['sku'].startswith('p:') for b in settings['bindings']),
@@ -260,8 +266,11 @@ def tick(panel):
                     bridge.select_stock = lambda order,b,slots: nc_assistant.select_offer(
                         db,shop,rev,order,b,slots,bridge.clock())
                     if cfg.get('purchase_lock'):
+                        if cfg.get('split_buy'):
+                            bridge.split_target=lambda o: nc_purchase.split_target(panel,db,shop,rev,o)
                         bridge.checkout = lambda order,b: nc_purchase.attach(panel,db,shop,rev,order,b)
-                        bridge.reserved = lambda: nc_purchase.reserved(db,shop,rev,int(bridge.clock()))
+                        bridge.reserved = lambda: nc_purchase.reserved(
+                            db,shop,rev,int(bridge.clock()),ledger if bridge.split_target else None)
                     # A paused shop may have been manually restocked or sold meanwhile.
                     ledger.execute('DELETE FROM observed WHERE since < ?', (bridge.since,))
                     errors = 0
@@ -368,7 +377,7 @@ def install(panel):
             needed.add('orders:read')
         if flags.get('process_orders') or cfg.get('assistant'):
             needed.update(('chat:read', 'chat:send'))
-        if flags.get('auto_ship'):
+        if flags.get('auto_ship') or cfg.get('fresh_payment'):
             needed.add('nc:consign')
         try:
             client = Client(cfg['origin'], panel.decrypt_credential(row['secret']), '/api/v1')
@@ -422,7 +431,7 @@ def before_delivery(panel, oid):
         group=db.execute('SELECT * FROM nc_bundle WHERE id=?',(oid,)).fetchone()
         if group and (not gate or not cfg.get('multi_buy')):
             return False
-        if not group and (not cfg.get('check_online') or not cfg.get('flags', {}).get('process_orders')):
+        if not group and not gate and (not cfg.get('check_online') or not cfg.get('flags', {}).get('process_orders')):
             return True
         shop = cfg['cookie_id']
         o = db.execute(api.LEDGER + ' AND o.id=?', (shop, oid)).fetchone()
@@ -436,7 +445,12 @@ def before_delivery(panel, oid):
                 require(client('GET', '/accounts/runtime-status')[shop]['connected'] is True, 'account_offline')
             b = Bridge(dict(cfg, since=row['started']), None, client)
             num = ident(o['number'])
-            detail = b.detail(num)
+            numbers=nc_purchase.split_numbers(db,o) if group else []
+            if numbers:
+                require(cfg.get('split_buy'),'mapping_changed')
+                detail=b.combined(numbers)
+            else:
+                detail=b.detail(num)
             require(detail['buyer_id'] == o['buyer'], 'ownership_or_status')
             if detail['status'] in ('refunding','cancelled','refunded'):
                 local_port(panel, shop, row['rev'], True)('POST', '/payment',
@@ -458,6 +472,15 @@ def before_delivery(panel, oid):
                 require(source==sku or pool_matches(source,sku),'mapping_changed')
                 if group:
                     require(detail['item_id']==group['item'] and pool_matches(source,sku),'mapping_changed')
+            if cfg.get('fresh_payment'):
+                for n in numbers or [num]:
+                    result=client('POST','/orders/'+ident(n)+'/nc-check',dict(
+                        cookie_id=shop,item_id=detail['item_id'],buyer_id=o['buyer'],
+                        quantity='1' if numbers else detail['quantity'],
+                        amount_cents=group['unit_price'] if numbers else o['cents'],
+                        spec_name=detail.get('spec_name',''),spec_value=detail.get('spec_value',''),
+                        delivery='check'))
+                    require(result.get('success') is True and result.get('status')=='payable','check_payment')
             active(db, row['rev'])
             return True
         except Exception as exc:

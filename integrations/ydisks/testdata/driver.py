@@ -62,16 +62,17 @@ class EndToEnd(YdisksFixture, unittest.TestCase):
             self.action('pause')
             return
         extra = {}
-        if scenario == 'multi':
+        if scenario in ('multi','split'):
             sid = self.add()
             with self.a.monitor.db() as db:
                 db.execute("UPDATE servers SET renter_email='',reset_day=24 WHERE id=?",(sid,))
             self.a.save_log(sid, 'success', self.a.extract_summary(self.a.get_server(sid), '完成'), '完成')
-            extra = dict(assistant=1, purchase_lock=1, multi_buy=1)
+            extra = dict(assistant=1, purchase_lock=1, multi_buy=1, send_guide=1, fresh_payment=1,
+                         split_buy=int(scenario=='split'))
         self.action('save', shop='acc1', origin=url, item='item1', target='p:1' if extra else self.sku, price='72',
                     key='', name='', value='', process_orders=1, auto_ship=1, **extra)
         self.action('activate', confirm='yes')
-        if scenario == 'multi':
+        if scenario in ('multi','split'):
             # Simulate the preceding two messages before polling the Go shop's paid order.
             import nc_purchase
             import nc_assistant
@@ -95,6 +96,9 @@ class EndToEnd(YdisksFixture, unittest.TestCase):
             return
         for _ in range(3):
             self.step()
+        if scenario=='split':
+            with closing(self.a.get_conn()) as db:
+                self.who['order_no']=db.execute('SELECT number FROM nc_orders ORDER BY id LIMIT 1').fetchone()[0]
         self.assertEqual(self.call('status', self.who)['order']['delivery'], 'queued')
         if scenario == 'failure':
             self.send.return_value = ('failed', 'simulated rejection')
@@ -102,8 +106,8 @@ class EndToEnd(YdisksFixture, unittest.TestCase):
         self.assertEqual(self.send.call_args.args[1], 'demo@example.invalid')
         report = self.step()
         event = 'platform_confirmed' if scenario in ('success','renewal') else 'check_delivery'
-        if scenario == 'multi':
-            event = 'check_platform_shipment'
+        if scenario in ('multi','split'):
+            event = 'platform_confirmed'
             body = self.send.call_args.args[2].get_content()
             for ip in ('192.0.2.1','192.0.2.3'):
                 self.assertEqual(body.count('IP address: '+ip),1)

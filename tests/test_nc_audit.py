@@ -73,10 +73,17 @@ class AuditTests(YdisksFixture, unittest.TestCase):
             d = mail.record(db,1)
             self.assertEqual((d['status'],d['attempts'],d['due']),('queued',0,self.now.timestamp()+60))
             self.assertEqual(next(nc_ops.orders(db,int(self.now.timestamp())))['code'],'gate_wait')
-            db.execute('UPDATE nc_console SET active=1')
+            cfg=dict(cookie_id='shop1',origin='https://store.example.invalid',flags=dict(process_orders=True),
+                     bindings=[dict(item_id='item1',sku=self.sku,amount_cents=7200)])
+            db.execute('UPDATE nc_console SET active=1,settings=?,started=?,secret=?',(json.dumps(cfg),self.now.isoformat(),self.a.encrypt_credential('fake')))
         self.now += timedelta(minutes=1)
-        mail.run(self.a,self.now)
-        mail.run(self.a,self.now)
+        detail=dict(order_id='001',buyer_id='u1',cookie_id='shop1',item_id='item1',quantity='1',
+                    amount='72',status='pending_ship',order_status='pending_ship')
+        with patch.object(nc_console,'Client') as client:
+            client.return_value.return_value=dict(success=True,data=detail)
+            mail.run(self.a,self.now)
+            mail.run(self.a,self.now)
+            client.return_value.assert_called_once_with('GET','/orders/001')
         self.send.assert_called_once()
 
     def test_ten_blocked_messages_do_not_starve_next(self):

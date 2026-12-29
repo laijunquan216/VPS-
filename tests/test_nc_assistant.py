@@ -538,18 +538,71 @@ class ServiceTests(YdisksFixture, unittest.TestCase):
         self.assertEqual(self.payment_event()['errors'],0)
         self.assertEqual(self.held_rows()[0]['server_id'],1)
 
-    def multi_shop(self):
+    def multi_shop(self,**flags):
         for _ in range(2):
             sid=self.add()
             with self.a.monitor.db() as db:
                 db.execute("UPDATE servers SET renter_email='',reset_day=24 WHERE id=?",(sid,))
             self.a.save_log(sid,'success',self.a.extract_summary(self.a.get_server(sid),'完成'),'完成')
-        self.lock_shop(multi_buy=1)
+        self.lock_shop(multi_buy=1,**flags)
         quote=self.speak('我要三台')
         self.assertIn('2 台到',quote)
         self.assertIn('01-26',quote)
         self.assertIn('217.50',quote)
         self.assertIn('锁定 3 台',self.speak('好'))
+
+    def partial(self,**flags):
+        self.multi_shop(split_buy=1,**flags)
+        self.assertIn('split_wait',self.payment_event()['totals'])
+        self.paid_orders.append(dict(self.paid_orders[0],order_id='n2'))
+        self.step()
+        self.step()
+        self.assertTrue(all(r['number'].startswith('NC-HOLD-') for r in self.held_rows()))
+
+    def split_queue(self,**flags):
+        self.partial(**flags)
+        self.paid_orders.append(dict(self.paid_orders[0],order_id='n3'))
+        with patch.object(console.Bridge,'confirm_address',return_value=self.address['email']):
+            self.step()
+        self.assertEqual([r['number'] for r in self.held_rows()],['n1','n2','n3'])
+        self.assertEqual(self.call('status',dict(self.who,order_no='n1'))['order']['delivery'],'queued')
+
+    def test_split_refund(self):
+        import nc_delivery
+        self.split_queue()
+        self.paid_orders[1].update(status='refunding',order_status='refunding')
+        nc_delivery.run(self.a,self.now)
+        self.send.assert_not_called()
+        self.assertEqual(self.call('status',dict(self.who,order_no='n1'))['order']['payment'],'paid_review')
+
+    def test_split_fresh_check(self):
+        import nc_delivery
+        self.split_queue(fresh_payment=1)
+        calls=[]
+        remote=self.api.side_effect
+        def check(method,path,body=None):
+            if path.endswith('/nc-check'):
+                calls.append(path)
+                return dict(success=True,status='payable' if len(calls)==1 else 'unknown')
+            return remote(method,path,body)
+        self.api.side_effect=check
+        nc_delivery.run(self.a,self.now)
+        self.send.assert_not_called()
+        self.assertEqual(calls,['/orders/n1/nc-check','/orders/n2/nc-check'])
+
+    def test_split_price(self):
+        self.partial()
+        self.paid_orders.append(dict(self.paid_orders[0],order_id='n3',amount='72.49'))
+        self.step(1)
+        self.assertFalse(self.call('identity',dict(buyer_id='u1'))['orders'])
+
+    def test_split_expiry(self):
+        self.partial()
+        self.now+=timedelta(minutes=16)
+        self.paid_orders=[]
+        self.step()
+        with closing(self.a.get_conn()) as db:
+            self.assertTrue(db.execute("SELECT 1 FROM nc_incidents WHERE code='split_timeout'").fetchone())
 
     def multi_mail(self):
         self.multi_shop()

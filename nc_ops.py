@@ -13,6 +13,12 @@ import nc_orders
 LABELS = dict(attention='待核实', address='等待邮箱', reserved='等待预订档期', deploy='等待部署',
               sending='待发货', sent='已交付', held='库存锁定')
 REASONS = dict(
+    split_timeout='分单未收齐或预留已失效，请核对已付款订单，勿重复收款。',
+    split_changed='分单商品、数量、金额或归属异常，已停止自动处理。',
+    price_mismatch='订单实付与报价不符，请核实单价和数量。',
+    manual_order='订单数量、议价或发货状态不符合自动处理条件。',
+    purchase_review='订单与预留的买家、件数、时间或商品不符，需人工核对。',
+    shipment_uncertain='平台发货结果不确定，请核实后人工处理，禁止重复确认。',
     gate_wait='发货等待平台复核，请检查原店铺、自动接单、在线检查和订单状态。',
     renew_match='找不到唯一对应的在租订单，需人工核对买家与机型。',
     renew_conflict='续租档期冲突、临近重置或服务器状态变化，未自动延期。',
@@ -57,6 +63,8 @@ def events(db, ts, shop, alerts, connected):
                 issue(db, ts, shop, '', '连接', code)
             elif number:
                 issue(db, ts, shop, number, '平台订单', code)
+            elif item and code in ('service_manual','service_uncertain'):
+                issue(db, ts, shop, item, '客服会话', code)
             elif item:
                 issue(db, ts, shop, item, '商品', code)
             else:

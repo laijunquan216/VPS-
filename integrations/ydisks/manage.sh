@@ -71,12 +71,13 @@ tree=$(git -C "$src" rev-parse 'HEAD^{tree}')
 mkdir "$tmp/context"
 git -C "$src" archive "$tree" | tar -x -C "$tmp/context"
 git -C "$tmp/context" apply "$here/order-title.patch"
+git -C "$tmp/context" apply --unidiff-zero "$here/nc-v117.patch"
 built=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-revision=$(git hash-object "$here/order-title.patch")
-image=nc-ydisks:$(printf '%s' "$tree-$revision-nc-v1.8.1" | git hash-object --stdin)
+revision=$(cat "$here/order-title.patch" "$here/nc-v117.patch" | git hash-object --stdin)
+image=nc-ydisks:$(printf '%s' "$tree-$revision-nc-v1.8.2" | git hash-object --stdin)
 docker build --build-arg "BUILD_TIME=$built" --label "org.opencontainers.image.created=$built" \
   --label "org.opencontainers.image.revision=$tree" --label "nc.order-patch=$revision" \
-  --build-arg APP_VERSION=nc-v1.8.1 --build-arg "VCS_REF=$tree" \
+  --build-arg APP_VERSION=nc-v1.8.2 --build-arg "VCS_REF=$tree" \
   -t "$image" -f "$tmp/context/Dockerfile.debian13" "$tmp/context"
 if [[ $1 == build ]]; then exit 0; fi
 compose config -q
