@@ -525,6 +525,53 @@ class ServiceTests(YdisksFixture, unittest.TestCase):
         self.assertEqual(self.held_rows()[0]['state'],'cancelled')
         self.assertTrue(self.call('inventory')['items'])
 
+    def test_decline_then_restart(self):
+        self.lock_shop()
+        for phrase in ('好，先不要','好的，先不买了','嗯 先不租'):
+            self.assertIn('确认购买',self.speak('有货吗'))
+            self.assertIn('需要的时候',self.speak(phrase))
+            self.speak('嗯')
+            self.assertFalse(self.held_rows())
+            self.assertEqual(self.chat_for_buyer()['state'],'sent')
+        self.assertIn('确认购买',self.speak('算了，还是来一台吧'))
+        self.assertIn('锁定',self.speak('对'))
+        self.assertEqual(len(self.held_rows()),1)
+
+    def chat_for_buyer(self):
+        with closing(self.a.get_conn()) as db:
+            return dict(service.current(db,'shop1','chat-u1'))
+
+    def test_ordinary_date_context(self):
+        self.add()
+        with self.a.monitor.db() as db:
+            db.execute("UPDATE servers SET renter_email='',reset_day=24 WHERE id=2")
+        self.lock_shop()
+        self.assertIn('01-24',self.speak('有货吗'))
+        self.assertIn('开始租',self.speak('1月25号有机器吗？'))
+        self.assertIn('1月25日暂无起租',self.speak('开始用'))
+        self.assertNotIn('01-26',self.sent[-1])
+        self.assertIn('日期不存在',self.speak('2月30号有吗'))
+        self.assertIn('暂无能用到',self.speak('租到1月30号'))
+        self.assertIn('开始租',self.speak('1月25号能租吗'))
+        self.assertIn('01-26',self.speak('用到'))
+        self.assertFalse(self.held_rows())
+        self.speak('是的')
+        self.assertEqual(self.held_rows()[0]['server_id'],1)
+
+    def test_ordinary_future_uses_start(self):
+        self.lock_shop()
+        items=self.call('inventory')['items']
+        start=self.now.replace(year=2027,month=1,day=27)
+        future=dict(items[0],sku='1/future/1/2',kind='future',starts=int(start.timestamp()))
+        other=dict(future,sku='2/future/1/2',starts=int(start.replace(day=26).timestamp()))
+        with patch.object(service.nc_ydisks,'inventory',return_value={'items':items+[future,other]}):
+            answer=self.preview('1月25日开始用')
+            self.assertIn('01-27',answer)
+            self.assertNotIn('01-26',answer)
+            self.assertIn('有预订档期',self.preview('1月27日起租'))
+            self.assertNotIn('确认购买',self.preview('1月25日到1月27日'))
+            self.assertIn('日期已过',self.preview('2026-01-25起租'))
+
     def test_purchase_later(self):
         self.add()
         with self.a.monitor.db() as db:
@@ -566,6 +613,59 @@ class ServiceTests(YdisksFixture, unittest.TestCase):
             self.step()
         self.assertEqual([r['number'] for r in self.held_rows()],['n1','n2','n3'])
         self.assertEqual(self.call('status',dict(self.who,order_no='n1'))['order']['delivery'],'queued')
+
+    def test_split_restart_and_detail(self):
+        import multiprocessing
+        import nc_delivery
+        self.partial()
+        self.paid_orders.append(dict(self.paid_orders[0],order_id='n3'))
+        # A separate worker opens both ledgers after two receipts. The parent resumes after it exits.
+        if 'fork' not in multiprocessing.get_all_start_methods():
+            self.skipTest('Linux worker regression')
+        with patch.object(console.Bridge,'confirm_address',return_value=self.address['email']):
+            worker=multiprocessing.get_context('fork').Process(target=self.step)
+            worker.start()
+            worker.join(15)
+            if worker.is_alive():
+                worker.terminate()
+                worker.join()
+                self.fail('worker timeout')
+            self.assertEqual(worker.exitcode,0)
+        self.assertEqual(self.call('status',dict(self.who,order_no='n1'))['order']['delivery'],'queued')
+        self.step()
+        root=self.held_rows()[0]['id']
+        for n in ('n2','n3'):
+            html=self.client.get('/sales/orders?q='+n).get_data(as_text=True)
+            self.assertIn('<strong>'+n,html)
+            self.assertIn(f'href="?oid={root}"',html)
+        self.assertIn('<strong>n1',self.client.get(f'/sales/orders?oid={root}').get_data(as_text=True))
+        for _ in range(2):
+            nc_delivery.run(self.a,self.now)
+        self.send.assert_called_once()
+        for r in self.held_rows():
+            self.assertIn(r['machine'],self.send.call_args.args[2].get_content())
+
+    def test_split_disconnect_and_refund_after_send(self):
+        import nc_delivery
+        self.split_queue(check_online=0)
+        remote=self.api.side_effect
+        def offline(method,path,body=None):
+            if path=='/orders/n2':
+                raise TimeoutError()
+            return remote(method,path,body)
+        self.api.side_effect=offline
+        nc_delivery.run(self.a,self.now)
+        self.send.assert_not_called()
+        self.api.side_effect=remote
+        self.now+=timedelta(minutes=2)
+        nc_delivery.run(self.a,self.now)
+        self.send.assert_called_once()
+        self.paid_orders[2].update(status='refunding',order_status='refunding')
+        console.tick(self.a)
+        nc_delivery.run(self.a,self.now)
+        self.send.assert_called_once()
+        self.assertEqual(self.call('status',dict(self.who,order_no='n1'))['order']['payment'],'paid_review')
+        self.assertTrue(all(self.a.get_server(r['server_id'])['renter_email'] for r in self.held_rows()))
 
     def test_split_refund(self):
         import nc_delivery

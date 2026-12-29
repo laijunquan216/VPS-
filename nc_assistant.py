@@ -99,22 +99,77 @@ def full_quota(panel, db, now, row):
     return checked_count == row['quantity'] > 0
 
 
+POOL_DATE = re.compile(r'(?<!\d)(?:(\d{4})[年/-])?(\d{1,2})[月/-](\d{1,2})[号日]?(?!\d)|'
+                       r'(下下|下|本|这)个?月(\d{1,2})[日号]?|今天|明天|后天|(?<!\d)\d{1,2}[号日]')
+DECLINE = re.compile(r'(?:(?:好(?:的)?|嗯嗯?|行|对|是的)[，, ]*)?先不(?:要|买|租|拍|用了?)(?:了|啦)?[。！!]*')
+DATE_REPLY = re.compile(r'(?:开始(?:用|租)?|起租|预订|用到|租到|到期)[。！!]*')
+
+
+def pool_date(match, today):
+    year, month, day, offset, num = match.groups()
+    if month:
+        m,d=int(month),int(day)
+        y=int(year) if year else today.year+int((m,d)<(today.month,today.day))
+        return today.replace(year=y,month=m,day=d)
+    if match[0] in ('今天','明天','后天'):
+        return today+timedelta(days=('今天','明天','后天').index(match[0]))
+    d=int(num or match[0][:-1])
+    delta={'下下':2,'下':1}.get(offset,0) if offset else int(d<today.day)
+    y,m=divmod(today.month-1+delta,12)
+    return today.replace(year=today.year+y,month=m+1,day=d)
+
+
 def ordinary(panel,db,cfg,item,binding,q,now,buyer,buy):
-    rows = sorted((r for r in nc_ydisks.inventory(panel,db,now)['items']
-                   if pool_matches(binding['sku'],r['sku'])),key=lambda r:r['ends'])
     def answer(text,sku='',later=0,manual=False):
         return dict(result('普通账号现货',text,manual),offer=(sku,binding['amount_cents'],later))
-    if not rows:
-        return answer('这款暂时没有现货，请先别拍。')
-    model = rows[0]['model']
+    inventory=nc_ydisks.inventory(panel,db,now)['items']
+    rows=sorted((r for r in inventory if pool_matches(binding['sku'],r['sku'])),key=lambda r:r['ends'])
+    dates=list(POOL_DATE.finditer(re.sub(r'\s+','',q)))
+    target=None
+    if dates:
+        if len(dates)>1 or UNITS.search(q):
+            return answer('请先确认一台的起租日或使用到期日，再核对数量和档期。')
+        try:
+            target=pool_date(dates[0],now.date())
+        except (ValueError,OverflowError):
+            return answer('这个日期不存在，请确认年月日。')
+        if target<now.date():
+            return answer('这个日期已过，请提供新的日期。')
+    future=[r for r in inventory if r['sku'].startswith(binding['sku'][2:]+'/future/') and r['quantity']>0]
+    if not rows and not future:
+        return answer('这款暂时没有现货，也没有预订档期，请先别拍。')
+    model = (rows or future)[0]['model']
     normalized = re.sub(r'\s+','',model.lower())
     if any(not re.search(re.escape(m)+r'(?![\d.])',normalized)
            for m in re.findall(r'(?:rs|vps)\d+|g\d+(?:\.\d+)?',re.sub(r'\s+','',q))):
         return answer('这个链接是'+model+'，请到对应型号的商品咨询。')
-    if re.search(r'预[订定]|明天|后天|下月|下个月|\d+[月号日]|\d+[-/]\d+',q):
-        return answer('这款按现货出售，指定日期请先让卖家核对，暂时别拍。',manual=True)
+    if target:
+        label=f'{target.month}月{target.day}日'
+        start=bool(re.search('起租|开始|预[订定]|从.+租|开通',q))
+        end=bool(re.search('用到|租到|到期|用至|租至|截止',q))
+        if start==end:
+            clarify=answer(f'您想从{label}开始租，还是用到{label}？')
+            clarify['topic']='核对日期 '+target.isoformat()
+            return clarify
+        if start and target!=now.date():
+            starts=sorted(datetime.fromtimestamp(r['starts'],panel.TIMEZONE) for r in future if r['starts'])
+            nxt=next((dt for dt in starts if dt.date()>=target),None)
+            if nxt and nxt.date()==target:
+                return answer(f'{label}有预订档期，北京时间 {nxt:%H:%M} 起租。请联系卖家核对，别拍现货链接。')
+            msg=f'{label}暂无起租档期。'
+            if nxt:
+                msg+=f'之后最近可预订的是 {nxt:%Y-%m-%d %H:%M}（北京时间）。'
+            return answer(msg+'请先别拍现货链接。')
+        if end:
+            rows=[r for r in rows if datetime.fromtimestamp(r['ends'],panel.TIMEZONE).date()>=target]
+            if not rows:
+                return answer(f'暂无能用到{label}的现货，请先别拍。')
+    elif re.search(r'预[订定]|下月|下个月|\d+月',q):
+        return answer('请告诉我具体几月几日起租，我帮您查档期。')
+    if not rows:
+        return answer('这款暂时没有现货，请先别拍。')
     prior = None
-    if buyer:
+    if buyer and not target:
         prior = db.execute("""SELECT * FROM nc_offer WHERE shop=? AND buyer=? AND item=?
             AND rev=? AND updated>=?""",(cfg['cookie_id'],digest(buyer),item,
             panel.nc_console.state(db)['rev'],int(now.timestamp())-900)).fetchone()
@@ -145,7 +200,7 @@ def ordinary(panel,db,cfg,item,binding,q,now,buyer,buy):
             return answer('，'.join(parts)+f'。每台 {price} 元，合计 {units*cents/100:.2f} 元。多台请等卖家核对后再拍。',manual=True)
     if re.search('多台|几台|多少台',q):
         return answer(f"这款现货共 {sum(r['quantity'] for r in rows)} 台，每台 {price} 元。您需要几台？")
-    longer = bool(LONGER.search(q)) and not re.search('不用|不需要|不要', q)
+    longer = not target and bool(LONGER.search(q)) and not re.search('不用|不需要|不要', q)
     later = prior['later'] if prior else 0
     if longer:
         later = min(2,later+1)
@@ -330,7 +385,9 @@ def compose(panel, db, cfg, item, question, buyer, allow_model):
         return personal(panel, db, cfg, item, buyer, now, True)
     pool = any(b.get('sku','').startswith('p:') for b in listings(cfg,item))
     if pool and not re.search('我的|我租|我买|订单|续租|续费|我现在的',q):
-        if LONGER.search(q) or UNITS.search(q) or re.search('能用到|能用多久|几台|多少台|多台|到期|满流量|多少流量|怎么拍|我要了|来一台',q):
+        if DECLINE.fullmatch(q) or (not cfg.get('purchase_lock') and nc_purchase.CANCEL.fullmatch(q)):
+            return dict(result('暂不购买','好的，需要的时候再联系我就行。'),offer=('',0,0))
+        if POOL_DATE.search(q) or LONGER.search(q) or UNITS.search(q) or re.search('能用到|能用多久|几台|多少台|多台|到期|满流量|多少流量|怎么拍|我要了|来一台',q):
             return stock(panel,db,cfg,item,q,now,bool(BUY.search(q) or '我要了' in q),buyer)
     if LEASE.search(q) and (re.search('我的|我现在的|我租|我买|订单|续租|续费', q)
                             or not re.search(r'现货|现在[买租拍]|在售|这款|这商品|现在的服务器|预[订定]', q)):
@@ -610,9 +667,15 @@ def handle(panel, db, cfg, yd, emit, path, candidate):
     meaning = draft = None
     held_followup = (purchase and re.fullmatch(r'(?:怎么拍|怎么买|怎么付款|怎么下单|还在吗|还有效吗|还有货吗|锁定了吗)[？?]*',q)
                      and db.execute(nc_purchase.HELD,(shop,buyer,int(nc_orders.clock(panel).timestamp()))).fetchone())
+    original_question=q
+    if (not pending and old and old['state']=='sent' and old['topic'].startswith('核对日期 ')
+          and stamp-old['stamp']<=600000 and DATE_REPLY.fullmatch(q)):
+        q=old['topic'].split()[1]+q
     if purchase and cfg.get('multi_buy') and UNITS.search(q) and not pending and not ESCALATE.search(q):
         held_followup = db.execute(nc_purchase.HELD,(shop,buyer,int(nc_orders.clock(panel).timestamp()))).fetchone()
-    if purchase and not pending and (held_followup or nc_purchase.CANCEL.fullmatch(q) or
+    if not pending and old and old['state']=='sent' and old['topic']=='暂不购买' and YES.fullmatch(q):
+        draft = result('暂不购买','好的，需要时可以再问我现货。')
+    elif purchase and not pending and (held_followup or nc_purchase.CANCEL.fullmatch(q) or
             (nc_purchase.ACCEPT.fullmatch(q) and old and old['topic'] in
              ('普通账号现货','现货已锁定','重新询价','档期已变化'))):
         draft = dict(result('购买确认','核对现货'),checkout=True)
@@ -635,7 +698,7 @@ def handle(panel, db, cfg, yd, emit, path, candidate):
     again = [s for s in yd('GET', path)['sessions'] if s['chat_id'] == chat]
     if not (len(again) == 1 and authorized(again[0], shop, item, buyer, chat)
             and open_chat(again[0]) and again[0]['last_message_at'] == stamp
-            and again[0]['last_message'].strip() == q):
+            and again[0]['last_message'].strip() == original_question):
         claim('skipped', '会话已更新或被接管')
         return
     if draft is None:

@@ -14,6 +14,8 @@ if [[ $1 == build ]]; then
   context=${!#}
   test -f "$context/.docker/playwright-runtime/.gitkeep"
   test -f "$context/internal/nccontract/catalog.go"
+  grep -q 'func CheckNC(' "$context/internal/application/orders/nc_consign.go"
+  grep -q '/nc-check' "$context/internal/server/versioned_order_routes.go"
   test ! -e "$context/data"
   test ! -e "$context/.git"
   test -z "${FAIL_BUILD:-}"

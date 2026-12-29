@@ -63,11 +63,15 @@ trap 'rm -rf -- "$tmp"' EXIT
 src=$tmp/src
 if [[ -n ${NC_YD_SOURCE:-} ]]; then
   src=$NC_YD_SOURCE
-  [[ $(git -C "$src" rev-parse 'HEAD^{tree}') == 61b8ce9bfe47bf0290bfe73c9fb8d9f37a16a2d0 ]] || fail "独立仓库版本不匹配，拒绝构建"
 else
   prepare "$src"
 fi
 tree=$(git -C "$src" rev-parse 'HEAD^{tree}')
+# 独立 bundle 与按固定上游 prepare 的基础树均已验证，归档只取核对过的树。
+case "$tree" in
+  61b8ce9bfe47bf0290bfe73c9fb8d9f37a16a2d0|0bce1fc339cecb565a5713b1b46870d2a12321f3) ;;
+  *) fail "源码版本不匹配，拒绝构建" ;;
+esac
 mkdir "$tmp/context"
 git -C "$src" archive "$tree" | tar -x -C "$tmp/context"
 git -C "$tmp/context" apply "$here/order-title.patch"

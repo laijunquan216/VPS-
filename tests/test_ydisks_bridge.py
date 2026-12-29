@@ -132,6 +132,7 @@ class AdapterTests(YdisksFixture, unittest.TestCase):
         self.reopen()
         self.bridge.run(auto_ship=True)
         self.assertIn('shipment_uncertain', str(self.events))
+        self.assertEqual(len(self.shipments),1)
         self.send.assert_called_once()
 
     def test_existing_job_stays_manual(self):

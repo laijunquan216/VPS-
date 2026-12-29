@@ -27,6 +27,7 @@ type ncPanelShop struct {
 	qty   int
 	dates []items.StockSKU
 	// sent 和 shipped 统计实际到达模拟平台的请求次数。
+	confirmed        map[string]bool
 	sent, shipped    int
 	quantity, amount string
 	guide            bool
@@ -40,9 +41,13 @@ func (p *ncPanelShop) RefreshSingle(context.Context, int64, string) (orders.Sing
 // ManualShip 确保回执只改变发货状态且不会重复发卡。
 func (p *ncPanelShop) ManualShip(_ context.Context, r orders.ManualShipRequest) (orders.ManualShipResult, error) {
 	p.shipped++
-	if r.NC == nil || r.ShipMode != "status_only" || len(r.OrderIDs) != 1 || (r.OrderIDs[0] != "001" && r.OrderIDs[0] != "003") || p.sent != 3 {
+	if p.confirmed == nil {
+		p.confirmed = make(map[string]bool)
+	}
+	if r.NC == nil || r.ShipMode != "status_only" || len(r.OrderIDs) != 1 || (r.OrderIDs[0] != "001" && r.OrderIDs[0] != "003" && r.OrderIDs[0] != "004") || p.confirmed[r.OrderIDs[0]] || p.sent != 3 {
 		return orders.ManualShipResult{}, orders.ErrNCReview
 	}
+	p.confirmed[r.OrderIDs[0]] = true
 	return orders.ManualShipResult{Results: []orders.ManualShipItemResult{{OrderID: r.OrderIDs[0], Status: "succeeded", Success: true}}}, nil
 }
 
@@ -147,7 +152,7 @@ func TestNCPanelHTTP(t *testing.T) {
 			p.quantity, p.amount = quantity, amount
 			p.guide = scenario == "multi" || scenario == "split"
 			if scenario == "split" {
-				if _, err := store.DB.ExecContext(t.Context(), `INSERT INTO orders(order_id,item_id,buyer_id,order_status,cookie_id,chat_id,quantity,amount,created_at) VALUES('003','item1','u1','pending_ship','acc1','demo','1','72','2026-12-28 04:00:00')`); err != nil {
+				if _, err := store.DB.ExecContext(t.Context(), `INSERT INTO orders(order_id,item_id,buyer_id,order_status,cookie_id,chat_id,quantity,amount,created_at) VALUES('004','item1','u1','pending_ship','acc1','demo','1','72','2026-12-28 04:00:00'),('003','item1','u1','pending_ship','acc1','demo','1','72','2026-12-28 04:00:00')`); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -191,7 +196,7 @@ func TestNCPanelHTTP(t *testing.T) {
 				t.Fatal("库存或档期未同步")
 			}
 			// want 是各场景应触发的聊天次数和平台确认次数。
-			want := map[string][2]int{"success": {3, 1}, "failure": {2, 0}, "price": {0, 0}, "handoff": {0, 0}, "assistant": {1, 0}, "renewal": {3, 1}, "multi": {3, 1}, "split": {3, 2}}
+			want := map[string][2]int{"success": {3, 1}, "failure": {2, 0}, "price": {0, 0}, "handoff": {0, 0}, "assistant": {1, 0}, "renewal": {3, 1}, "multi": {3, 1}, "split": {3, 3}}
 			if [2]int{p.sent, p.shipped} != want[scenario] {
 				t.Fatalf("消息 %d，发货 %d", p.sent, p.shipped)
 			}
