@@ -9,7 +9,7 @@ import os
 import subprocess
 from html.parser import HTMLParser
 
-PAGES = ('','/console','/assistant','/orders','/ydisks','/ops','/renewals','/settings','/knowledge','/knowledge?tab=preview')
+PAGES = ('','/console','/assistant','/memory','/orders','/ydisks','/ops','/renewals','/settings','/knowledge','/knowledge?tab=preview')
 CASES = [('success','未重复发卡'),('failure','模拟邮件失败'),('price','已拦截')]
 
 

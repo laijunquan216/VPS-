@@ -9,6 +9,7 @@ from urllib.parse import urlencode
 
 from flask import abort, flash, redirect, render_template, request, url_for
 
+import nc_memory
 import nc_dialogue
 import nc_orders
 import nc_purchase
@@ -33,6 +34,7 @@ STATE = {'manual': '待人工', 'sending': '发送待核实', 'unknown': '发送
 
 
 def schema(db):
+    nc_memory.schema(db)
     db.execute('''CREATE TABLE IF NOT EXISTS nc_offer(
         shop TEXT,item TEXT,buyer TEXT,sku TEXT,cents INTEGER,later INTEGER,updated INTEGER,
         rev INTEGER,PRIMARY KEY(shop,item,buyer))''')
@@ -484,6 +486,8 @@ def poll(panel, db, ledger, cfg, started, yd, emit):
                 or not authorized(s, shop, item, buyer, chat) or type(stamp) is not int
                 or not max(since, now - 600000) < stamp <= now + 30000):
             continue
+        if cfg.get('generative') and 0 <= now-stamp < 3000:
+            continue
         old = current(db, shop, chat)
         if old and (old['stamp'] >= stamp or blocked(db, shop, chat)):
             continue
@@ -592,11 +596,14 @@ def handle(panel, db, cfg, yd, emit, path, candidate, since=0):
     params = dict(account_id=shop, chat_id=chat)
 
     purchase = next((b for b in listings(cfg,item) if b.get('sku','').startswith('p:')),None) if cfg.get('purchase_lock') else None
+    baseline=current(db, shop, chat)
     def claim(status, topic):
         with db:
             db.execute('BEGIN IMMEDIATE')
             old = current(db, shop, chat)
             if old and (old['stamp'] >= stamp or blocked(db, shop, chat)):
+                return None
+            if status=='sending' and cfg.get('generative') and old!=baseline:
                 return None
             if status=='sending' and draft.get('checkout'):
                 history = sorted(messages,key=lambda m:m['sent_at'],reverse=True)
@@ -614,7 +621,7 @@ def handle(panel, db, cfg, yd, emit, path, candidate, since=0):
     if not open_chat(selected):
         claim('external', 'Ydisks 已暂停')
         return
-    inbox = yd('GET', '/chat/messages?' + urlencode(dict(params, limit=20)))
+    inbox = yd('GET', '/chat/messages?' + urlencode(dict(params, limit=61 if cfg.get("generative") else 20)))
     session = inbox.get('session') or {}
     require(authorized(session, shop, item, buyer, chat), 'check_session')
     messages = inbox['messages']
@@ -725,6 +732,10 @@ def handle(panel, db, cfg, yd, emit, path, candidate, since=0):
             draft = checked(draft)
         else:
             draft = reply(panel, db, cfg, item, q, buyer)
+    if draft['topic']=='使用教程':
+        draft=result('使用教程','发货后会提供图文教程。')
+    if nc_memory.blocked(re.sub(r'商品 ID [0-9]+','商品',draft['text']),contacts_only=True):
+        draft = result('安全复核','发货后会提供图文教程。' if draft['topic']=='使用教程' else '这条信息需要卖家核实，已转人工。',draft['topic']!='使用教程')
     if cfg.get('generative'):
         if '直接拍当前商品' in draft['text']:
             draft['text']='当前仅测试客服，请勿下单。'
@@ -757,6 +768,9 @@ def handle(panel, db, cfg, yd, emit, path, candidate, since=0):
             if changed and draft.get('offer') and status in ('sent','manual'):
                 db.execute('INSERT OR REPLACE INTO nc_offer VALUES(?,?,?,?,?,?,?,?)',
                     (shop,item,digest(buyer),*draft['offer'],int(nc_orders.clock(panel).timestamp()),version))
+            if changed and status=='sent' and plan and 'recent' in plan:
+                nc_memory.remember(panel,db,(shop,digest(buyer),item),stamp,plan,draft,
+                                   max(stamp,int(nc_orders.clock(panel).timestamp()*1000)))
             if dialog and not draft.get('keep') and changed:
                 db.execute('DELETE FROM nc_intent WHERE shop=? AND buyer=? AND chat=?',(shop,buyer,chat))
                 if status=='sent' and draft.get('plan'):
@@ -769,6 +783,7 @@ def handle(panel, db, cfg, yd, emit, path, candidate, since=0):
 
 
 def install(panel):
+    nc_memory.install(panel)
     @panel.app.route('/sales/assistant', methods=['GET', 'POST'])
     def sales_assistant():
         preview = question = None
@@ -794,6 +809,8 @@ def install(panel):
                     else:
                         preview = reply(panel, db, cfg, item, question,
                                         allow_model=not generate and request.form.get('model') == '1')
+                    if generate and nc_memory.blocked(preview['text']):
+                        preview=result('安全复核','发货后会提供图文教程。')
                 elif action in ('take', 'resume'):
                     state, topic = ('manual', '卖家接管') if action == 'take' else ('ready', '已恢复')
                     ts = int(nc_orders.clock(panel).timestamp()*1000)

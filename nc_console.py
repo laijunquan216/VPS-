@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 from flask import flash, jsonify, redirect, render_template, request, url_for
 
+import nc_memory
 import nc_dialogue
 import nc_support
 import nc_purchase
@@ -150,7 +151,7 @@ def parse(form, old, choices, now):
     settings['split_buy'] = form.get('split_buy')=='1'
     settings['send_guide'] = form.get('send_guide')=='1'
     require(not settings['split_buy'] or settings['multi_buy'],'分单需先开启多台合购。')
-    require(not settings['send_guide'] or flags['process_orders'],'发送教程需开启自动接单。')
+    require(not settings['send_guide'] or flags['process_orders'],'教程提醒需开启自动接单。')
     if settings['purchase_lock']:
         require(settings['assistant'] and flags['process_orders'] and
                 any(b['sku'].startswith('p:') for b in settings['bindings']),
@@ -234,6 +235,9 @@ def tick(panel, trial_only=False):
     # Dedicated scheduler pool, nonblocking cross-process lock, no SMTP in this worker.
     import fcntl
     with closing(panel.get_conn()) as db:
+        if not trial_only:
+            with db:
+                nc_memory.expire(db,int(nc_orders.clock(panel).timestamp()*1000))
         row = state(db)
         if not row['active']:
             return

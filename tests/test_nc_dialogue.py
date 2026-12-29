@@ -198,10 +198,10 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
             ('只能用到24号是吗','confirm','','01-24'),
             ('只有这个吗','longer','','01-26'),
             ('有满月的吗','month','','没有满月'),
-            ('没试过','guide','有的，可以预装 Vertex，有图文教程。','预装'),
-            ('都没','guide','第一次用可以先看 RSS 教程。','第一次'),
-            ('不会用，有教程吗','guide','有的，跟着图文教程一步步来。','图文'),
-            ('刷流','clarify','你想了解什么？','RSS'),
+            ('没试过','guide','有的，可以预装 Vertex，发货后会提供图文教程。','预装'),
+            ('都没','guide','第一次用没关系，后续会提供 RSS 教程。','第一次'),
+            ('不会用，有教程吗','guide','有的，发货后会提供图文教程。','图文'),
+            ('刷流','clarify','你想了解什么？','发货后'),
             ('会教我怎么用吗','guide','可以问我，卡在哪一步就告诉我。','可以问我'),
             ('直接下单吗','buy','','请勿下单'),
             ('我考虑一下','chat','好的，慢慢考虑。','考虑')]
@@ -236,7 +236,7 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
     def test_guide_without_keyword_or_placeholder(self):
         self.start()
         self.incoming('小白也能上手么')
-        with patch('nc_support.complete',return_value=dict(intent='guide',text='第一次用，先跟着图文教程添加 RSS。')):
+        with patch('nc_support.complete',return_value=dict(intent='guide',text='第一次用也可以，发货后会提供图文教程。')):
             self.assertEqual(self.step()['dialogue_generated'],1)
             self.assertIn('第一次',self.sent[-1])
 
@@ -281,3 +281,146 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
             self.assertNotIn('满流量',self.sent[-1])
             self.assertFalse(any(x['full'] for x in model.call_args.args[2]['availability']))
             self.assertNotIn('G12',str(model.call_args.args[2]))
+
+    def test_vip_continuity_recall_and_buyer_isolation(self):
+        self.form['test_buyers']='u1,u2'
+        self.start()
+        with patch('nc_support.complete',return_value=dict(text='你馒头开 VIP 了吗？')) as model:
+            self.incoming('我就想刷馒头，这个合适吗？')
+            self.step()
+            self.assertIn('VIP',self.sent[-1])
+            model.return_value=dict(text='明白了，按会员权益看站内的盒子规则就行。')
+            self.incoming('开了')
+            self.step()
+            data=model.call_args.args[2]
+            self.assertEqual(data['profile'],{'站点':'馒头','会员':'已开通 VIP'})
+            self.assertIn('VIP',data['history'][-1]['text'])
+            self.assertIn('MT',data['site_reference'])
+            self.assertNotIn('VIP',self.sent[-1])
+            self.incoming('你好呀',buyer_user_id='u2',peer_user_id='u2',chat_id='else')
+            self.step()
+            data=model.call_args.args[2]
+            self.assertFalse(data['profile'] or data['history'])
+            self.incoming('有货吗')
+            model.return_value=dict(intent='stock',text='')
+            self.step()
+            self.assertIn('01-24',self.sent[-1])
+            self.now+=base.timedelta(days=1)
+            self.stamp=int(self.now.timestamp()*1000)
+            self.incoming('昨天那台还在吗')
+            self.step()
+            self.assertIn('01-24',self.sent[-1])
+            with self.a.monitor.db() as db:
+                db.execute('UPDATE servers SET is_rented=1 WHERE reset_day=24')
+            self.incoming('之前那台还有吗')
+            self.step()
+            self.assertIn('没有现货',self.sent[-1])
+            self.assertNotIn('01-26',self.sent[-1])
+
+    def test_memory_admin_clear_and_diagnostics(self):
+        self.start()
+        url='/sales/memory'
+        self.assertEqual(self.a.public_app.test_client().get(url).status_code,404)
+        self.assertEqual(self.a.app.test_client().get(url).status_code,302)
+        self.assertEqual(self.client.post(url,data=dict(action='config')).status_code,403)
+        form=dict(_csrf=self.token,action='config',timeout=18,days=90,debug=1)
+        self.assertEqual(self.client.post(url,data=form).status_code,303)
+        with patch('nc_support.complete',side_effect=[dict(text='访问 foo.example'),dict(text='我查一下。')]) as m:
+            self.step()
+            self.assertEqual(m.call_count,2)
+            self.assertEqual(m.call_args.kwargs['timeout'],18)
+            self.assertIn('correction',m.call_args.args[2])
+        url+='?id='+str(self.chat()['id'])
+        page=self.client.get(url)
+        self.assertEqual(page.status_code,200)
+        html=page.get_data(as_text=True)
+        self.assertIn('草稿 1',html)
+        self.assertIn('采纳或纠正',html)
+        self.assertIn('已隐藏',html)
+        self.assertNotIn('foo.example',html)
+        self.assertIn('2027-01-24',html)
+        with self.a.monitor.db() as db:
+            self.assertTrue(all(self.a.is_encrypted_credential(r[0]) for r in db.execute('SELECT payload FROM nc_memory')))
+        edit=dict(_csrf=self.token,action='edit',rev=self.chat()['revision'],note='客户熟悉刷流')
+        self.assertEqual(self.client.post(url,data=edit).status_code,303)
+        self.assertEqual(self.client.post(url,data=edit).status_code,409)
+        with patch('nc_support.complete',return_value=dict(text='没问题。')) as m:
+            self.incoming('我是新手')
+            self.step()
+            self.assertEqual(m.call_args.args[2]['profile'],{'manual':'客户熟悉刷流'})
+            old=self.msg.copy()
+            self.assertEqual(self.client.post(url,data=dict(_csrf=self.token,action='clear',rev=self.chat()['revision'])).status_code,303)
+            def replay(method,path,body=None):
+                result=self.remote(method,path,body)
+                if 'messages' in result:
+                    result['messages'].append(old)
+                return result
+            self.api.side_effect=replay
+            self.incoming('您好')
+            self.step()
+            data=m.call_args.args[2]
+            self.assertFalse(data['history'] or data['profile'] or data['summary']['上次主题'])
+
+    def test_debounce_and_expiry(self):
+        import nc_memory as memo
+        self.start()
+        with patch('nc_support.complete',return_value=dict(text='可以预装。')) as m:
+            self.incoming('我是新手')
+            self.now+=base.timedelta(seconds=2)
+            self.step()
+            m.assert_not_called()
+            self.now+=base.timedelta(seconds=2)
+            self.step()
+            self.assertEqual(len(self.sent),1)
+        with self.a.monitor.db() as db:
+            key=('shop1',self.chat()['buyer_hash'],'item1')
+            now=int(self.now.timestamp()*1000)
+            for days,kinds in [(8,{'summary','profile'}),(91,{'profile'}),(181,set())]:
+                memo.expire(db,now+days*memo.DAY)
+                self.assertEqual({r[0] for r in db.execute('SELECT kind FROM nc_memory WHERE shop=? AND buyer=? AND item=?',key)},kinds)
+
+    def test_free_prose_and_no_links(self):
+        self.assertIsNotNone(dialog.validate(dict(text='可预装 Vertex、qBittorrent 和 FileBrowser。发货后会提供图文教程。')))
+        for text in ('上 www . example . com 看','加 微 信','看看 abc.cn','点击使用教程','买了就已锁定','发你邮箱'):
+            self.assertIsNone(dialog.validate(dict(text=text)),text)
+        self.start()
+        with patch('nc_support.complete',return_value=dict(text='打开 https://example.com')) as model:
+            self.incoming('有教程吗')
+            self.step()
+            self.assertEqual(model.call_count,2)
+            self.assertIn('发货后',self.sent[-1])
+            self.assertNotIn('http',self.sent[-1])
+
+    def test_bounded_history_and_changed_membership(self):
+        import nc_memory as memo
+        self.start()
+        earlier=[]
+        for i in range(70):
+            self.incoming(f'第{i}次问候')
+            earlier.append(self.msg.copy())
+        self.incoming('我来了')
+        turns=memo.merge(base.service,[],earlier,'u1',self.stamp,0,0)
+        self.assertEqual(len(turns),60)
+        self.assertEqual(turns[0]['text'],'第10次问候')
+        def buy(q):
+            return dict(role='买家',text=q)
+        facts=memo.learn([buy('我是馒头 VIP，开了'),buy('一直没开 VIP')],{})
+        self.assertEqual(facts['会员'],'未开通')
+        facts=memo.learn([buy('那猫站呢')],facts)
+        self.assertNotIn('会员',facts)
+        self.assertEqual(facts['站点'],'猫站')
+
+    def test_seller_correction_during_generation_discards_draft(self):
+        self.start()
+        with patch('nc_support.complete',return_value=dict(intent='stock',text='')):
+            self.step()
+        current=self.chat()
+        def edit(*args,**kwargs):
+            url='/sales/memory?id='+str(current['id'])
+            self.assertEqual(self.client.post(url,data=dict(action='edit',_csrf=self.token,
+                rev=current['revision'],note='买家已经会用')).status_code,303)
+            return dict(text='你好呀。')
+        self.incoming('你好')
+        with patch('nc_support.complete',side_effect=edit):
+            self.step()
+        self.assertEqual(len(self.sent),1)

@@ -137,7 +137,7 @@ def classify(panel, question, catalog, test=False):
 model_status = ContextVar('model_status', default='模型无结果')
 
 
-def complete(panel, prompt, payload, *, test=False, generate=False):
+def complete(panel, prompt, payload, *, test=False, generate=False, timeout=6):
     """OpenAI-compatible JSON transport. Never follow redirects or log model data."""
     model_status.set("模型并发已满")
     if not MODEL_SLOTS.acquire(blocking=False):
@@ -166,7 +166,7 @@ def complete(panel, prompt, payload, *, test=False, generate=False):
         p = urlsplit(url)
         transport = http.client.HTTPSConnection if p.scheme == 'https' else http.client.HTTPConnection
         model_status.set("连接失败")
-        with closing(transport(p.hostname, p.port, timeout=6)) as conn:
+        with closing(transport(p.hostname, p.port, timeout=timeout)) as conn:
             conn.request('POST', p.path, body, {'Content-Type': 'application/json',
                                                'Authorization': 'Bearer ' + key})
             with conn.getresponse() as response:
@@ -178,7 +178,10 @@ def complete(panel, prompt, payload, *, test=False, generate=False):
                 if len(raw) > 32768:
                     return None
         model_status.set("响应格式错误")
-        result = json.loads(json.loads(raw)['choices'][0]['message']['content'])
+        content = json.loads(raw)['choices'][0]['message']['content']
+        if generate and isinstance(content,str):
+            content = re.sub(r'^\s*`{3}(?:json)?\s*|\s*`{3}\s*$','',content,flags=re.I)
+        result = json.loads(content)
         model_status.set("模型返回空值")
         return result
     except TimeoutError:

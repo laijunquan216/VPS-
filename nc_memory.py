@@ -1,0 +1,208 @@
+"""Seller trial only. Private memory never authorizes a sale or identifies a lease."""
+from contextlib import closing
+from datetime import datetime
+import json
+import re
+import unicodedata
+
+from flask import abort, flash, redirect, render_template, request, url_for
+
+import nc_orders
+import nc_knowledge
+import nc_support
+from ydisks_bridge import digest
+
+DAY = 86400000
+# Filter after normalization, including fullwidth characters and spaced URLs.
+CONTACT = re.compile(r'https?[:/]|www\.|://|@|(?:[a-z0-9-]+\.)+[a-z]{2,}|'
+                     r'(?:[a-z0-9-]+\.)+(?:中国|公司|网络)|(?:\d{1,3}\.){3}\d|'
+                     r'微信|薇信|加我|加群|二维码|扫码|站外|私下交易|支付宝|'
+                     r'加(?:微|v|vx|扣)|(?<![a-z])(?:vx|qq|telegram|wechat)(?![a-z])|'
+                     r'(?:\d[-()]*){7,}|[\u200b-\u200f\u202a-\u202e\u2060-\u206f]',re.I)
+
+
+def blocked(text,contacts_only=False):
+    normalized=unicodedata.normalize('NFKC',text)
+    normalized=re.sub(r'20\d\d-\d\d-\d\d \d\d:\d\d','日期',normalized)
+    normalized=re.sub(r'(?i)(?<=[a-z0-9])。(?=(?:com|cn|org|net|io|cc|de|xyz|me|top|ai)(?![a-z]))', '.', normalized)
+    return bool(CONTACT.search(re.sub(r'\s+','',normalized)) or (not contacts_only and nc_support.CREDENTIAL.search(normalized)))
+
+
+def redact(text):
+    if not isinstance(text,str) or blocked(text) or re.search(
+            '邮箱|身份证|手机号|我叫|姓名|电话|住址|订单号|账号|[a-z0-9_-]{16,}',text,re.I):
+        return '（已隐藏）'
+    return text[:300]
+
+
+def schema(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS nc_memory(
+        shop TEXT,buyer TEXT,item TEXT,kind TEXT,updated INTEGER,payload TEXT,
+        PRIMARY KEY(shop,buyer,item,kind))""")
+    db.execute('CREATE TABLE IF NOT EXISTS nc_memo_config(id INTEGER PRIMARY KEY,days INTEGER,timeout INTEGER,debug_until INTEGER)')
+    db.execute('INSERT OR IGNORE INTO nc_memo_config VALUES(1,180,15,0)')
+
+
+def settings(db):
+    return dict(db.execute('SELECT * FROM nc_memo_config WHERE id=1').fetchone())
+
+
+def expire(db,now):
+    cfg=settings(db)
+    for kind,age in [('recent',7),('summary',90),('profile',cfg['days']),('clear',7),('debug',1)]:
+        db.execute('DELETE FROM nc_memory WHERE kind=? AND updated<=?',(kind,now-age*DAY))
+    if not cfg['days']:
+        db.execute("DELETE FROM nc_memory WHERE kind='profile'")
+    if cfg['debug_until']<=now:
+        db.execute("DELETE FROM nc_memory WHERE kind='debug'")
+
+
+def put(panel,db,key,kind,now,value):
+    encrypted=panel.encrypt_credential(json.dumps(value,ensure_ascii=False))
+    db.execute('INSERT OR REPLACE INTO nc_memory VALUES(?,?,?,?,?,?)',(*key,kind,now,encrypted))
+
+
+def load(panel,db,key,now):
+    cfg=settings(db)
+    ages={'recent':7,'summary':90,'profile':cfg['days'],'clear':7,'debug':1}
+    data={}
+    for row in db.execute('SELECT * FROM nc_memory WHERE shop=? AND buyer=? AND item=?',key):
+        kind=row['kind']
+        if not ages[kind] or row['updated']<=now-ages[kind]*DAY or (kind=='debug' and cfg['debug_until']<=now):
+            continue
+        data[kind]=json.loads(panel.decrypt_credential(row['payload']))
+    if 'debug' in data:
+        data['debug']=[trace for trace in data['debug'] if trace['ts']>now-DAY]
+    data['recent']=[t for t in data.get('recent',[]) if t['ts']>now-7*DAY]
+    return data
+
+
+def merge(a,old,messages,buyer,stamp,since,clear):
+    """Only import the authenticated session after activation, never reimport a cleared turn."""
+    turns={(t['ts'],t['role'],t['text']):t for t in old if clear<t['ts']<stamp}
+    for msg in sorted(messages,key=lambda m:m['sent_at'],reverse=True):
+        ts=msg['sent_at']
+        if not max(since,clear,stamp-7*DAY)<ts<stamp or msg.get('message_type')!='text':
+            continue
+        incoming=msg.get('direction')=='incoming'
+        if incoming and (msg.get('sender_id')!=buyer or msg.get('status')!='received'):
+            break
+        if not incoming and (msg.get('direction')!='outgoing' or msg.get('status')!='sent'):
+            continue
+        text=msg.get('content')
+        if not isinstance(text,str) or not a.nc_dialogue.clean_question(a,text):
+            continue
+        role='买家' if incoming else '卖家'
+        if any(t['role']==role and t['text']==text and abs(t['ts']-ts)<1200 for t in old):
+            continue
+        turns[ts,role,text]=dict(ts=ts,role=role,text=text)
+    return sorted(turns.values(),key=lambda t:t['ts'])[-60:]
+
+
+def site_name(text):
+    from tenant_portal import SITE_NAMES
+    for code,(cn,aliases) in SITE_NAMES.items():
+        if any(re.search(r'(?<![a-z0-9])'+re.escape(a)+r'(?![a-z0-9])',text,re.I)
+               for a in (code,cn,*aliases.split()) if a and a!='SSD'):
+            return cn or code
+
+
+def learn(turns,profile):
+    facts=dict(profile)
+    if 'manual' in facts:
+        return facts
+    last=''
+    for t in turns:
+        text=t['text']
+        if t['role']=='买家':
+            site=site_name(text)
+            if site and site!=facts.get('站点'):
+                facts['站点']=site
+                facts.pop('会员',None)
+            if 'VIP' in text.upper() or ('VIP' in last.upper() and re.fullmatch('(?:开了|没开|有|没有|是|是的|嗯|对|没开通|开通了)[呢啊。！!]*',text)):
+                if re.search('没开|没有|不是|没买|过期|未开',text) and not re.search('吗|如果|要是|？|\\?',text):
+                    facts['会员']='未开通'
+                elif not re.search('吗|如果|要是|？|\\?',text) and re.search('开了|开通了|已开|有|是|买了|^嗯|^对',text):
+                    facts['会员']='已开通 VIP'
+            if re.search('新手|没用过|小白|不会用|没试过',text):
+                facts['经验']='新手'
+            if re.search('不是新手|用过很多|很熟悉|已经会了',text):
+                facts['经验']='有经验'
+        last=text
+    return facts
+
+
+def remember(panel,db,key,stamp,plan,draft,sent_ts):
+    current=load(panel,db,key,stamp)
+    if current.get('clear',0)>=stamp:
+        return
+    recent=plan['recent']+[dict(role='买家',ts=stamp,text=plan['question'])]
+    if redact(draft['text'])!='（已隐藏）':
+        recent.append(dict(role='卖家',ts=sent_ts,text=draft['text'][:300]))
+    put(panel,db,key,'recent',stamp,recent[-60:])
+    summary=current.get('summary',{})
+    if draft.get('offer') and draft['offer'][0]:
+        summary['slot']=draft['offer'][0]
+    concerns=list(dict.fromkeys(summary.get('concerns',[])+plan['concerns']))
+    summary.update(topic=draft['topic'],progress=plan['intent'],concerns=concerns)
+    put(panel,db,key,'summary',stamp,summary)
+    if settings(db)['days'] and plan['facts']!=current.get('profile',{}) and 'manual' not in current.get('profile',{}):
+        put(panel,db,key,'profile',stamp,plan['facts'])
+    if settings(db)['debug_until']>stamp:
+        traces=current.get('debug',[])
+        traces.append(dict(ts=stamp,question=redact(plan['question']),drafts=plan.get('attempts',[]),
+                           answer=redact(draft['text']),source=draft['engine'],status=plan.get('diagnostic','')))
+        put(panel,db,key,'debug',stamp,[x for x in traces if x['ts']>stamp-DAY][-30:])
+
+
+def install(panel):
+    @panel.app.route('/sales/memory',methods=['GET','POST'])
+    def sales_memory():
+        now=int(nc_orders.clock(panel).timestamp()*1000)
+        with closing(panel.get_conn()) as db, db:
+            if request.method=='POST':
+                db.execute('BEGIN IMMEDIATE')
+            shop=json.loads(panel.nc_console.state(db)['settings']).get('cookie_id','')
+            cfg=settings(db)
+            rid=request.args.get('id',type=int)
+            row=db.execute('SELECT * FROM nc_service_chat WHERE shop=? AND id=?',(shop,rid)).fetchone()
+            if rid and not row:
+                abort(404)
+            key=(shop,row['buyer_hash'],row['item']) if row else None
+            data=load(panel,db,key,now) if key else {}
+            if request.method=='POST':
+                action=request.form.get('action')
+                if action=='config':
+                    days=request.form.get('days',type=int)
+                    timeout=request.form.get('timeout',type=int)
+                    if days not in (0,30,90,180,365) or timeout not in range(3,31):
+                        abort(400)
+                    db.execute('UPDATE nc_memo_config SET days=?,timeout=?,debug_until=? WHERE id=1',
+                               (days,timeout,now+DAY if request.form.get('debug') else 0))
+                    expire(db,now)
+                elif not key or str(row['revision'])!=request.form.get('rev') or row['state']=='sending':
+                    abort(409)
+                elif action in ('clear','edit'):
+                    if action=='clear':
+                        db.execute('DELETE FROM nc_memory WHERE shop=? AND buyer=? AND item=?',key)
+                        db.execute('DELETE FROM nc_offer WHERE shop=? AND buyer=? AND item=?',key)
+                        put(panel,db,key,'clear',now,max(now,row['stamp']))
+                    else:
+                        note=request.form.get('note','').strip()
+                        if not cfg['days'] or len(note)>500 or redact(note)=='（已隐藏）':
+                            abort(400,'请启用长期记忆，备注不可含联系方式或凭据。')
+                        put(panel,db,key,'profile',now,{'manual':note} if note else {})
+                    db.execute('UPDATE nc_service_chat SET revision=revision+1 WHERE shop=? AND buyer_hash=? AND item=?',key)
+                else:
+                    abort(400)
+                flash('客服记忆设置已更新。','success')
+                return redirect(url_for('sales_memory',id=rid),303)
+            orders=[]
+            if key:
+                orders=[r for r in db.execute("""SELECT c.buyer,o.model,o.starts,o.ends,o.state
+                        FROM nc_orders o JOIN nc_customers c ON c.id=o.customer_id
+                        WHERE o.shop=? AND o.channel='闲鱼' ORDER BY o.starts DESC""",(shop,))
+                        if digest(r['buyer'])==key[1]][:15]
+            revision,entries=nc_knowledge.load(panel)
+            return render_template('sales_memory.html',cfg=cfg,row=row,entries=entries,revision=revision,data=data,orders=orders,now=now,
+                date=lambda ts: datetime.fromtimestamp(ts/1000,panel.TIMEZONE).strftime('%Y-%m-%d %H:%M'))

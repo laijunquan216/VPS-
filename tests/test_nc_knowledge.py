@@ -84,3 +84,21 @@ class KnowledgeTests(SalesFixture, unittest.TestCase):
         self.assertEqual(self.post('persona',key='persona',action='delete').status_code,400)
         self.assertEqual(self.post(scope='none',title='问题',body='内容').status_code,400)
         self.assertEqual(kb.load(self.a)[0],0)
+
+    def test_upgrade_sections_and_correction_scope(self):
+        import json
+        old={k:e for k,e in kb.initial().items() if e['kind'] not in kb.LIBRARY}
+        old['persona']['body']='保留我的语气'
+        with nc_support.writer(self.a) as db:
+            db.execute('CREATE TABLE merchant_context(id INTEGER PRIMARY KEY,revision INTEGER,doc TEXT)')
+            db.execute('INSERT INTO merchant_context VALUES(1,7,?)',(json.dumps(old),))
+        version,entries=kb.load(self.a)
+        self.assertEqual(version,7)
+        self.assertEqual(entries['persona']['body'],'保留我的语气')
+        self.assertTrue(set(kb.LIBRARY)<={e['kind'] for e in entries.values()})
+        self.assertEqual(self.post('site',scope='rs',title='模拟站',body='示例规则',revision=7).status_code,303)
+        self.assertEqual(self.post('case',scope='rs',title='怎么用模拟站',body='示范回复',revision=8).status_code,303)
+        entries=kb.load(self.a)[1]
+        for text in ['示例规则','示范回复']:
+            self.assertIn(text,str(kb.assemble(entries,'rs','怎么用模拟站')))
+            self.assertNotIn(text,str(kb.assemble(entries,'g12','怎么用模拟站')))

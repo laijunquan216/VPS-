@@ -18,20 +18,39 @@ QUESTIONS = [
 ]
 
 
+EXTRA = [
+    ['我就想刷馒头，这个合适吗？','开了','那还要备案么','之前有用过盒子'],
+    ['馒头能用这台吗','没开','如果以后开了呢','刚才说的站是哪个'],
+    ['我不会弄订阅','以前只用过 qB','需不需要自己装 Vertex','那教程去哪看'],
+    ['还有现货不','有没有更久点的','我还是想要久一些的'],
+    ['这个硬盘多大呀','内存呢','在哪里的机房'],
+    ['能帮我配环境吗','是配完给我吗','那我回头再看看'],
+    ['RSS 首轮显示最长休眠时间','等的时候反复保存行吗','等完怎么看'],
+    ['怎么计算双向流量','那超了会怎样','午夜就恢复吗'],
+    ['今天租能到哪天','刚才那台还在吗','暂时不买了'],
+]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--live', action='store_true', help='Use paid Cubence calls')
     parser.add_argument('--model', default='gpt-6.1-sol')
     parser.add_argument('--host', choices=['api-lb.cubence.ai','api.cubence.ai'], default='api-lb.cubence.ai')
+    parser.add_argument('--extended', action='store_true', help='额外回放 9 组独立买家对话')
     args = parser.parse_args()
+    groups=[QUESTIONS]
+    if args.extended:
+        groups.extend([[(q,) for q in chain] for chain in EXTRA])
+    total=sum(map(len,groups))
     if args.live and not sys.stdin.isatty():
         parser.error('请在交互终端中输入专用限额密钥')
     case = DialogueTests()
     try:
         case.setUp()
+        case.form['test_buyers']=','.join(f'u{i}' for i in range(1,len(groups)+1))
         if args.live:
             url = 'https://' + args.host + '/v1/chat/completions'
-            print('仅发送模拟对话及内置资料，最多 11 次付费请求。', url, args.model)
+            print(f'仅发送模拟对话及内置资料，最多 {2*total} 次付费请求。', url, args.model)
             os.environ['NC_SALES_AI_URL'] = url
             secret = getpass.getpass('Cubence Key（不回显，留空退出）: ')
             if not secret:
@@ -48,25 +67,31 @@ def main():
         def remote(method,path,body=None):
             result = case.remote(method,path,body)
             if 'messages' in result:
-                result['messages'] += history[-19:]
+                result['messages'] += history[-60:]
             return result
         case.api.side_effect = remote
         generated = 0
-        for index, parts in enumerate(QUESTIONS,1):
-            for part in parts[:-1]:
-                case.incoming(part)
+        index=0
+        for group,chain in enumerate(groups,1):
+            history.clear()
+            identity=dict(chat_id=f'trial{group}',buyer_user_id=f'u{group}',peer_user_id=f'u{group}')
+            print(f'模拟买家 {group}')
+            for parts in chain:
+                index+=1
+                for part in parts[:-1]:
+                    case.incoming(part,**identity)
+                    history.append(case.msg.copy())
+                case.incoming(parts[-1],**identity)
+                totals = case.step()
+                if len(case.sent) != index:
+                    raise RuntimeError('模拟会话缺少回复或出现重复发送')
+                generated += totals.get('dialogue_generated',0)
+                diagnostic = (json.loads(case.config()['report']).get('diagnostics') or ['本地处理'])[-1]
+                print(' / '.join(parts), '→', case.sent[-1], '｜', diagnostic, flush=True)
                 history.append(case.msg.copy())
-            case.incoming(parts[-1])
-            totals = case.step()
-            if len(case.sent) != index:
-                raise RuntimeError('模拟会话缺少回复或出现重复发送')
-            generated += totals.get('dialogue_generated',0)
-            diagnostic = json.loads(case.config()['report'])['diagnostics'][-1]
-            print(' / '.join(parts), '→', case.sent[-1], '｜', diagnostic, flush=True)
-            history.append(case.msg.copy())
-            case.stamp += 1
-            history.append(dict(case.msg,direction='outgoing',status='sent',
-                                sent_at=case.stamp,content=case.sent[-1]))
+                case.stamp += 1
+                history.append(dict(case.msg,direction='outgoing',status='sent',
+                                    sent_at=case.stamp,content=case.sent[-1]))
         print('模型草稿采用次数', generated, '，请逐条核对事实和语气。')
         return int(args.live and not generated)
     finally:

@@ -739,7 +739,7 @@ class Bridge:
                 payable(self.purchase_detail(num))
                 self.prompt(num, 'receipt', params,
                             '订单尾号 %s 的发货邮件已提交发送，请查收并查看垃圾邮件文件夹。' % num[-6:]
-                            + ('使用教程 https://nckc.ljq216.de/docs' if self.send_guide else ''))
+                            + ('后续会提供使用教程。' if self.send_guide else ''))
             else:
                 self.emit('check_delivery', order=num, status=state)
             if job['acked'] == data['revision']:

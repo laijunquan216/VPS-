@@ -149,7 +149,7 @@
           <label class="inline"><span>{{ labels[0] }}<small>{{ labels[1] }}</small></span>
             <input type="checkbox" role="switch" name="{{ k }}" value="1" {% if cfg.get('flags',{}).get(k) %}checked{% endif %}></label>
           {% endfor %}
-          {% for key, label, note in [('purchase_lock','确认购买后锁定 15 分钟','仅普通账号现货。需开启客服和自动接单。无预留、超时付款转人工，暂停会释放未下单预留。'),('multi_buy','多台合购与统一邮件','需开启购买锁定。普通账号同款现货一次 2–10 台，按到期先后组合。自动确认多件发货需更新 Ydisks。'),('split_buy','分次下单，合并交付','需开启多台合购。仅用于同一商品可连续下单的店铺，每单拍 1 件。无法重复购买时请关闭合购。'),('fresh_payment','发信前向闲鱼复核付款','需新版 Ydisks 和 nc:consign 权限。任一订单复核失败都会拦截邮件。'),('send_guide','发货回执附使用教程','仅在邮件成功后附 https://nckc.ljq216.de/docs 。请先核对平台发链接权限。'),('auto_renew','付款后自动续租','仅处理续租专用商品，按原重置日延长一次，不重发密码。'),('confirm_renew','续租前确认机器','需开启客服和自动续租。先确认原机，再拍续租商品，未确认付款转人工。'),('expiry_alert','到期前 24 小时提醒管理员','保存后生效，暂停联动期间仍在异常中心提醒。'),('check_online','检查账号在线状态','需 accounts:read 权限。掉线时暂停本轮联动，恢复后重查待发货订单。'),('follow_up','邮箱纠错与提醒','需自动接单。格式错误提示一次，10 分钟提醒，30 分钟转人工。')] %}
+          {% for key, label, note in [('purchase_lock','确认购买后锁定 15 分钟','仅普通账号现货。需开启客服和自动接单。无预留、超时付款转人工，暂停会释放未下单预留。'),('multi_buy','多台合购与统一邮件','需开启购买锁定。普通账号同款现货一次 2–10 台，按到期先后组合。自动确认多件发货需更新 Ydisks。'),('split_buy','分次下单，合并交付','需开启多台合购。仅用于同一商品可连续下单的店铺，每单拍 1 件。无法重复购买时请关闭合购。'),('fresh_payment','发信前向闲鱼复核付款','需新版 Ydisks 和 nc:consign 权限。任一订单复核失败都会拦截邮件。'),('send_guide','发货回执提醒教程','仅在邮件成功后提醒后续提供教程，不发送链接。'),('auto_renew','付款后自动续租','仅处理续租专用商品，按原重置日延长一次，不重发密码。'),('confirm_renew','续租前确认机器','需开启客服和自动续租。先确认原机，再拍续租商品，未确认付款转人工。'),('expiry_alert','到期前 24 小时提醒管理员','保存后生效，暂停联动期间仍在异常中心提醒。'),('check_online','检查账号在线状态','需 accounts:read 权限。掉线时暂停本轮联动，恢复后重查待发货订单。'),('follow_up','邮箱纠错与提醒','需自动接单。格式错误提示一次，10 分钟提醒，30 分钟转人工。')] %}
           <label class="inline"><span>{{ label }}<small>{{ note }}</small></span>
             <input type="checkbox" role="switch" form="settings" name="{{ key }}" value="1" {% if cfg.get(key) %}checked{% endif %}></label>
           {% endfor %}
@@ -160,7 +160,7 @@
           <label class="inline"><span>生成式客服 · 限定测试<small>仅绑定一个普通账号现货商品。开启客服自动回复，关闭旧 AI 辅助、交易和库存自动化。</small></span>
             <input type="checkbox" role="switch" form="settings" name="generative" value="1" {% if cfg.get('generative') %}checked{% endif %}></label>
           <label>测试买家 ID<input form="settings" name="test_buyers" maxlength="660" value="{{ cfg.get('test_buyers',[])|join(', ') }}" placeholder="最多 10 个，以英文逗号分隔"></label>
-          <p>仅在限定测试中生效。将向所选模型发送筛查后的问题、最近最多 16 条对话、商品知识和可售摘要，可能产生费用。勿使用真实客户隐私。<a href="{{ url_for('sales_settings',tab='ai') }}">模型设置</a></p>
+          <p>仅在限定测试中生效。将向所选模型发送筛查后的问题、最近最多 60 条对话、客户偏好和会话摘要、商品知识和可售摘要，可能产生费用。勿使用真实客户隐私。<a href="{{ url_for('sales_settings',tab='ai') }}">模型设置</a></p>
         </fieldset>
         {% if not running %}
           <button form="settings" disabled id="save" class="wide">保存配置</button>

@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% set title = '客户记忆与训练' %}
+{% set active = 'sales' %}
+{% block content %}
+<style>
+#memo{max-width:1020px;margin:auto;line-height:1.7;overflow-wrap:anywhere}
+#memo h1{font-size:24px}#memo h2{font-size:18px;margin:0 0 10px}
+#memo .panel{padding:20px;margin:14px 0}
+#memo .row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+#memo .entry{border-top:1px solid #8295b733;margin:10px 0;padding-top:10px}
+#memo small,#memo p{color:var(--muted);font-size:14px}
+#memo textarea,#memo select,#memo input[type=text]{width:100%;box-sizing:border-box;margin:6px 0}
+#memo input[type=checkbox],#memo button{width:auto}
+#memo label{display:block;flex:1;min-width:150px}
+#memo summary{cursor:pointer;font-weight:600}
+#memo .answer{color:var(--primary)}
+</style>
+<section id="memo">
+<nav class="row"><a href="{{ url_for('sales_assistant') }}">← AI 智能客服</a>
+<a href="{{ url_for('sales_knowledge',tab='case') }}">管理案例与纠错</a></nav>
+{% if row %}
+<h1>客户记忆与训练</h1>
+<p>当前店铺 · 会话 {{ row.chat }} · 商品 {{ row.item }}。同一买家、同一商品共享档案。只展示筛查后的咨询，完整原文请在 Ydisks 核对。</p>
+<section class="panel">
+<h2>客户偏好</h2>
+{% set profile=data.get('profile',{}) %}
+{% for k,v in profile.items() if k!='manual' %}<span>{{ k }} · {{ v }}　</span>{% endfor %}
+{% set summary=data.get('summary',{}) %}
+<p>最近主题 · {{ summary.get('topic','暂无') }}　关注 · {{ summary.get('concerns',[])|join('、') or '暂无' }}　最近档期 · {{ date(summary.slot.split('/')[-1]|int * 1000) if summary.slot else '暂无' }}（仅供核对，未锁定）</p>
+<form method="post">{{ csrf_input() }}<input type="hidden" name="rev" value="{{ row.revision }}">
+<label>商家修正与备注<textarea rows="3" name="note" maxlength="500" placeholder="仅填写非敏感偏好，如馒头 VIP，新手，需要预装。">{{ profile.get('manual','') }}</textarea></label>
+<p>保存后以备注替代自动档案，留空恢复自动提取。备注会随对话提供给模型。清除同时移除当前档案、摘要、调试和本地历史，不删除交易记录、已保存案例或 Ydisks 消息。</p>
+<div class="row"><button name="action" value="edit" {% if not cfg.days %}disabled{% endif %}>保存偏好</button>
+<button name="action" value="clear" class="secondary danger" onclick="return confirm('确定清除此客户在当前商品的记忆？')">清除记忆</button></div></form>
+</section>
+<section class="panel"><h2>近期对话与训练</h2>
+<p>选择满意的回答保存为案例，或先改写再保存。请去掉个人资料和具体档期。案例只供模型参考。</p>
+{% for t in data.recent %}
+<div class="entry"><small>{{ date(t.ts) }} · {{ t.role }}</small><div class="{{ 'answer' if t.role=='卖家' else '' }}">{{ t.text }}</div>
+{% if t.role=='卖家' and loop.index0 and data.recent[loop.index0-1].role=='买家' %}
+<details><summary>采纳或纠正回复</summary>
+<form method="post" action="{{ url_for('sales_knowledge',tab='case') }}">{{ csrf_input() }}
+<input type="hidden" name="revision" value="{{ revision }}"><input type="hidden" name="enabled" value="1">
+<label>适用机型<select name="scope" required><option value="">请选择</option>{% for key,e in entries.items() if e.kind=='product' %}<option value="{{ key }}">{{ e.title }}</option>{% endfor %}</select></label>
+<label>问题或关键词<input type="text" name="title" value="{{ data.recent[loop.index0-1].text[:200] }}" required maxlength="200"></label>
+<label>示范回答<textarea name="body" rows="3" required maxlength="600">{{ t.text }}</textarea></label>
+<button name="action" value="save">保存到优秀案例</button></form></details>
+{% endif %}</div>
+{% else %}<p>暂无可展示的对话。</p>{% endfor %}
+</section>
+<details class="panel"><summary>历史租赁与当前订单（仅后台可见）</summary>
+{% for o in orders %}<div>{{ o.model }} · {{ date(o.starts*1000) }} 至 {{ date(o.ends*1000) }} · {{ '在租' if o.state=='confirmed' and o.starts*1000<=now<o.ends*1000 else o.state }}</div>{% else %}暂无绑定订单{% endfor %}</details>
+<section class="panel"><h2>回复诊断</h2>
+{% for d in data.get('debug',[])|reverse %}<div class="entry"><small>{{ date(d.ts) }} · {{ d.source }} · {{ d.status }}</small>
+<div>提问　{{ d.question }}</div>{% for a in d.drafts %}<div>草稿 {{ loop.index }}　{{ a.text }} · {{ a.reason }}</div>{% endfor %}
+<div class="answer">发送　{{ d.answer }}</div></div>{% else %}暂无诊断。需提前开启调试并成功发送回复。{% endfor %}</section>
+{% endif %}
+<section class="panel"><h2>全局记忆与调试设置</h2>
+<p>限定测试会保留最近 7 天最多 60 条筛查后的消息，以及 90 天会话摘要。调试默认关闭，开启后 24 小时自动结束，最多保留 30 组脱敏草稿。关闭会清除全部调试记录。</p>
+<form method="post">{{ csrf_input() }}<div class="row">
+<label>客户偏好保留<select name="days">{% for n in [0,30,90,180,365] %}<option value="{{ n }}" {% if cfg.days==n %}selected{% endif %}>{{ n|string+' 天' if n else '关闭并清空偏好' }}</option>{% endfor %}</select></label>
+<label>模型套接字超时（秒）<input type="number" min="3" max="30" name="timeout" required value="{{ cfg.timeout }}"></label></div>
+<label><input type="checkbox" name="debug" value="1" {% if cfg.debug_until>now %}checked{% endif %}> 开启 24 小时调试 {% if cfg.debug_until>now %}· 当前至 {{ date(cfg.debug_until) }}{% endif %}</label>
+<button name="action" value="config">保存全局设置</button></form></section>
+</section>
+{% endblock %}

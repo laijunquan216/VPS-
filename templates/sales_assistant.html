@@ -30,6 +30,7 @@
     <div class="line"><h1>AI 智能客服</h1><span class="badge {{ 'ok' if enabled }}">{{ '自动回复已开启' if enabled else '自动回复已关闭' }}</span></div>
     <div class="line"><a class="button-link secondary" href="{{ url_for('sales_desk') }}">销售与客服</a>
       <a class="button-link" href="{{ url_for('sales_knowledge') }}">AI 知识中心</a>
+      <a href="{{ url_for('sales_memory') }}">记忆与调试设置</a>
       <a class="button-link secondary" href="{{ url_for('sales_settings') }}">知识库与接入设置</a>
       <a class="button-link" href="{{ url_for('sales_console') }}">自动销售</a></div>
   </div>
@@ -74,7 +75,7 @@
           </form>
           {% endif %}
         </div>
-        <div>会话 {{ r.chat }} · 商品 {{ r.item }}</div>
+        <div>会话 {{ r.chat }} · 商品 {{ r.item }} · <a href="{{ url_for('sales_memory',id=r.id) }}">客户记忆与训练</a></div>
         <small>北京时间 {{ date(r.stamp) }}{% if r.state=='unknown' %} · 请核实原会话，系统不会自动重发。{% endif %}</small>
       </article>
       {% else %}

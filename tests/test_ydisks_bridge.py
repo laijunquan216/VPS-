@@ -105,6 +105,14 @@ class AdapterTests(YdisksFixture, unittest.TestCase):
             return self.yd(method, path, data)
         self.bridge.yd = remote
 
+    def test_guide_receipt_no_external_link(self):
+        self.bridge.send_guide=True
+        self.submit()
+        mail.run(self.a, self.now)
+        self.bridge.run()
+        self.assertIn('后续会提供使用教程',self.inbox[-1]['content'])
+        self.assertNotIn('http',self.inbox[-1]['content'])
+
     def test_confirm_only_after_mail_and_ack(self):
         self.consign_setup()
         self.submit(auto_ship=True)

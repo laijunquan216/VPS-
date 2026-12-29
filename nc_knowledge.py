@@ -8,7 +8,8 @@ from flask import abort, flash, redirect, render_template, request, url_for
 
 import nc_support as support
 
-TABS = dict(persona='商家人设', product='商品资料', policy='销售策略', case='对话案例', preview='上下文预览')
+TABS = dict(store='商家背景',product='商品资料',traffic='流量规则',policy='销售策略',
+            site='站点知识',software='软件知识',support='售后服务',persona='沟通习惯',case='优秀案例与纠错',preview='上下文预览')
 FIELDS = {
     'persona': [('body', '身份、语气与回复习惯', 1500)],
     'product': [('title', '型号（与 NC 分组同名可预览库存）', 80), ('spec', '配置与预装环境', 500),
@@ -16,6 +17,9 @@ FIELDS = {
     'policy': [('title', '策略名称', 80), ('body', '执行原则', 800)],
     'case': [('title', '买家说法（多个说法用竖线 | 分隔）', 200), ('body', '参考回复', 600)],
 }
+LIBRARY=('store','traffic','site','software','support')
+for section in LIBRARY:
+    FIELDS[section]=[('title','标题与关键词',100),('body','公开资料',2000)]
 DEFAULTS = {
     'persona': dict(kind='persona', title='商家人设', body='你是经营 Netcup 服务器出租的闲鱼店铺助手。像卖家一样简短、自然，先回答问题，通常一两句话。沿用已确认的型号和日期，不反复报价，不用每句都反问。听不懂时先问一个简短的问题。'),
     'rs': dict(kind='product', title='RS1000 G9.5', spec='德国，4 核、8 GB、320 GB SSD、2.5 Gbps。可预装 Vertex、qBittorrent、FileBrowser。', price='72 元一个周期，至下一流量重置日，续租同价。', traffic='每月 120 TB 双向高速流量，超额限速至 200 Mbps。', body='适合集中刷流。只有最新可信采样证实未用量时才说「120T 满流量」。限速面板按实际安装情况回答。'),
@@ -27,6 +31,11 @@ def seed(kind, key, title, body, scope=''):
     DEFAULTS[key] = dict(kind=kind, title=title, body=body, scope=scope)
 
 
+seed('store','shop_intro','业务范围','闲鱼店铺提供 Netcup 服务器租用与刷流环境预装，交易沟通留在闲鱼。')
+seed('traffic','quota_intro','高速流量与租期','到期日按机型和实际档期核对。流量额度不等于可用余量，不保证某天能刷完。')
+seed('site','site_intro','馒头 M-Team VIP','先了解是否开通 VIP，已经说明就不用再问。以站点当前盒子规则、会员权益和备案要求为准。')
+seed('software','software_intro','Vertex RSS qB FileBrowser','Vertex 管理订阅，qBittorrent 下载与做种，FileBrowser 管理文件。可预装不代表已经装好。')
+seed('support','support_intro','教程 新手 指导','发货后会提供图文教程，遇到问题可在闲鱼问。不发外链，不指引打开站外页面。')
 seed('policy', 'priority', '现货推荐', '同型号同价优先推荐最早到期且符合要求的一台。多台才列组合，指定日期先区分起租和到期。无货不催拍。')
 seed('policy', 'duration', '嫌租期短', '首次嫌短先解释可用流量，不保证刷完。再次追问更久时直接给更长的可售档期。明确要满月就查实际日期，如实说明。', 'rs')
 seed('policy', 'payment', '报价与购买', '同款统一售价，不因天数擅自打折或赠送。买家问怎么交易时说明闲鱼内下单步骤。暂缓购买就停止推销。')
@@ -50,7 +59,10 @@ def read(db):
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='merchant_context'").fetchone():
         row = db.execute('SELECT revision,doc FROM merchant_context WHERE id=1').fetchone()
         if row:
-            return row[0], json.loads(row[1])
+            entries=json.loads(row[1])
+            if not any(e['kind'] in LIBRARY for e in entries.values()) and not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='merchant_library_v21'").fetchone():
+                entries.update({k:e for k,e in initial().items() if e['kind'] in LIBRARY})
+            return row[0], entries
     return 0, initial()
 
 
@@ -90,7 +102,7 @@ def save(panel, kind):
         elif action == 'save':
             entry = {field: safe_field(field, length) for field, _, length in FIELDS[kind]}
             scope = request.form.get('scope', '')
-            if scope and (kind not in ('case','policy') or entries.get(scope, {}).get('kind') != 'product'):
+            if scope and (kind not in ('case','policy',*LIBRARY) or entries.get(scope, {}).get('kind') != 'product'):
                 abort(400)
             if kind == 'persona':
                 entry['title'] = '商家人设'
@@ -107,7 +119,8 @@ def save(panel, kind):
         else:
             abort(400)
         db.execute('CREATE TABLE IF NOT EXISTS merchant_context(id INTEGER PRIMARY KEY, revision INTEGER, doc TEXT)')
-        db.execute('INSERT OR REPLACE INTO merchant_context VALUES(1,?,?)',
+        db.execute('CREATE TABLE IF NOT EXISTS merchant_library_v21(version INTEGER PRIMARY KEY)')
+        db.execute('INSERT OR REPLACE INTO merchant_context(id,revision,doc) VALUES(1,?,?)',
                    (version+1, json.dumps(entries, ensure_ascii=False)))
         return key
 
@@ -122,18 +135,26 @@ def assemble(entries, product, question):
     if entries['persona']['enabled']:
         parts.append(('商家人设', entries['persona']['body']))
     parts.append((item['title'], '\n'.join(label+' · '+item[name] for name,label,_ in FIELDS['product'][1:])))
-    examples = []
+    examples, materials = [], []
     for e in entries.values():
         if not e['enabled'] or e['scope'] not in ('',product):
             continue
-        if e['kind'] == 'policy':
-            parts.append((e['title'], e['body']))
+        if e['kind'] in (*LIBRARY,'policy'):
+            corpus=normalized(e['title']+e['body'])
+            score=sum(1 for i in range(len(q)-1) if q[i:i+2] in corpus)
+            materials.append((score,TABS[e['kind']]+' · '+e['title'],e['body']))
         if e['kind'] == 'case':
             score = max((1000 if x == q else len(x) if len(x)>1 and x in q else 0)
                         for x in normalized(e['title']).split('|'))
             if score:
                 examples.append((score, bool(e['scope']), e['title'], e['body']))
     parts.extend(('参考案例 · '+title, body) for _,_,title,body in sorted(examples, reverse=True)[:3])
+    budget=6500-sum(len(k)+len(v) for k,v in parts)
+    for _,title,body in sorted(materials,key=lambda r:-r[0]):
+        if budget<len(title)+50:
+            break
+        parts.append((title,body[:budget-len(title)]))
+        budget-=len(title)+len(body)
     return parts
 
 
