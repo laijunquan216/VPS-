@@ -1,6 +1,7 @@
 """Seller trial only. Private memory never authorizes a sale or identifies a lease."""
 from contextlib import closing
 from datetime import datetime
+from functools import lru_cache
 import json
 import re
 import unicodedata
@@ -130,24 +131,41 @@ def merge(a,old,messages,buyer,stamp,since,clear):
     return sorted(turns.values(),key=lambda t:t['ts'])[-60:]
 
 
-def site_name(text):
+@lru_cache(maxsize=1)
+def site_pattern():
     from tenant_portal import SITE_NAMES
-    text=re.sub(r'(?<=[一-龥])VIP(?![a-z])',' VIP',text,flags=re.I)
-    for code,(cn,aliases) in SITE_NAMES.items():
-        if any(re.search(r'(?<![a-z0-9])'+re.escape(a)+r'(?![a-z0-9])',text,re.I)
-               for a in (code,cn,*aliases.split()) if a and a!='SSD'):
-            return cn or code
-
-
     import nc_sales
-    for name in nc_sales.public_notes():
-        if name not in SITE_NAMES and re.search(r'(?<![a-z0-9])'+re.escape(name)+r'(?![a-z0-9])',text,re.I):
-            return name
+    names={alias.casefold():cn or code for code,(cn,aliases) in SITE_NAMES.items()
+           for alias in (code,cn,*aliases.split()) if alias and alias!='SSD'}
+    names.update({k.casefold():k for k in nc_sales.public_notes() if k not in SITE_NAMES})
+    names['杜比']='高清杜比'
+    aliases=[]
+    for name in sorted(names,key=len,reverse=True):
+        alias=re.escape(name)
+        if name[0].isascii():
+            alias=r'(?<![a-z0-9])'+alias
+        if name[-1].isascii():
+            alias+=r'(?![a-z0-9])'
+        aliases.append(alias)
+    return re.compile('|'.join(aliases),re.I),names
+
+
+def site_mentions(text):
+    """Return non-overlapping mentions in buyer order, regardless of catalog order."""
+    pattern,names=site_pattern()
+    return [(m.start(),m.end(),names[m[0].casefold()]) for m in pattern.finditer(text)]
+
+
+def site_name(text):
+    mentions=site_mentions(text)
+    return mentions[0][2] if mentions else None
 
 
 def membership(text,last):
     """Only a buyer statement or a direct answer updates the current site's VIP status."""
     t=re.sub(r'\s+', '', text.upper()).strip('。！!，,')
+    if re.fullmatch(r'(?:我)?(?:普通号|普通用户|没V|没开V|没有V|非V|还没开|没开)',t) and ('会员' in last or 'VIP' in last.upper()):
+        return '未开通'
     if re.fullmatch(r'(?:我)?(?:MT|馒头)?(?:我)?(?:是|只是|就是)普通(?:用户|账号|会员)?',t):
         return '未开通'
     if re.search(r'(?:^|[，,]|MT|馒头|我)(?:还)?没(?:有)?(?:会员|VIP)(?:一个月|每月|能刷|大概|怎么刷|$)',t) and not re.search('假如|如果|要是|的话|有没有|是不是',t):
@@ -171,27 +189,48 @@ def learn(turns,profile):
     facts=dict(profile)
     if 'manual' in facts:
         return facts
+    known=dict(facts.get('各站会员',{}))
+    if facts.get('站点'):
+        known.setdefault(facts['站点'],facts.get('会员'))
     last=''
-    known={}
     for t in turns:
         text=t['text']
         if t['role']=='买家':
-            site=site_name(text)
-            if site and site!=facts.get('站点'):
-                if facts.get('会员') and facts.get('站点'):
-                    known[facts['站点']]=facts['会员']
+            mentions=site_mentions(text)
+            ordinal=re.search(r'第([一二三四五六七八九1-9])(?:个|家|站)',text)
+            if not mentions and ordinal:
+                n=ordinal[1]
+                idx=int(n) if n.isdigit() else '零一二三四五六七八九'.index(n)
+                if idx<=len(known):
+                    mentions=[(ordinal.start(),ordinal.end(),list(known)[idx-1])]
+            if not mentions and facts.get('站点'):
+                mentions=[(0,0,facts['站点'])]
+            for i,(start,end,site) in enumerate(mentions):
+                known.setdefault(site,None)
+                stop=mentions[i+1][0] if i+1<len(mentions) else len(text)
+                phrase=text[0 if i==0 else start:stop].strip('，,、 和')
+                status=membership(phrase,last)
+                if end and not re.search('如果|假如|要是|以后|记得|之前|打算|准备|有没有|是不是|想开|要不要|等我|[?？吗么]',phrase):
+                    tail=text[end:stop].strip('，,、 和。！! ')
+                    if re.fullmatch(r'(?:我)?(?:还?没开(?:通)?|没[有开]?V|普通号|普通用户|非V|没会员)',tail,re.I):
+                        status='未开通'
+                    elif re.fullmatch(r'(?:我)?(?:开了|开会员了|会员开了|有V|开了V|已开通|是VIP)',tail,re.I):
+                        status='已开通 VIP'
+                if status:
+                    known[site]=status
                 facts['站点']=site
-                facts.pop('会员',None)
-                if site in known:
-                    facts['会员']=known[site]
-            status=membership(text,last)
-            if status and facts.get('站点'):
-                facts['会员']=status
             if re.search('新手|没用过|小白|不会用|没试过',text):
                 facts['经验']='新手'
             if re.search('不是新手|用过很多|很熟悉|已经会了',text):
                 facts['经验']='有经验'
         last=text
+    if len(known)>1:
+        facts['各站会员']=known
+    if known:
+        facts.pop('会员',None)
+        status=known.get(facts['站点'])
+        if status:
+            facts['会员']=status
     return facts
 
 
@@ -208,12 +247,14 @@ def remember(panel,db,key,stamp,plan,draft,sent_ts):
         recent.append(dict(role='卖家',ts=sent_ts,text=draft['text'][:300]))
     put(panel,db,key,'recent',stamp,recent[-60:])
     summary=current.get('summary',{})
+    if plan.get('focus'):
+        summary['focus']=plan['focus']
     if draft.get('offer'):
         summary.pop('bundle',None)
         old_slot=summary.pop('slot',None)
         if not draft['offer'][0] or old_slot!=draft['offer'][0]:
             summary.pop('exact_day',None)
-        if draft['offer'][0] and plan.get('quote',{}).get('target'):
+        if plan.get('quote',{}).get('target'):
             summary['exact_day']=plan['quote']['target']
         if draft.get('bundle'):
             summary['bundle']=draft['bundle']
@@ -226,7 +267,7 @@ def remember(panel,db,key,stamp,plan,draft,sent_ts):
         put(panel,db,key,'profile',stamp,plan['facts'])
     if settings(db)['debug_until']>stamp:
         traces=current.get('debug',[])
-        traces.append(dict(ts=stamp,question=redact(plan['question']),intent=plan['intent'],drafts=plan.get('attempts',[]),
+        traces.append(dict(ts=stamp,question=redact(plan['question']),intent=plan['intent'],focus=plan.get('focus',{}),drafts=plan.get('attempts',[]),
                            answer=redact(draft['text']),source=draft['engine'],status=plan.get('diagnostic','')))
         put(panel,db,key,'debug',stamp,[x for x in traces if x['ts']>stamp-DAY][-30:])
 

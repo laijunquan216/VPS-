@@ -24,7 +24,10 @@
 <section class="panel">
 <h2>客户偏好</h2>
 {% set profile=data.get('profile',{}) %}
-{% for k,v in profile.items() if k!='manual' %}<span>{{ k }} · {{ v }}　</span>{% endfor %}
+{% for k,v in profile.items() if k not in ('manual','各站会员') %}<span>{{ k }} · {{ v }}　</span>{% endfor %}
+{% if profile.get('各站会员') %}
+<p>按提及顺序{% for name,vip in profile['各站会员'].items() %}　{{ name }} · {{ vip or '未说明' }}{% endfor %}</p>
+{% endif %}
 {% set summary=data.get('summary',{}) %}
 <p>最近主题 · {{ summary.get('topic','暂无') }}　关注 · {{ summary.get('concerns',[])|join('、') or '暂无' }}</p>
 {% set quote=summary.get('bundle') %}
@@ -59,6 +62,8 @@
 {% for o in orders %}<div>{{ o.model }} · {{ date(o.starts*1000) }} 至 {{ date(o.ends*1000) }} · {{ '在租' if o.state=='confirmed' and o.starts*1000<=now<o.ends*1000 else o.state }}</div>{% else %}暂无绑定订单{% endfor %}</details>
 <section class="panel"><h2>回复诊断</h2>
 {% for d in data.get('debug',[])|reverse %}<div class="entry"><small>{{ date(d.ts) }} · {{ {'generated':'AI 生成','local':'本地处理','fallback':'本地回退','facts':'AI 识别，NC 核验'}.get(d.source,d.source) }} · {{ d.get('intent','') }} · {{ d.status }}</small>
+{% set focus=d.get('focus',{}) %}
+{% if focus %}<small>咨询机型 · {{ entries.get(focus.product,{}).get('title','原资料已移除') }}{% if focus.sites %}　站点 · {{ focus.sites|join('、') }}{% endif %}</small>{% endif %}
 <div>提问　{{ d.question }}</div>{% for a in d.drafts %}<div>草稿 {{ loop.index }}{% if a.elapsed_ms is defined %}（{{ a.elapsed_ms }} ms）{% endif %}　{{ a.text }} · {{ a.reason }}</div>{% endfor %}
 <div class="answer">发送　{{ d.answer }}</div></div>{% else %}暂无诊断。需提前开启调试并成功发送回复。{% endfor %}</section>
 {% endif %}

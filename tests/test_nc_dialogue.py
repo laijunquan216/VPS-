@@ -979,3 +979,100 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
             self.assertNotIn('untrusted content',str(model.call_args_list))
             self.assertNotIn('https:',self.sent[-1])
             self.assertIn('2.48',self.ask_trial('有测速结果吗'))
+
+    def test_v127_public_questions_keep_session_open(self):
+        self.start()
+        with patch('nc_support.complete',return_value=None):
+            for q,term in [('root给不','权限'),('会删我的种子吗','删除'),('会不会封号','风险'),
+                           ('能续不','可以续'),('续费贵不','同价'),('有货吗','01-24')]:
+                self.assertIn(term,self.ask_trial(q))
+        with patch('nc_support.complete') as model:
+            self.incoming('我被封号了，找人工')
+            self.step()
+            self.assertEqual(self.chat()['state'],'manual')
+            model.assert_not_called()
+
+    def test_v127_generated_not_template(self):
+        self.start()
+        cases=[
+            ('硬盘能扩不','目前只列了 320 GB，扩盘还没确认。'),
+            ('带宽上下共用吗','共用 2.5 Gbps，下载跑满就会挤占上传。'),
+            ('有没有测速数据','同系列到巴黎上传约 2.44 Gbps，仅供参考。'),
+            ('一个月能刷多少上传','大概 60-90T，主要看种子的数量和热度。'),
+            ('能保证80T吗','不能保证 80T，每天种子热度不一样。'),
+            ('馒头单种限速多少','馒头普通用户建议单种设 95 MB/s。'),
+            ('设置多少','可以先设 95 MB/s。')]
+        with patch('nc_support.complete') as model:
+            for q,reply in cases:
+                model.return_value=dict(text=reply)
+                self.assertEqual(self.ask_trial(q),reply)
+            self.assertEqual(model.call_count,len(cases))
+            self.assertNotIn('憨憨',str(model.call_args.args[2]['context']))
+
+    def test_v127_reject_untrusted_measures_and_transactions(self):
+        self.start()
+        safe='单种建议先设 95 MB/s。'
+        with patch('nc_support.complete',side_effect=[dict(text='设 95 Mbps。'),dict(text=safe)]) as model:
+            self.assertEqual(self.ask_trial('馒头单种限速多少'),safe)
+            self.assertIn('单位',model.call_args.args[2]['correction'])
+        for unsafe in ['保证上传 120 TB。','不能保证，但我已经发货了。','这款还剩 120 TB。',
+                       '不保证，不过今天 72 元。','开了会员就能跑 600 MB/s。','请看 https://example.org']:
+            with patch('nc_support.complete',return_value=dict(text=unsafe)):
+                self.assertNotEqual(self.ask_trial('馒头单种多少合适'),unsafe)
+
+    def test_v127_other_product_conversation_never_quotes_bound_stock(self):
+        self.start()
+        with patch('nc_support.complete',return_value=dict(intent='traffic',text='')) as m:
+            self.assertIn('2 TB',self.ask_trial('G12一天只能跑2T吗'))
+            payload=m.call_args.args[2]
+            self.assertNotIn('availability',payload)
+            self.assertNotIn('price_cents',payload)
+            self.assertNotIn('120 TB',str(payload['context']))
+            m.return_value=dict(text='到午夜也不会清零，滚动看过去 24 小时。')
+            self.assertEqual(self.ask_trial('第二天凌晨恢复吗'),m.return_value['text'])
+            m.return_value=dict(text='每月 120 TB。')
+            self.assertIn('200 Mbps',self.ask_trial('超过后怎么样'))
+            self.assertIn('512 GB',self.ask_trial('硬盘多大'))
+            self.assertIn('对应商品',self.ask_trial('多少钱'))
+            self.assertIn('对应商品',self.ask_trial('26号那个呢'))
+            self.assertIn('01-24',self.ask_trial('RS有现货吗'))
+            self.assertIn('320 GB',self.ask_trial('硬盘多大'))
+
+    def test_v127_ordinal_and_membership_changes(self):
+        self.start()
+        with patch('nc_support.complete',return_value=None) as m:
+            for q in ['我有馒头和憨憨','馒头开会员了','憨憨没开']:
+                self.ask_trial(q)
+            first=self.ask_trial('第一个限速多少')
+            self.assertIn('馒头',first)
+            self.assertNotIn('憨憨',str(m.call_args.args[2]['site_references']))
+            self.assertIn('憨憨',self.ask_trial('第二个呢'))
+            self.assertEqual(m.call_args.args[2]['profile']['各站会员'],{'馒头':'已开通 VIP','憨憨':'未开通'})
+            self.ask_trial('如果憨憨开了会员呢')
+            self.assertEqual(m.call_args.args[2]['profile']['会员'],'未开通')
+            self.ask_trial('我现在又把憨憨会员开了')
+            self.ask_trial('那现在两个站分别什么情况')
+            self.assertEqual(list(m.call_args.args[2]['profile']['各站会员'].values()),['已开通 VIP']*2)
+            self.ask_trial('馒头没V')
+            self.assertEqual(m.call_args.args[2]['profile']['会员'],'未开通')
+
+    def test_v127_offline_evidence_and_objections(self):
+        self.start()
+        with patch('nc_support.complete',return_value=None):
+            chain=['真能刷60T？','你别忽悠我','有人刷到过吗','到账多少','保证不']
+            answers=[self.ask_trial(q) for q in chain]
+            self.assertEqual(len(set(answers)),5)
+            self.assertIn('不能保证',answers[-1])
+            self.assertIn('2.48',self.ask_trial('欧洲节点能跑多少'))
+            for q in ['猫站呢','瓷器怎么样','高清杜比有什么要求','皇后能刷吗']:
+                self.assertNotIn('历史参考记录如下',self.ask_trial(q))
+            self.assertIn('50 MB/s',self.ask_trial('朱雀单种限速多少'))
+
+    def test_v127_exact_day_survives_insufficient_quantity(self):
+        self.start()
+        with patch('nc_support.complete',return_value=None):
+            self.assertIn('01-26',self.ask_trial('26号那个呢'))
+            for q in ['我要两台','三台呢']:
+                self.assertIn('26日',self.ask_trial(q))
+            self.assertIn('01-26',self.ask_trial('算了先要一台'))
+            self.assertIn('01-26',self.ask_trial('怎么拍'))

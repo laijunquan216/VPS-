@@ -267,7 +267,7 @@ def save(panel, kind):
         return key
 
 
-def assemble(entries, product, question):
+def assemble(entries, product, question, *, sites=None):
     """Include only enabled, in-scope content. Examples never authorize actions."""
     item = entries.get(product, {})
     if item.get('kind') != 'product' or not item.get('enabled'):
@@ -281,6 +281,11 @@ def assemble(entries, product, question):
     for item_key,e in entries.items():
         if not e['enabled'] or e['scope'] not in ('',product):
             continue
+        if sites is not None and e['kind'] in ('site','results','case'):
+            import nc_memory
+            mentioned={name for _,_,name in nc_memory.site_mentions(e['title'])}
+            if mentioned and mentioned.isdisjoint(sites):
+                continue
         if e['kind'] in (*LIBRARY,'policy'):
             corpus=normalized(e['title']+e['body'])
             score=sum(1 for i in range(len(q)-1) if q[i:i+2] in corpus)
