@@ -64,7 +64,7 @@
 {% for d in data.get('debug',[])|reverse %}<div class="entry"><small>{{ date(d.ts) }} · {{ {'generated':'AI 生成','local':'本地处理','fallback':'本地回退','facts':'AI 识别，NC 核验'}.get(d.source,d.source) }} · {{ d.get('intent','') }} · {{ d.status }}</small>
 {% set focus=d.get('focus',{}) %}
 {% if focus %}<small>咨询机型 · {{ entries.get(focus.product,{}).get('title','原资料已移除') }}{% if focus.sites %}　站点 · {{ focus.sites|join('、') }}{% endif %}</small>{% endif %}
-<div>提问　{{ d.question }}</div>{% for a in d.drafts %}<div>草稿 {{ loop.index }}{% if a.elapsed_ms is defined %}（{{ a.elapsed_ms }} ms）{% endif %}　{{ a.text }} · {{ a.reason }}</div>{% endfor %}
+<div>提问　{{ d.question }}</div>{% for a in d.drafts %}<div>草稿 {{ loop.index }}{% if a.elapsed_ms is defined %}（{{ a.elapsed_ms }} ms）{% endif %}{% if a.decision is defined %}　{{ a.intent }} → {{ a.decision }}{% endif %}　{{ a.text }} · {{ a.reason }}</div>{% endfor %}
 <div class="answer">发送　{{ d.answer }}</div></div>{% else %}暂无诊断。需提前开启调试并成功发送回复。{% endfor %}</section>
 {% endif %}
 <section class="panel"><h2>全局记忆与调试设置</h2>

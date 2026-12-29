@@ -26,7 +26,7 @@ CONTACT = re.compile(r'https?[:/]|www\.|://|@|(?:[a-z0-9-]+\.)+[a-z]{2,}|'
 # generic account terminology as public when matching identity filters.
 ACCOUNT = r'[账帐][号户]'
 PUBLIC_ACCOUNT = re.compile(
-    rf'(?:我的)?{ACCOUNT}(?=\s*(?:的)?(?:当前|实际|目前|现有)?(?:等级|级别|类型|权益|权限|限制|要求|规则|能不能用|能用吗|能刷吗|是否|是不是|(?:有没有|已|未|没|需要)?开通?了?\s*(?:会员|VIP)|是\s*(?:普通|会员|VIP)))'
+    rf'(?:我的)?{ACCOUNT}(?=\s*(?:的)?(?:当前|实际|目前|现有)?(?:分享率|安全|被封|封禁|风险|等级|级别|类型|权益|权限|限制|要求|规则|能不能用|能用吗|能刷吗|是否|是不是|(?:有没有|已|未|没|需要)?开通?了?\s*(?:会员|VIP)|是\s*(?:普通|会员|VIP)))'
     rf'|(?:我的)?(?:普通|会员|VIP|新手|非会员|站点|本站|站内|馒头|PT)\s*{ACCOUNT}'
     r'(?!\s*(?:[:=：]|[a-z0-9_-]|是(?!普通|会员|VIP)|叫|为|发给|发我))',re.I)
 
@@ -177,8 +177,12 @@ def membership(text,last):
             return '已开通 VIP'
         if re.fullmatch('(?:普通(?:用户|账号)?|没|还?没开|没有|没开通|不是|没买)[呢啊]?',t):
             return '未开通'
+    if re.fullmatch(r'(?:我)?(?:普通号|普通用户)?(?:没开|没买|没办|没有|未开)(?:V|VIP|会员)',t):
+        return '未开通'
     if re.search(r'(?:没开|没有|不是|没买|未开|非|没办|不算|没续)(?:通|过|了)?(?:馒头)?(?:VIP|会员)|(?:VIP|会员)(?:还?没开|过期|到期了|已过期)',t):
         return '未开通'
+    if re.fullmatch(r'(?:(?:我|我是)?(?:馒头|MT)?VIP(?:老用户|老会员|用户|会员)|只刷(?:馒头|MT)VIP)',t):
+        return '已开通 VIP'
     if re.fullmatch(r'我(?:是)?(?:馒头|猫站|MT|PTER)VIP',t):
         return '已开通 VIP'
     if re.search(r'(?:我是|我有|已开|开通了|开了|买了|办了|就是|账号是|已经是)(?:馒头)?(?:VIP|会员)|(?:VIP|会员)(?:已开|开了|开通了)',t):
@@ -212,14 +216,16 @@ def learn(turns,profile):
                 status=membership(phrase,last)
                 if end and not re.search('如果|假如|要是|以后|记得|之前|打算|准备|有没有|是不是|想开|要不要|等我|[?？吗么]',phrase):
                     tail=text[end:stop].strip('，,、 和。！! ')
-                    if re.fullmatch(r'(?:我)?(?:还?没开(?:通)?|没[有开]?V|普通号|普通用户|非V|没会员)',tail,re.I):
+                    if len(mentions)>1 and tail=='没' and re.search(r'有V|开了V|会员',text,re.I):
                         status='未开通'
-                    elif re.fullmatch(r'(?:我)?(?:开了|开会员了|会员开了|有V|开了V|已开通|是VIP)',tail,re.I):
+                    elif re.fullmatch(r'(?:我)?(?:还?没开(?:通)?|没[有开]?V|普通号|普通用户|非V|没会员)',tail,re.I):
+                        status='未开通'
+                    elif re.fullmatch(r'(?:我)?(?:也|又)?(?:开了|开会员了|会员开了|有V|开了V|开V了|已开通|是VIP|VIP老用户)',tail,re.I):
                         status='已开通 VIP'
                 if status:
                     known[site]=status
                 facts['站点']=site
-            if re.search('新手|没用过|小白|不会用|没试过',text):
+            if re.search('新手|没用过|小白|不会用|没试过|啥都不懂|啥也不懂',text):
                 facts['经验']='新手'
             if re.search('不是新手|用过很多|很熟悉|已经会了',text):
                 facts['经验']='有经验'

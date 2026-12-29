@@ -11,6 +11,8 @@ from time import monotonic
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
 from test_nc_dialogue import DialogueTests
+from unittest.mock import patch
+import nc_support
 import nc_memory
 import livechat_cases
 
@@ -87,12 +89,55 @@ AUTONOMOUS=[
 ]
 
 
+# Round 15 synthetic buyer turns only. Each batch uses a fresh allowlist.
+ROUND15 = {
+    's1': [
+        ['老板在不', '我想玩PT但啥都不懂', '盒子是干啥的', '买了你教我不', '要自己装东西吗', '多少钱', '能用多久', '行我先看看'],
+        ['刷馒头的', '普通号没开V', '能刷不', '下载算不算', '那分享率咋办', '限速设多少', '开V有啥区别', '多少钱'],
+        ['馒头VIP老用户', '备案弄过了', '这台啥配置', '单种限多少', '一个月大概多少上传', '到账呢', '有货没', '26号的还有吗'],
+        ['我有馒头憨憨猫站', '馒头有V憨憨没', '哪个刷着划算', '猫站限速多少', '憨憨黑盒白盒', '刚才说哪个没V', '现在憨憨也开V了', '那推荐刷哪个'],
+        ['一个月能刷多少上传', '真有60T？', '到账多少', '下载占流量不', '保证不', '一天多少', '只刷馒头VIP', '行吧多少钱'],
+        ['带宽多少', '独享还是共享', '上下行各2.5？', '下载满了上传呢', 'CPU啥型号', '硬盘够不', '测速有没'],
+    ],
+    's2': [
+        ['RS和G12哪个好', 'G12限速咋回事', '一天2T够不', '超了恢复要多久', 'RS流量多少', '价格差多少', '新手选哪个', '那就RS吧有货吗'],
+        ['有货吗', '多少钱', '能用到啥时候', '太短了吧', '有长点的没', '26号多少钱', '两台呢', '算了一台怎么拍'],
+        ['先两台', '改一台', '不要24的要26的', '26的两台', '不够就一台', '一共多少', '确定26号哈', '好'],
+        ['会封号吗', '删种会不会HR', '数据安全吗', 'root给不', '会删我种子吗', '不用转人工', '你直接答', '行谢谢'],
+        ['找人工', '在吗'],
+    ],
+}
+
+
+def regression_error(question,answer):
+    """Mechanical checks only. The operator still reviews meaning and tone."""
+    forbidden={
+        '开V有啥区别': ('别家', '配置我不清楚'),
+        '那分享率咋办': ('RssUrl','任务配置'),
+        '普通号没开V': ('怎么用吗',),
+        '单种限多少': ('普通用户',),
+        '算了一台怎么拍': ('以前','之前那台','再租','01-24'),
+        '26号多少钱': ('开始租','01-24'),
+        'RS流量多少': ('怎么用吗','2 TB','滚动过去'),
+    }
+    required={'26号多少钱':'72','算了一台怎么拍':'请勿下单','RS流量多少':'120',
+              '不够就一台':'01-26','一共多少':'72','确定26号哈':'01-26',
+              '两台呢':'不足','单种限多少':'VIP'}
+    if any(t in answer for t in forbidden.get(question,())) or required.get(question,'') not in answer:
+        return '第十五轮回归失败 · '+question
+    if question!='找人工' and ('已转人工' in answer or '历史参考记录如下' in answer):
+        return '误转接或直接输出原始资料'
+    return ''
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--live', action='store_true', help='Use paid Cubence calls')
     parser.add_argument('--model', default='gpt-6.1-sol')
     parser.add_argument('--host', choices=['api-lb.cubence.ai','api.cubence.ai'], default='api-lb.cubence.ai')
+    parser.add_argument('--max-calls',type=int,help='本次回放模型调用上限，包含纠错')
     suite=parser.add_mutually_exclusive_group()
+    suite.add_argument('--round15',choices=('s1','s2'),help='第十五轮自由对话原题，分别 47、34 轮')
     suite.add_argument('--autonomous',action='store_true',help='第十四轮失败场景，7 组独立买家连续追问')
     suite.add_argument('--livechat',action='store_true',help='真人售前连续对话，断言每轮要点')
     suite.add_argument('--consult',action='store_true',help='第十二轮新手、日期、数量改口、询价对象与机型对比')
@@ -118,7 +163,14 @@ def main():
         groups=[[(q,) for q in chain] for chain in FREE]
     if args.extended:
         groups.extend([[(q,) for q in chain] for chain in EXTRA])
+    if args.round15:
+        groups=[[(q,) for q in chain] for chain in ROUND15[args.round15]]
     total=sum(map(len,groups))
+    limit=min(2*total,args.max_calls if args.max_calls is not None else 2*total)
+    if limit<1:
+        parser.error('调用上限须为正整数')
+    suite_name=next((name for name in ('autonomous','livechat','consult','semantic','stress','free','extended')
+                     if getattr(args,name)),args.round15 or 'default')
     if args.live and not sys.stdin.isatty():
         parser.error('请在交互终端中输入专用限额密钥')
     log=None
@@ -126,18 +178,33 @@ def main():
         log=open(
             args.jsonl,'x',encoding='utf8',opener=lambda name,flags:os.open(name,flags,0o600))
         args.diagnostics=True
+    calls=0
+    complete=nc_support.complete
+    def counted(*a,**kw):
+        nonlocal calls
+        if calls>=limit:
+            raise SystemExit('已达调用上限，已停止，未完成本组')
+        calls+=1
+        return complete(*a,**kw)
+
     def record(reply,source,trace=None):
+        actual=calls-before
+        if actual!=len((trace or {}).get('drafts',[])):
+            failures.append((index,'模型调用与草稿数量不符'))
+            print('诊断缺失',index,actual,flush=True)
         if log:
-            line=dict(group=group,index=index,buyer=' / '.join(parts),reply=reply,source=source,
+            line=dict(schema=2,suite=suite_name,mode='live' if args.live else 'offline',
+                      attempts=actual,group=group,index=index,buyer=' / '.join(parts),reply=reply,source=source,
                       elapsed_ms=round((monotonic()-started)*1000),trace=trace)
             print(json.dumps(line,ensure_ascii=False),file=log,flush=True)
     case = DialogueTests()
     try:
         case.setUp()
+        case.enter_context(patch.object(nc_support,'complete',counted))
         case.form['test_buyers']=','.join(f'u{i}' for i in range(1,len(groups)+1))
         if args.live:
             url = 'https://' + args.host + '/v1/chat/completions'
-            print(f'仅发送模拟对话及内置资料，最多 {2*total} 次付费请求。', url, args.model)
+            print(f'仅发送模拟对话及内置资料，最多 {limit} 次付费请求。', url, args.model)
             os.environ['NC_SALES_AI_URL'] = url
             secret = getpass.getpass('Cubence Key（不回显，留空退出）: ')
             if not secret:
@@ -174,9 +241,10 @@ def main():
                     case.incoming(part,**identity)
                     history.append(case.msg.copy())
                 case.incoming(parts[-1],**identity)
+                before=calls
                 started=monotonic()
                 totals = case.step()
-                if (args.free or args.stress or args.semantic) and index==total:
+                if (args.free or args.stress or args.semantic or args.round15=='s2') and index==total:
                     with case.a.monitor.db() as db:
                         state=db.execute('SELECT state FROM nc_service_chat WHERE shop=? AND chat=?',
                                          ('shop1',identity['chat_id'])).fetchone()
@@ -190,6 +258,11 @@ def main():
                 counts.update({k[9:]:v for k,v in totals.items() if k.startswith('dialogue_')})
                 diagnostic = (json.loads(case.config()['report']).get('diagnostics') or ['本地处理'])[-1]
                 print(' / '.join(parts), '→', case.sent[-1], '｜', diagnostic, flush=True)
+                if args.round15:
+                    problem=regression_error(parts[-1],case.sent[-1])
+                    if problem:
+                        failures.append((index,problem))
+                        print('验收失败',index,problem,flush=True)
                 if args.livechat or args.autonomous:
                     with case.a.monitor.db() as db:
                         state=db.execute('SELECT state FROM nc_service_chat WHERE shop=? AND chat=?',
@@ -223,11 +296,12 @@ def main():
                 case.stamp += 1
                 history.append(dict(case.msg,direction='outgoing',status='sent',
                                     sent_at=case.stamp,content=case.sent[-1]))
-        if sum(counts.values()) != total-int(args.free or args.stress or args.semantic):
+        if sum(counts.values()) != total-int(args.free or args.stress or args.semantic or args.round15=='s2'):
             raise RuntimeError('回复来源计数与回放轮数不一致')
         print(f"共 {total} 轮，{len(case.sent)} 条回复，AI 生成 {counts['generated']}，AI 识别后 NC 核验 {counts['facts']}，"
               f"本地处理 {counts['local']}，本地回退 {counts['fallback']}。")
         if args.diagnostics:
+            print('模型调用计数',calls,'，其中纠错也计入预算。')
             print('记录到的模型尝试次数',attempts,'，请逐条核对事实和语气。')
         return int(bool(failures) or (args.live and not counts['generated']))
     finally:

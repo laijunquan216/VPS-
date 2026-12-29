@@ -36,7 +36,7 @@ def focus(key,q,facts,previous):
     sites=list(dict.fromkeys(m[2] for m in nc_memory.site_mentions(q)))
     if not sites and facts.get('站点'):
         sites=[facts['站点']]
-    if re.search('两个站|这俩|这些站|分别|哪个.*(?:盒|会员|VIP|限速)',q,re.I):
+    if re.search('两个站|这俩|这些站|分别|哪个刷|推荐.*哪个|哪个.*(?:盒|会员|VIP|限速)',q,re.I):
         sites=list(facts.get('各站会员',{}))[-10:] or sites
     old=previous.get('topic') if previous.get('product')==key else ''
     topic=''
@@ -46,12 +46,16 @@ def focus(key,q,facts,previous):
         topic='bench'
     elif re.search('站内|到账|入账|记账|上限.*倍',q):
         topic='accounting'
-    elif re.search(r'刷多少|上传量|刷到|刷出|保证.*[Tt]|刷\d|每月.*上传|一个月.*上传',q):
+    elif re.search(r'刷多少|上传量|刷到|刷出|保证.*[Tt]|真有\s*\d+\s*[Tt]|刷\d|每月.*上传|一个月.*上传',q):
         topic='estimate'
-    elif re.search('滚动|过了.*[Tt]|超了|超过|午夜|凌晨|清零|恢复高速|恢复不了|一天.*2[Tt]|双向流量|高速流量',q):
+    elif re.search('上下行|双工|上行下行|下载满了|独享还是共享|上下共用',q):
+        topic='bandwidth'
+    elif re.search('下载.*(?:占|扣).*流量|流量多少|多少流量|滚动|过了.*[Tt]|超了|超过|午夜|凌晨|清零|恢复高速|恢复不了|一天.*2[Tt]|双向流量|高速流量',q):
         topic='traffic'
-    elif sites and (len(sites)>1 or nc_memory.site_name(q) or re.search('单种|黑盒|白盒|第.个|VIP|会员|限速|设多少|设置多少|备案|封号|保种|HR',q,re.I)):
+    elif sites and (len(sites)>1 or nc_memory.site_name(q) or re.search('单种|黑盒|白盒|第.个|VIP|会员|开V|普通号|分享率|下载算|算下载|能刷|限速|设多少|设置多少|备案|封号|保种|HR',q,re.I)):
         topic='site'
+    elif old=='accounting' and re.search('一天|每天',q):
+        topic='estimate'
     elif old and re.search('保证|忽悠|真的|真能|靠谱吗|多少|有人|恢复|限速|那下载|然后|第二天|超过|能达到',q):
         topic=old
     return dict(product=key,topic=topic,sites=sites)
@@ -61,7 +65,8 @@ def evidence(panel,entries,state,q,doc):
     """Only merchant material in the active scope can support technical quantities."""
     key=state['product']
     sites=state['sites']
-    query=q+' '+' '.join(sites)
+    hints={'estimate':'月上传经验','accounting':'上传记账','bench':'测速资料','site':'会员 盒子 单种限速'}
+    query=' '.join([q,*sites,hints.get(state['topic'],'')])
     context=nc_knowledge.assemble(entries,key,query,sites=sites)
     references={}
     if sites:
@@ -95,12 +100,18 @@ def supporting_answer(q,facts,entries,state,advice,rows):
     def body(name):
         e=entries.get(name,{})
         return e['body'] if e.get('enabled') and e.get('scope','') in ('',key) else ''
+    if re.search('盒子.*(?:干啥|做啥|干什么|干嘛|什么用|是什么)|什么是盒子',q):
+        return '盒子就是远程服务器，可以全天下载和做种，不用家里的电脑一直开着。'
+    if re.search('啥都不懂|啥也不懂|完全不懂',q):
+        return '先看看你用的站点支不支持盒子，发货后有图文教程。你主要用哪个站？'
     if topic=='bench':
         data=body('review_'+key+'_bench') or body('rs_bench')
         if data and data==nc_knowledge.DEFAULTS['rs_bench']['body'] and re.search('欧洲|法兰克福|巴黎',q):
             return '同系列公开测速，'+('巴黎发送约 2.44 Gbps，接收约 2.04 Gbps。' if '巴黎' in q else '法兰克福上传约 2.48 Gbps，下载约 2.37 Gbps。')+'上下行分开测，仅供参考。'
         return data or '这款暂时没有对应线路的测速数据。'
     if topic=='panel':
+        if re.search('删.*HR',q,re.I):
+            return '没达到保种要求就删可能会触发 HR。先看该种的站规，再把对应分类加入 HR 保护。'
         if re.search('删|文件|清理',q):
             return '仅监控不会删种。开启托管后，限速时未受保护的 qB 任务和文件会被删除，先核对保护分类。'
         if re.search('HR|保护分类',q,re.I):
@@ -110,7 +121,11 @@ def supporting_answer(q,facts,entries,state,advice,rows):
         if re.search('仅|只开|不开',q):
             return '仅监控只看状态，不会停 RSS，也不会动 qB。开启托管后才会联动已勾选的订阅。'
         return '限速期间减少新流量，方便恢复高速。开启托管会暂停勾选的 RSS，同时处理 qB，未受保护的任务和文件会被删除。'
-    if re.search('会不会.*封号|会被封号吗|有封号风险',q):
+    if topic=='bandwidth' and body('rs_link'):
+        return advice or body('rs_link')
+    if re.search('数据安全|文件安全吗',q):
+        return '重要文件建议另做备份。开启限速托管前先核对保护分类，避免误删。'
+    if re.search('会不会.*封号|会被?封号吗|有封号风险',q):
         return '有风险，尤其要注意盒子备案、单种限速和保种要求。'+('具体以'+sites[-1]+'当前站规为准。' if sites else '你主要用哪个站？')
     if re.search('硬盘|磁盘|盘能',q) and re.search('扩|加大|加盘|够|小',q):
         if re.search('扩|加大|加盘',q):
@@ -121,6 +136,12 @@ def supporting_answer(q,facts,entries,state,advice,rows):
     if product.get('price') and '重置日' in product['price'] and re.search('怎么不是一个月|为什么.*(?:一个月|满月)|怕刷不完',q):
         return ('刷不刷得完主要看种子数量和热度，集中跑通常够用，没法保证一定跑完。'
                 if '刷' in q else '这款按流量重置日截止，从现在开始用就不一定刚好满一个月。')
+    if topic=='traffic' and re.search('下载.*(?:占|扣).*流量',q) and '双向' in product['traffic']:
+        return '下载也占流量，上传和下载合计。'+product['traffic']
+    if topic in ('estimate','accounting','traffic') and re.fullmatch('(?:能)?保证不[？?]*',q):
+        return '上传量不能保证，种子数量、大小和热度每天都不同，下载也会占用流量。'
+    if topic=='traffic' and key=='rs' and re.fullmatch('一天多少[？?]*',q):
+        return '上传量每天会有波动，主要看种子数量和热度。'+product['traffic']
     if topic=='accounting' and re.search('保证|保底',q):
         return '不能保证具体入账量，种子热度和站内统计限制都会影响结果。'
     if topic=='accounting' and re.search('到账|入账|不一样|差|多少',q):
@@ -129,7 +150,7 @@ def supporting_answer(q,facts,entries,state,advice,rows):
     if topic=='estimate':
         if '一天' in q:
             return '每天没有固定量，热门种子多的时候上传就多，不能按整月估算平均到每天。'
-        if re.search('保证|保底|忽悠|真能|靠谱',q):
+        if re.search('保证|保底|忽悠|真能|真有|靠谱',q):
             if '保证' in q or '保底' in q:
                 return '不能保证。每天种子的数量、大小和热度都不同，站内统计还可能打折。'
             if '忽悠' in q:
@@ -137,12 +158,16 @@ def supporting_answer(q,facts,entries,state,advice,rows):
             return body('rs_estimate') or '上传量主要看每天种子的数量、大小和热度。'
         if not advice and re.search('有人|客户|案例',q):
             return '没法拿别人的上传量当承诺，同一台机器碰上不同的种子，上传量也会有差别。'
+    if topic=='traffic' and re.search('流量多少|多少流量',q):
+        return product['traffic']
     if topic=='traffic' and key=='g12':
         if product['traffic']==nc_knowledge.DEFAULTS[key]['traffic']:
             if re.search('一直|恢复不了',q):
                 return '限速后继续下载和上传，新流量也会计入过去 24 小时。先减少流量，等累计用量降下来。'
             if re.search('凌晨|午夜|清零|第二天',q):
                 return '午夜不会清零。滚动看过去 24 小时，累计流量降到限速条件以下才自动恢复。'
+            if '恢复' in q:
+                return '没有固定等待时间。'+product['traffic']
             if re.search('超了|超过后',q):
                 return '超过后限速至 200 Mbps，仍可传输，新流量也计入滚动用量。'
         return product['traffic']
@@ -159,6 +184,16 @@ def supporting_answer(q,facts,entries,state,advice,rows):
                 return '这几个站的盒子规则要分开看，哪些开了 VIP？'
             return ''.join(site_brief(s).split('。')[0]+'。' for s in sites[:3])
         site=sites[0]
+        if site=='馒头' and re.search('下载算|算下载|普通号没开',q):
+            return body('mt_vip' if facts.get('会员')=='已开通 VIP' else 'mt_box') or advice
+        if site=='馒头' and re.search('分享率|开V|开会员|有啥区别',q,re.I) and not re.search('如果|假如|的话|要是',q):
+            regular,vip=body('mt_box'),body('mt_vip')
+            if '分享率' in q and regular and '计下载' in regular:
+                return regular.split('。')[0]+'。先控制下载量，多做种，按站内实际记账的上传和下载看分享率。'
+            if regular and vip:
+                return regular.split('。')[0]+'。'+vip
+        if re.fullmatch('(?:已|已经)?备案(?:已经)?(?:弄过|弄好|办好|过|好)了',q):
+            return '好，备案这一步你已经办过了。'
         if site=='馒头' and re.search('HR|保种',q,re.I) and not advice:
             return '馒头的 HR 要看具体种子的保种要求，不能只凭 VIP 判断。'
         if re.search('的话|假如|如果|要是',q):
@@ -201,7 +236,10 @@ def checked_prose(text,payload):
     context=payload.get('context',[])
     domain=state.get('topic')
     product=payload.get('subject','')
-    if FORBIDDEN.search(re.sub('不保底|没有保底|不能保底','无法确定',text)) or re.search(r'我(?:去|再|帮你)?(?:核实|查查|查一下|问问)(?:一下)?[。！! ]*$',text):
+    # Refusing to guarantee a result must not invalidate the evidence in that
+    # sentence. Never mask positive claims in the next clause.
+    refusal=re.sub(r'(?:不是|并非|不作|不做|没有|不能|没法|无法|不)(?:给你|作为|当作|算作|做|作)?保底','非承诺',text)
+    if FORBIDDEN.search(refusal) or re.search(r'我(?:去|再|帮你)?(?:核实|查查|查一下|问问)(?:一下)?[。！! ]*$',text):
         return text,'不能承诺效果、交易结果或稍后跟进'
     if re.search(r'(?:报价|价格|售价|单价|只要|租金|总共|合计|一共|费用|收费|实付|每台|一台)\s*(?:为|是|收)?\s*[0-9一二三四五六七八九十]',text):
         return text,'价格由 NC 实时核对'
@@ -228,12 +266,18 @@ def checked_prose(text,payload):
         if title.startswith('刷流效果 · ') and domain=='estimate':
             sources.append(body)
     numbers={quantity(m) for src in sources for m in MEASURE.finditer(unicodedata.normalize('NFKC',src))}
+    # A number from a previous buyer message never authorises a new claim.
+    variable=re.search('浮动|不一定|看种|取决|不同|不一样|热度|变化|波动|不保证|不能保证|每天.*种子|看每天|不是保底|没法保证',text)
+    estimate=re.search('大概|估|约|左右|参考|经验|一般|通常|差不多',text)
     def verified(m):
         value,unit=quantity(m)
         if (value,unit) not in numbers:
+            if (domain=='estimate' and unit=='TB' and estimate and variable
+                    and (value,unit) in targets and re.search('下限|上限|范围|区间',text)
+                    and any(u=='TB' and '–' in v and value in v.split('–') for v,u in numbers)):
+                return '估算边界'
             return m[0]
-        if '–' in value and unit=='TB' and not (
-                re.search('大概|估|约|左右|参考|经验',text) and re.search('浮动|不一定|看种|取决|不同|不一样|热度|变化|波动|不保证|不能保证',text)):
+        if '–' in value and unit=='TB' and not (estimate and variable):
             return m[0]
         return '数值'
     # Exclude the exact model identifier from the unit parser (RS1000 G9.5).
@@ -245,13 +289,17 @@ def checked_prose(text,payload):
                 and not re.search('能达到|能刷到|可以达到',text[m.end():])):
             return '目标'
         return verified(m)
+    # Match '60T 到 90T' as one range just like '60–90 TB'.
+    text=re.sub(r'(\d+)\s*(?:TB|T)\s*([-—–~～至到])\s*(?=\d+\s*TB?(?![a-z]))',r'\1\2',text,flags=re.I)
     masked=MEASURE.sub(check,text)
     if MEASURE.search(masked):
         return masked,'请核对当前资料的数字、单位及估算条件'
-    if domain in ('estimate','accounting','traffic'):
-        masked=re.sub(r'一天(?=大概|没有|能跑|的上传|能刷)','每日平均',masked)
+    masked=re.sub(r'一天(?=大概|没有|能跑|能传|能刷|的上传|可以上传|能上传|跑多少)','每日',masked)
+    masked=re.sub(r'(?:就是|相当于|指的是|可以理解为|是)一台(?=(?:远程|用来|用作|能|可以|放在|高速|服务器))','属于',masked)
+    masked=re.sub(r'一个月(?=大概|约|估|能传|能刷|上传)','按月',masked)
+    masked=re.sub(r'(?:不是|并非|不能当作|不能作为)保底','非承诺',masked)
     if '满流量' in material:
-        masked=re.sub('(?:按|如果是|以|假设|按这款)满流量(?=估|来|算|的|情况|为)','按额度',masked)
+        masked=re.sub('(?:按|如果是|以|假设|按这款|假如是)满流量(?=估|来|算|的|情况|为)','按额度',masked)
     # Only remove the negative modal, not the rest of the sentence.
     masked=re.sub('(?:不能|没法|无法|不敢|不|不能给你|不能向你|不作|不能做出)(?:绝对)?保证|不能打包票|无法承诺','无法确定',masked)
     return masked,''

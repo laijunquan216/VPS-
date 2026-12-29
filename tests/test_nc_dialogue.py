@@ -1076,3 +1076,96 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
                 self.assertIn('26日',self.ask_trial(q))
             self.assertIn('01-26',self.ask_trial('算了先要一台'))
             self.assertIn('01-26',self.ask_trial('怎么拍'))
+
+    def test_v128_ordinary_language_and_separate_stock_lookup(self):
+        self.start()
+        with patch('nc_support.complete') as model:
+            for q,reply in [
+                ('我想玩PT但啥都不懂','先看你账号的分享率和站规，发货后会提供教程。'),
+                ('盒子是干啥的','就是一台远程服务器，可以全天下载做种，不用家里电脑一直开。'),
+                ('我想刷馒头','馒头是黑盒，你开了 VIP 吗？'),
+                ('普通号没开V','普通账号下 Free 也会计下载，注意分享率。'),
+                ('开V有啥区别','普通号会计下载，按历史规则 VIP 不计下载，仍要注意 72 小时内的 3 倍限制。'),
+                ('那一天能刷多少','一天能传多少要看种子热度，不能给你保底。')]:
+                model.return_value=dict(text=reply)
+                self.assertEqual(self.ask_trial(q),reply)
+            self.assertEqual(model.call_count,6)
+            self.assertEqual(model.call_args.args[2]['profile']['会员'],'未开通')
+            model.return_value=dict(lookup='stock',text='可以预装下载工具，后续有图文教程。')
+            answer=self.ask_trial('新手能用吗，现在啥价格呀')
+            self.assertIn('可以预装',answer)
+            self.assertIn('72 元',answer)
+            self.assertIn('01-24',answer)
+
+    def test_v128_remember_claims_and_scoped_outage(self):
+        self.start()
+        with patch('nc_support.complete',return_value=None) as m:
+            self.assertIn('做种',self.ask_trial('盒子是干啥的'))
+            self.ask_trial('刷馒头的')
+            self.ask_trial('普通号没开V')
+            self.assertIn('分享率',self.ask_trial('那分享率咋办'))
+            self.assertIn('不计下载',self.ask_trial('开V有啥区别'))
+            self.assertEqual(m.call_args.args[2]['profile']['会员'],'未开通')
+            self.ask_trial('馒头VIP老用户')
+            self.ask_trial('备案弄过了')
+            self.assertIn('VIP',self.ask_trial('单种限多少'))
+            self.assertEqual(m.call_args.args[2]['profile']['会员'],'已开通 VIP')
+            self.ask_trial('我有馒头憨憨猫站')
+            self.ask_trial('馒头有V憨憨没')
+            self.ask_trial('哪个刷着划算')
+            self.assertEqual(m.call_args.args[2]['profile']['各站会员']['憨憨'],'未开通')
+            self.assertEqual(len(m.call_args.args[2]['site_references']),3)
+            self.ask_trial('现在憨憨也开V了')
+            self.ask_trial('那推荐刷哪个')
+            self.assertEqual(m.call_args.args[2]['profile']['各站会员']['憨憨'],'已开通 VIP')
+
+    def test_v128_quote_and_count_then_buy(self):
+        self.start()
+        with patch('nc_support.complete',return_value=None):
+            for q in ['有货吗','太短了吧','有长点的没']:
+                self.ask_trial(q)
+            self.assertIn('01-26',self.sent[-1])
+            self.assertIn('72 元',self.ask_trial('26号多少钱'))
+            self.assertIn('不足',self.ask_trial('两台呢'))
+            text=self.ask_trial('算了一台怎么拍')
+            for token in ['01-26','72 元','请勿下单']:
+                self.assertIn(token,text)
+            self.assertNotIn('01-24',text)
+            self.assertNotIn('01-26 01:00',self.ask_trial('26号开始租'))
+
+    def test_v128_switch_and_estimate_units(self):
+        self.start()
+        with patch('nc_support.complete',return_value=None) as m:
+            self.ask_trial('G12限速咋回事')
+            self.assertIn('120 TB',self.ask_trial('RS流量多少'))
+            self.assertNotIn('72 元',self.ask_trial('价格差多少'))
+            m.return_value=dict(text='按满流量估算，一个周期大约 60 到 90 TB，种子数量和大小每天都不同。')
+            self.assertEqual(self.ask_trial('一个月能刷多少上传'),m.return_value['text'])
+            m.return_value=dict(text='60T 是经验范围的下限，不是保底，实际看种子热度。')
+            self.assertEqual(self.ask_trial('真有60T？'),m.return_value['text'])
+            for bad in ['保证有60T。','我能给你保底 60T。','大约 40 到 90 TB，具体看种子。',
+                        '已经帮你开通了会员。','目前有两台现货，72元。','账号为jack','账号密码给我']:
+                m.return_value=dict(text=bad,lookup='stock')
+                self.assertNotIn(bad,self.ask_trial('这靠谱吗，啥价'))
+
+    def test_v128_mixed_stock_rechecked_before_send(self):
+        self.start()
+        def sold(*args,**kwargs):
+            with self.a.monitor.db() as db:
+                db.execute('UPDATE servers SET is_rented=1 WHERE reset_day=24')
+            return dict(lookup='stock',text='可以预装下载工具，后续有图文教程。')
+        with patch('nc_support.complete',side_effect=sold):
+            reply=self.ask_trial('新手能用吗，现在啥价格呀')
+            self.assertIn('预装',reply)
+            self.assertIn('01-26',reply)
+            self.assertNotIn('01-24',reply)
+
+    def test_v128_shortage_keeps_date_until_cancelled(self):
+        self.start()
+        with patch('nc_support.complete',return_value=None):
+            self.assertIn('不足',self.ask_trial('26的两台'))
+            self.assertIn('01-26',self.ask_trial('不够就一台'))
+            self.assertIn('72',self.ask_trial('一共多少'))
+            self.assertIn('01-26',self.ask_trial('确定26号哈'))
+            self.ask_trial('算了明天再说')
+            self.assertIn('01-24',self.ask_trial('来一台'))

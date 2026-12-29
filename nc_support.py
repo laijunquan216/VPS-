@@ -181,7 +181,16 @@ def complete(panel, prompt, payload, *, test=False, generate=False, timeout=6):
         content = json.loads(raw)['choices'][0]['message']['content']
         if generate and isinstance(content,str):
             content = re.sub(r'^\s*`{3}(?:json)?\s*|\s*`{3}\s*$','',content,flags=re.I)
-        result = json.loads(content)
+        try:
+            result = json.loads(content)
+        except json.JSONDecodeError:
+            # A plain response still passes all dialogue checks. Never treat
+            # partial JSON, markdown fences or tool calls as buyer-facing prose.
+            if (not generate or not isinstance(content,str) or not 0<len(content.strip())<=260
+                    or re.search(r'[{}\[\]`<>]|(?:intent|text|lookup)\s*[:：]',content,re.I)
+                    or not re.search(r'[一-龥]',content)):
+                raise
+            result = dict(text=content.strip())
         model_status.set("模型返回空值")
         return result
     except TimeoutError:
