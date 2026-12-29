@@ -26,7 +26,9 @@ SWITCHES = {
     'process_orders': ('自动接单与邮件发货', '匹配付款订单，向买家确认邮箱并交给 NC 发货'),
     'auto_ship': ('闲鱼确认发货', '邮件发送成功后再更新平台状态'),
 }
-REASONS = dict(invalid_binding='商品、规格或 NC 档期重复，请检查绑定。',
+REASONS = dict(invalid_pool='普通账号需单规格，不能重复绑定同组现货。',
+               pool_empty='该型号暂无现货，请核对订单。',pool_changed='报价已变化或需人工核对，请勿自动换档。',
+               invalid_binding='商品、规格或 NC 档期重复，请检查绑定。',
                invalid_calendar='动态档期与现有商品或分组重复。',
                invalid_id='请检查店铺或商品 ID。', ambiguous_date='同组同日存在多个起止时间，不能自动匹配。',
                manual_delist='整件商品已售罄或没有有效档期，请人工核对下架。',
@@ -79,6 +81,7 @@ def snapshot(panel, db):
 def options(panel, db, items):
     choices = {}
     for row in db.execute('SELECT id,name FROM server_groups ORDER BY sort_order,id'):
+        choices['p:' + str(row['id'])] = '普通账号 · 统一价现货 · ' + row['name']
         choices['g:' + str(row['id'])] = '动态档期 · ' + row['name']
     for r in items:
         start, end = r['starts'], r['ends']
@@ -242,6 +245,8 @@ def tick(panel):
                     nc = local_port(panel, shop, rev, flags['process_orders'])
                     bridge = Bridge(dict(cfg, since=row['started']), nc, yd, ledger, emit,
                                     lambda: nc_orders.clock(panel).timestamp())
+                    bridge.select_stock = lambda order,b,slots: nc_assistant.select_offer(
+                        db,shop,rev,order,b,slots,bridge.clock())
                     # A paused shop may have been manually restocked or sold meanwhile.
                     ledger.execute('DELETE FROM observed WHERE since < ?', (bridge.since,))
                     errors = 0

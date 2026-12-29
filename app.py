@@ -3817,6 +3817,15 @@ def refresh_server_traffic_via_scp(server_row):
                 server_row["id"],
             ),
         )
+        # Missing counters are not evidence of a full allowance.
+        conn.execute("DELETE FROM nc_full_sample WHERE sid=?", (server_row["id"],))
+        if interfaces and all(
+            item.get("trafficThrottled") is False and all(
+                str(item.get(k)) in ("0", "0.0") for k in ("rxMonthlyInMiB", "txMonthlyInMiB"))
+            for item in interfaces
+        ):
+            conn.execute("INSERT INTO nc_full_sample VALUES(?,?,?)",
+                         (server_row["id"], server_row["ip"], now_text))
         conn.commit()
 
 

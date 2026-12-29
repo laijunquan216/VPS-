@@ -14,7 +14,7 @@ import nc_renewal
 import nc_sales
 import nc_support
 import nc_ydisks
-from ydisks_bridge import Hold, digest, ident, require, timestamp
+from ydisks_bridge import pool_matches, Hold, digest, ident, require, timestamp
 
 
 MANUAL = '这个问题需要卖家核实，已转人工。请留在当前会话，不用发送密码或验证码。'
@@ -31,6 +31,10 @@ STATE = {'manual': '待人工', 'sending': '发送待核实', 'unknown': '发送
 
 
 def schema(db):
+    db.execute('''CREATE TABLE IF NOT EXISTS nc_offer(
+        shop TEXT,item TEXT,buyer TEXT,sku TEXT,cents INTEGER,later INTEGER,updated INTEGER,
+        rev INTEGER,PRIMARY KEY(shop,item,buyer))''')
+    db.execute('CREATE TABLE IF NOT EXISTS nc_full_sample(sid INTEGER PRIMARY KEY,ip TEXT,sample TEXT)')
     # No message bodies, customer addresses, credentials or model transcripts.
     db.execute("""CREATE TABLE IF NOT EXISTS nc_service_chat(
         id INTEGER PRIMARY KEY, shop TEXT NOT NULL, chat TEXT NOT NULL, item TEXT NOT NULL,
@@ -56,9 +60,116 @@ def when(panel, ts):
     return datetime.fromtimestamp(ts, panel.TIMEZONE).strftime('%Y-%m-%d %H:%M')
 
 
-def stock(panel, db, cfg, item, q, now, buy=False):
+LONGER = re.compile(r'久一?点|长一?点|更长|更久|更晚|晚一?点|时间长|时间短|太短|再长|再晚|多几天')
+UNITS = re.compile(r'([0-9]+|[一二两三四五六七八九十]+)台')
+
+
+def select_offer(db, shop, rev, order, binding, slots, now):
+    offer = db.execute('SELECT * FROM nc_offer WHERE shop=? AND item=? AND buyer=?',
+                       (shop,order['item_id'],digest(order['buyer_id']))).fetchone()
+    if not offer:
+        return slots[0]
+    created = timestamp(order['created_at'])
+    if max(created,now) > offer['updated'] + 900:
+        # Never silently replace an expired, specially requested date.
+        require(offer['sku']==slots[0] and not offer['later'],'pool_changed')
+    require(offer['updated']<=created and offer['rev']==rev and offer['sku'] in slots
+            and offer['cents']==binding['amount_cents'],'pool_changed')
+    return offer['sku']
+
+
+def full_quota(panel, db, now, row):
+    if not re.fullmatch(r'rs1000g9\.5',re.sub(r'\s+','',row['model'].lower())):
+        return False
+    # Any machine in the same slot may be assigned. Check all of them.
+    checked_count = 0
+    for sku,key,_ in nc_ydisks.available(panel,db,now):
+        if sku!=row['sku']:
+            continue
+        checked_count += 1
+        available = db.execute("""SELECT 1 FROM servers s JOIN nc_full_sample f ON f.sid=s.id
+            WHERE s.id=? AND f.ip=s.ip AND f.sample=s.last_traffic_sync_at
+            AND f.sample BETWEEN ? AND ? AND s.traffic_throttled=0
+            AND s.period_upload_bytes=0 AND s.period_download_bytes=0""",
+            (key.split('/')[0],(now-timedelta(hours=1)).strftime('%Y-%m-%d %H:%M:%S'),
+             now.strftime('%Y-%m-%d %H:%M:%S'))).fetchone()
+        if not available:
+            return False
+    return checked_count == row['quantity'] > 0
+
+
+def ordinary(panel,db,cfg,item,binding,q,now,buyer,buy):
+    rows = sorted((r for r in nc_ydisks.inventory(panel,db,now)['items']
+                   if pool_matches(binding['sku'],r['sku'])),key=lambda r:r['ends'])
+    def answer(text,sku='',later=0,manual=False):
+        return dict(result('普通账号现货',text,manual),offer=(sku,binding['amount_cents'],later))
+    if not rows:
+        return answer('这款暂时没有现货，请先别拍。')
+    model = rows[0]['model']
+    normalized = re.sub(r'\s+','',model.lower())
+    if any(not re.search(re.escape(m)+r'(?![\d.])',normalized)
+           for m in re.findall(r'(?:rs|vps)\d+|g\d+(?:\.\d+)?',re.sub(r'\s+','',q))):
+        return answer('这个链接是'+model+'，请到对应型号的商品咨询。')
+    if re.search(r'预[订定]|明天|后天|下月|下个月|\d+[月号日]|\d+[-/]\d+',q):
+        return answer('这款按现货出售，指定日期请先让卖家核对，暂时别拍。',manual=True)
+    prior = None
+    if buyer:
+        prior = db.execute("""SELECT * FROM nc_offer WHERE shop=? AND buyer=? AND item=?
+            AND rev=? AND updated>=?""",(cfg['cookie_id'],digest(buyer),item,
+            panel.nc_console.state(db)['rev'],int(now.timestamp())-900)).fetchone()
+    cents = binding['amount_cents']
+    price = f'{cents/100:.2f}'.rstrip('0').rstrip('.')
+    counts = UNITS.findall(q)
+    if counts:
+        n = counts[0]
+        units = int(n) if n.isdigit() else '零一二三四五六七八九十'.find(n.replace('两','二'))
+        if not 1<=units<=99 or len(counts)>1:
+            return answer('请告诉我具体需要几台，我请卖家核对。',manual=True)
+        if units>1:
+            total = sum(r['quantity'] for r in rows)
+            if units>total:
+                return answer(f'这款目前只有 {total} 台现货，不够 {units} 台，请先别拍。')
+            parts, left = [],units
+            for r in rows:
+                take=min(left,r['quantity'])
+                parts.append(f"{take} 台到 {when(panel,r['ends'])}")
+                left-=take
+                if not left:
+                    break
+            return answer('，'.join(parts)+f'。每台 {price} 元，合计 {units*cents/100:.2f} 元。多台请等卖家核对后再拍。',manual=True)
+    if re.search('多台|几台|多少台',q):
+        return answer(f"这款现货共 {sum(r['quantity'] for r in rows)} 台，每台 {price} 元。您需要几台？")
+    longer = bool(LONGER.search(q)) and not re.search('不用|不需要|不要', q)
+    later = prior['later'] if prior else 0
+    if longer:
+        later = min(2,later+1)
+    chosen = rows[-1] if later==2 else rows[0]
+    if prior and prior['sku'] and not longer and (buy or later==2):
+        chosen = next((r for r in rows if r['sku']==prior['sku']),None)
+        if not chosen:
+            return answer('刚才的档期已售罄，请重新查询现货后再拍。')
+    full = full_quota(panel,db,now,chosen)
+    quota = '120T 满流量，' if full else ''
+    until = when(panel,chosen['ends'])
+    if longer and later==1:
+        note = '120T 满流量，跑得快的话一般够用。' if full else '具体是否够用取决于您的用量。'
+        return answer(f'这台能用到 {until}，{note}您看这个日期可以吗？',chosen['sku'],later)
+    prefix = '目前没有更晚的，' if longer and len(rows)==1 else ''
+    text = f'{prefix}{model} 现货，{price} 元，{quota}可用到 {until}（北京时间）。'
+    if not buy:
+        text += '这个日期可以吗？'
+    if buy:
+        text += '核对金额后直接拍当前商品 1 件即可。'
+        if cfg['flags']['process_orders']:
+            text += '付款后按聊天提示确认收件邮箱。'
+    return answer(text,chosen['sku'],later)
+
+
+def stock(panel, db, cfg, item, q, now, buy=False, buyer=None):
     """Quote the orderable NC slots for this item and their configured single-unit prices."""
     bound = listings(cfg, item)
+    if bound and bound[0].get('sku','').startswith('p:'):
+        return ordinary(panel,db,cfg,item,bound[0],q,now,buyer,buy)
     if not bound:
         return result('未绑定商品', '当前商品还没有配置可查询的档期，已转人工。', True)
     rows = []
@@ -200,11 +311,15 @@ def compose(panel, db, cfg, item, question, buyer, allow_model):
                     if cfg.get('flags', {}).get('process_orders') else '付款后请在闲鱼原订单联系卖家确认交付方式和时间。')
             return result('交付说明', text)
         return personal(panel, db, cfg, item, buyer, now, True)
+    pool = any(b.get('sku','').startswith('p:') for b in listings(cfg,item))
+    if pool and not re.search('我的|我租|我买|订单|续租|续费|我现在的',q):
+        if LONGER.search(q) or UNITS.search(q) or re.search('能用到|能用多久|几台|多少台|多台|到期|满流量|多少流量|怎么拍|我要了|来一台',q):
+            return stock(panel,db,cfg,item,q,now,bool(BUY.search(q) or '我要了' in q),buyer)
     if LEASE.search(q) and (re.search('我的|我现在的|我租|我买|订单|续租|续费', q)
                             or not re.search(r'现货|现在[买租拍]|在售|这款|这商品|现在的服务器|预[订定]', q)):
         return personal(panel, db, cfg, item, buyer, now, False)
     if BUY.search(q):
-        return stock(panel, db, cfg, item, q, now, True)
+        return stock(panel, db, cfg, item, q, now, True, buyer)
     if nc_sales.private(q) and not LEASE.search(q):
         return result('隐私问题')
     doc = nc_sales.knowledge(panel)
@@ -216,7 +331,7 @@ def compose(panel, db, cfg, item, question, buyer, allow_model):
         return result('站规待核对', '该站的盒子规则需要人工核实，请提供站点名称即可，不用发账号或订阅链接。', True)
     if (nc_sales.STOCK.search(q) or STOCK.search(q) or LEASE.search(q)
             or re.fullmatch(r'(?:rs|vps)\d+(?:\s*g[\d.]+)?|g[\d.]+', q.rstrip('？?'))):
-        return stock(panel, db, cfg, item, q, now)
+        return stock(panel, db, cfg, item, q, now, buyer=buyer)
     settings = nc_support.settings(panel)
     draft = nc_sales.answer(panel, q, [], doc, names, now, settings, allow_ai=False, knowledge_only=True)
     if not draft['needs_human']:
@@ -229,8 +344,9 @@ def compose(panel, db, cfg, item, question, buyer, allow_model):
         picks.update({e[1]: e[2] for e in choices})
         chosen = nc_support.classify(panel, question, picks)
         if chosen in ('stock', 'buy'):
-            answer = stock(panel, db, cfg, item, q, nc_orders.clock(panel), chosen == 'buy')
+            answer = stock(panel, db, cfg, item, q, nc_orders.clock(panel), chosen == 'buy', buyer)
             answer['engine'] = 'ai'
+            answer['buy'] = chosen == 'buy'
             return answer
         for _, key, _, record, section in choices:
             if key == chosen:
@@ -465,7 +581,14 @@ def handle(panel, db, cfg, yd, emit, path, candidate):
     pending = dialog and db.execute('''SELECT * FROM nc_intent WHERE shop=? AND buyer=?
         AND chat=? AND expires>?''',(shop,buyer,chat,int(nc_orders.clock(panel).timestamp()))).fetchone()
     meaning = draft = None
-    if not pending and not (dialog and re.search('续租|续费|续一个月',q)):
+    if (not pending and old and old['state']=='sent' and old['topic']=='普通账号现货'
+            and YES.fullmatch(q) and any(b.get('sku','').startswith('p:') for b in listings(cfg,item))
+            and db.execute('''SELECT 1 FROM nc_offer WHERE shop=? AND item=? AND buyer=?
+                            AND sku!='' AND updated>=?''',(shop,item,digest(buyer),
+                            int(nc_orders.clock(panel).timestamp())-900)).fetchone()):
+        # Keep the original q for the final remote session check.
+        draft = result('普通账号现货','重新核对档期',engine='guide')
+    elif not pending and not (dialog and re.search('续租|续费|续一个月',q)):
         draft = reply(panel, db, cfg, item, q, buyer, allow_model=cfg.get('service_model', False))
     elif (pending and pending['oid'] and not pending['accepted'] and cfg.get('service_model')
           and not YES.fullmatch(q) and not nc_sales.private(q) and not SECRET.search(q)
@@ -486,10 +609,12 @@ def handle(panel, db, cfg, yd, emit, path, candidate):
             draft = checked(draft)
         else:
             draft = reply(panel, db, cfg, item, q, buyer)
-    if draft['topic'] in ('可售库存', '购买指引', '本人租期', '邮件已提交', '发货进度'):
+    if draft['topic'] in ('可售库存', '购买指引', '本人租期', '邮件已提交', '发货进度', '普通账号现货'):
         # The platform read and optional model call may span a sale or a cancellation.
-        if draft.get('engine') == 'ai':
-            draft = stock(panel, db, cfg, item, q.casefold(), nc_orders.clock(panel), draft['topic']=='购买指引')
+        if draft.get('engine') == 'guide':
+            draft = checked(stock(panel,db,cfg,item,q,nc_orders.clock(panel),True,buyer))
+        elif draft.get('engine') == 'ai':
+            draft = stock(panel, db, cfg, item, q.casefold(), nc_orders.clock(panel), draft.get('buy',draft['topic']=='购买指引'), buyer)
             draft['engine'] = 'ai'
             draft = checked(draft)
         else:
@@ -511,7 +636,11 @@ def handle(panel, db, cfg, yd, emit, path, candidate):
         with db:
             db.execute("""UPDATE nc_service_chat SET state=?,revision=revision+1
                        WHERE shop=? AND chat=? AND revision=?""", (status, shop, chat, rev))
-            if dialog and not draft.get('keep') and db.execute('SELECT changes()').fetchone()[0]:
+            changed = db.execute('SELECT changes()').fetchone()[0]
+            if changed and draft.get('offer') and status in ('sent','manual'):
+                db.execute('INSERT OR REPLACE INTO nc_offer VALUES(?,?,?,?,?,?,?,?)',
+                    (shop,item,digest(buyer),*draft['offer'],int(nc_orders.clock(panel).timestamp()),version))
+            if dialog and not draft.get('keep') and changed:
                 db.execute('DELETE FROM nc_intent WHERE shop=? AND buyer=? AND chat=?',(shop,buyer,chat))
                 if status=='sent' and draft.get('plan'):
                     ts = int(nc_orders.clock(panel).timestamp())

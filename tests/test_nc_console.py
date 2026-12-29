@@ -240,3 +240,78 @@ class ConsoleTests(YdisksFixture, unittest.TestCase):
         self.assertEqual(plan['add'][0]['value'], 'NC·2027-01-26')
         self.assertEqual(plan['remove'], ['sku:a'])
         self.assertIn('dates_updated', self.config()['report'])
+
+    def test_pool_order(self):
+        self.add()
+        with self.a.monitor.db() as db:
+            db.execute("UPDATE servers SET renter_email='',reset_day=24 WHERE id=2")
+        self.post('save',target='p:1',process_orders='1')
+        self.activate()
+        shop = Sandbox(dict(cookie_id='shop1'), [], self.now.timestamp(), 'success')
+        shop.remote = dict(cookie_id='shop1', item_id='item1', order_id='demo-1', buyer_id='buyer',
+                           status='pending_ship', order_status='pending_ship', quantity='1', amount='72.00',
+                           created_at=self.now.isoformat())
+        self.remote.side_effect=shop.yd
+        for _ in range(2):
+            console.tick(self.a)
+        with closing(self.a.get_conn()) as db:
+            self.assertEqual([r[0] for r in db.execute('SELECT server_id FROM nc_orders')],[2])
+        self.send.assert_not_called()
+
+    def test_pool_sync_and_conflicts(self):
+        self.add()
+        self.add(rented=1)
+        with self.a.monitor.db() as db:
+            db.execute("UPDATE servers SET renter_email='',reset_day=24 WHERE id=2")
+        self.post('save',target='p:1',key='sku:k',name='日',value='1')
+        self.assertEqual(self.config()['rev'],0)
+        self.post('save',target=['p:1',self.sku],item=['ii','jj'],key=['',''],name=['',''],
+                  value=['',''],price=['72','72'])
+        self.assertEqual(self.config()['rev'],0)
+        self.post('save',target='p:1',write_stock='1')
+        self.activate()
+        self.remote.side_effect=lambda *args: dict(success=True,data=dict(
+            item_id='item1',quantity=3,multi_spec=False,skus=[]))
+        console.tick(self.a)
+        self.assertEqual(self.remote.call_args.args[-1],dict(quantity=2,expected_quantity=3))
+
+    def test_pool_sold_quote_never_reassigned(self):
+        from ydisks_bridge import digest
+        self.post('save',target='p:1',process_orders='1')
+        self.activate()
+        shop = Sandbox(dict(cookie_id='shop1'), [], self.now.timestamp(), 'success')
+        shop.remote = dict(cookie_id='shop1',item_id='item1',order_id='demo-1',buyer_id='buyer',
+            status='pending_ship',order_status='pending_ship',quantity='1',amount='72.00',
+            created_at=self.now.isoformat())
+        with self.a.monitor.db() as db:
+            db.execute('INSERT INTO nc_offer VALUES(?,?,?,?,?,?,?,?)',('shop1','item1',digest('buyer'),
+                '1/stock/0/111',7200,2,int(self.now.timestamp()),self.config()['rev']))
+        self.remote.side_effect=shop.yd
+        console.tick(self.a)
+        self.assertIn('报价已变化',str(json.loads(self.config()['report'])['notes']))
+        with self.a.monitor.db() as db:
+            db.execute('DELETE FROM nc_offer')
+        console.tick(self.a)
+        with closing(self.a.get_conn()) as db:
+            self.assertFalse(db.execute('SELECT 1 FROM nc_orders').fetchone())
+        self.send.assert_not_called()
+
+    def test_pool_later_quote_pins_order(self):
+        from ydisks_bridge import digest
+        self.add()
+        with self.a.monitor.db() as db:
+            db.execute("UPDATE servers SET renter_email='',reset_day=24 WHERE id=2")
+        self.post('save',target='p:1',process_orders='1')
+        self.activate()
+        with self.a.monitor.db() as db:
+            db.execute('INSERT INTO nc_offer VALUES(?,?,?,?,?,?,?,?)',('shop1','item1',digest('buyer'),
+                self.sku,7200,2,int(self.now.timestamp()),self.config()['rev']))
+        shop=Sandbox(dict(cookie_id='shop1'),[],self.now.timestamp(),'success')
+        shop.remote=dict(cookie_id='shop1',item_id='item1',order_id='demo-1',buyer_id='buyer',
+            status='pending_ship',order_status='pending_ship',quantity='1',amount='72.00',
+            created_at=self.now.isoformat())
+        self.remote.side_effect=shop.yd
+        console.tick(self.a)
+        with closing(self.a.get_conn()) as db:
+            self.assertEqual([r[0] for r in db.execute('SELECT server_id FROM nc_orders')],[1])
+        self.send.assert_not_called()

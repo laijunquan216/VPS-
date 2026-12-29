@@ -328,3 +328,64 @@ class ServiceTests(YdisksFixture, unittest.TestCase):
             choose.assert_called_once()
             choose.return_value = '随意承诺免费赠送服务器'
             self.assertEqual(self.preview(q, 1), service.MANUAL)
+
+    def ordinary_stock(self):
+        self.add()
+        with self.a.monitor.db() as db:
+            db.execute("UPDATE servers SET renter_email='',reset_day=24 WHERE id=2")
+        self.enable('p:1')
+
+    def test_ordinary_guidance(self):
+        self.ordinary_stock()
+        self.step()
+        self.assertIn('01-24',self.sent[-1])
+        self.assertNotIn('01-26',self.sent[-1])
+        self.assertNotIn('满流量',self.sent[-1])
+        with self.a.monitor.db() as db:
+            sample=self.now.strftime('%Y-%m-%d %H:%M:%S')
+            db.execute('UPDATE servers SET last_traffic_sync_at=?',(sample,))
+            db.execute('INSERT INTO nc_full_sample SELECT id,ip,last_traffic_sync_at FROM servers')
+        self.incoming('有没有时间长一点的？')
+        self.step()
+        self.assertIn('120T 满流量',self.sent[-1])
+        self.assertNotIn('01-26',self.sent[-1])
+        self.incoming('还是想要更长的')
+        self.step()
+        self.assertIn('01-26',self.sent[-1])
+        self.incoming('怎么拍？')
+        self.step()
+        self.assertIn('01-26',self.sent[-1])
+        self.assertIn('拍当前商品',self.sent[-1])
+        with self.a.monitor.db() as db:
+            db.execute('UPDATE servers SET period_upload_bytes=100')
+        self.assertNotIn('满流量',self.preview('有货吗？'))
+
+    def test_ordinary_multi(self):
+        self.ordinary_stock()
+        answer=self.preview('我要两台')
+        self.assertIn('01-24',answer)
+        self.assertIn('01-26',answer)
+        self.assertIn('145.00',answer)
+        self.assertIn('不够',self.preview('要3台'))
+
+    def test_pool_traffic_evidence(self):
+        self.ordinary_stock()
+        interface=dict(rxMonthlyInMiB=0,txMonthlyInMiB=0,trafficThrottled=False)
+        with patch.object(self.a,'ensure_scp_server_account_binding',return_value=({'test':1},'test')), \
+             patch.object(self.a,'scp_rest_login',return_value=('mock','test')), \
+             patch.object(self.a,'scp_rest_request',return_value={'serverLiveInfo':{'interfaces':[interface]}}):
+            def verdict():
+                self.a.refresh_server_traffic_via_scp(self.a.get_server(2))
+                with self.a.monitor.db() as db:
+                    return bool(db.execute('SELECT 1 FROM nc_full_sample WHERE sid=2').fetchone())
+            self.assertTrue(verdict())
+            del interface['rxMonthlyInMiB']
+            self.assertFalse(verdict())
+
+    def test_pool_short_reply(self):
+        self.ordinary_stock()
+        self.step()
+        self.incoming('好')
+        self.step()
+        self.assertIn('拍当前商品',self.sent[-1])
+        self.assertIn('01-24',self.sent[-1])

@@ -95,6 +95,16 @@ def day(ts):
     return 'NC·' + datetime.fromtimestamp(ts, timezone(timedelta(hours=8))).date().isoformat()
 
 
+def pool_matches(pool, sku):
+    return (pool.startswith('p:') and sku.startswith(pool[2:]+'/stock/0/')
+            and sku.split('/')[-1].isdigit() and sku.count('/')==3)
+
+
+def accepts(binding, job):
+    sku = binding['sku']
+    return (sku == job['sku'] or pool_matches(sku,job['sku'])) and binding['amount_cents']==job['cents']
+
+
 def stock_plan(item, bindings, counts, caps=None):
     """Always submit full quantities. Increases require an explicitly approved cap."""
     def target(old, sku):
@@ -150,6 +160,14 @@ class Bridge:
                     'invalid_binding')
             group[key] = b
             skus.add(b['sku'])
+        self.select_stock = None
+        self.pools = set()
+        for b in cfg['bindings']:
+            pool = b['sku']
+            if pool.startswith('p:'):
+                require(re.fullmatch(r'p:[1-9][0-9]*',pool) and not b.get('stock_key')
+                        and not any(pool_matches(pool,k) for k in skus),'invalid_pool')
+                self.pools.add(pool)
         self.calendars = {}
         for c in cfg.get('calendars', []):
             item, gid = ident(c['item_id']), c['group_id']
@@ -200,6 +218,8 @@ class Bridge:
                 digest(json.dumps(rows, sort_keys=True)) == snap['version'], 'invalid_inventory')
         counts = {r['sku']: quantity(r['quantity']) for r in rows}
         require(len(rows) == len(counts), 'duplicate_sku')
+        for pool in self.pools:
+            counts[pool] = sum(n for k,n in counts.items() if pool_matches(pool,k))
         for item, c in self.calendars.items():
             self.map_dates(item, c, rows)
         return counts
@@ -373,6 +393,8 @@ class Bridge:
         require(b is not None, 'unmapped_spec')
         require(re.fullmatch(r'[0-9]{1,8}(?:\.[0-9]{1,2})?', o['amount']) and
                 Decimal(o['amount']) * 100 == b['amount_cents'], 'price_mismatch')
+        if b['sku'] in self.pools:
+            require(not o.get('spec_name_2') and not o.get('spec_value_2'),'unmapped_spec')
         return b
 
     def chat(self, job):
@@ -481,7 +503,7 @@ class Bridge:
             return
         binding = self.binding(detail)
         require(detail['buyer_id'] == job['buyer'] and detail['item_id'] == job['item'] and
-                binding['sku'] == job['sku'] and binding['amount_cents'] == job['cents'], 'order_changed')
+                accepts(binding,job), 'order_changed')
         who = dict(order_no=num, buyer_id=job['buyer'])
         current = self.panel('status', who)['order']
         fields = dict(who, sku=job['sku'], amount_cents=job['cents'], state='confirmed',
@@ -526,8 +548,22 @@ class Bridge:
             require(self.since <= timestamp(o['created_at']) <= self.clock() + 60, 'outside_window')
             require(self.clock() - timestamp(o['created_at']) <= 1800, 'old_order')
             b = self.binding(o)
+            sku = b['sku']
+            if sku in self.pools:
+                counts = self.inventory()
+                available = sorted((k for k,n in counts.items() if n and pool_matches(sku,k)),
+                                   key=lambda k:int(k.split('/')[-1]))
+                try:
+                    require(available,'pool_empty')
+                    sku = self.select_stock(o,b,available) if self.select_stock else available[0]
+                    require(sku in available,'pool_changed')
+                except Hold:
+                    # Never attach this payment to a different slot after restocking.
+                    self.db.execute('''INSERT INTO jobs(num,buyer,item,sku,cents,result,done)
+                        VALUES(?,?,?,?,?,'blocked',1)''',(num,o['buyer_id'],o['item_id'],b['sku'],b['amount_cents']))
+                    raise
             self.db.execute('INSERT INTO jobs(num,buyer,item,sku,cents) VALUES(?,?,?,?,?)',
-                            (num, o['buyer_id'], o['item_id'], b['sku'], b['amount_cents']))
+                            (num, o['buyer_id'], o['item_id'], sku, b['amount_cents']))
             if self.enroll:
                 self.db.execute("INSERT INTO consign VALUES(?,'ready')", (num,))
             job = self.db.execute('SELECT * FROM jobs WHERE num=?', (num,)).fetchone()
@@ -547,7 +583,7 @@ class Bridge:
                     order('payment', status='review', amount_cents=job['cents'])
                 raise Hold('review_refund')
             b = self.binding(detail)
-            require(b['sku'] == job['sku'] and b['amount_cents'] == job['cents'], 'mapping_changed')
+            require(accepts(b,job), 'mapping_changed')
 
         payable(o)
         if job['result'] is None:

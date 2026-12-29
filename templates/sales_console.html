@@ -87,7 +87,7 @@
         <div class="line"><h2>商品与档期</h2>
           {% if not running %}<button type="button" id="add" class="secondary short">＋ 添加绑定</button>{% endif %}
         </div>
-        <p>按北京时间显示可售数量。选单个档期固定销售，选动态档期按分组更新预订日期。</p>
+        <p>按北京时间显示可售数量。普通账号每个型号绑定一个单规格商品，填写统一单价，优先分配最早到期现货。动态档期用于多规格预订。</p>
         <fieldset {% if running %}disabled{% endif %}>
           <div id="rows">{% for b in rows %}{{ binding(b) }}{% endfor %}</div>
           <div class="empty"><b>还没有绑定商品</b><p>可以先用示例商品运行模拟联调，无需连接店铺。</p></div>
@@ -208,12 +208,13 @@
   };
   function preview(row) {
     const source=byName('target',row).value, dynamic=source.startsWith('g:');
+    const pool=source.startsWith('p:');
     row.querySelector('[data-dates]').hidden=!dynamic;
-    row.querySelector('[data-spec]').hidden=dynamic;
+    row.querySelector('[data-spec]').hidden=dynamic||pool;
     const box=row.querySelector('.preview');
     box.replaceChildren();
     for(const entry of inventory) {
-      if(dynamic ? !entry.sku.startsWith(source.slice(2)+'/future/') : source!==entry.sku) continue;
+      if(pool ? !entry.sku.startsWith(source.slice(2)+'/stock/0/') : dynamic ? !entry.sku.startsWith(source.slice(2)+'/future/') : source!==entry.sku) continue;
       const date=new Date((entry.starts||entry.ends)*1000).toLocaleDateString('zh-CN',{timeZone:'Asia/Shanghai'});
       const chip=document.createElement('span');
       chip.textContent=(entry.starts?'起租 ':'现货至 ')+date+' · '+entry.quantity+' 台';
@@ -245,7 +246,7 @@
   rows.onchange=e=>{
     if(e.target.name!=='target') return;
     const row=e.target.closest('article');
-    if(e.target.value.startsWith('g:')) for(const key of ['key','name','value']) byName(key,row).value='';
+    if(/^[gp]:/.test(e.target.value)) for(const key of ['key','name','value']) byName(key,row).value='';
     clearUnusedCalendar();preview(row);
   };
   rows.onclick=async e=>{
