@@ -109,9 +109,22 @@ def load(panel,db,key,now):
     return data
 
 
+HISTORY_LIMIT=120
+
+
+def site_order(turns):
+    """Last explicit buyer enumeration, independent of profile insertion order."""
+    for turn in reversed(turns):
+        if turn['role']=='买家':
+            sites=list(dict.fromkeys(m[2] for m in site_mentions(turn['text'])))
+            if len(sites)>1:
+                return sites
+    return []
+
+
 def merge(a,old,messages,buyer,stamp,since,clear):
     """Only import the authenticated session after activation, never reimport a cleared turn."""
-    turns={(t['ts'],t['role'],t['text']):t for t in old if clear<t['ts']<stamp}
+    turns={(t['ts'],t['role'],t['text']):t for t in old if max(clear,stamp-7*DAY)<t['ts']<stamp}
     for msg in sorted(messages,key=lambda m:m['sent_at'],reverse=True):
         ts=msg['sent_at']
         if not max(since,clear,stamp-7*DAY)<ts<stamp or msg.get('message_type')!='text':
@@ -128,7 +141,7 @@ def merge(a,old,messages,buyer,stamp,since,clear):
         if any(t['role']==role and t['text']==text and abs(t['ts']-ts)<1200 for t in old):
             continue
         turns[ts,role,text]=dict(ts=ts,role=role,text=text)
-    return sorted(turns.values(),key=lambda t:t['ts'])[-60:]
+    return sorted(turns.values(),key=lambda t:t['ts'])[-HISTORY_LIMIT:]
 
 
 @lru_cache(maxsize=1)
@@ -204,13 +217,17 @@ def learn(turns,profile):
             mentions=site_mentions(text)
             if len(mentions)>1:
                 discussed=list(dict.fromkeys(m[2] for m in mentions))
-            ordinal=re.search(r'第([一二三四五六七八九1-9])(?:个|家|站)',text)
-            if not mentions and ordinal:
-                n=ordinal[1]
-                idx=int(n) if n.isdigit() else '零一二三四五六七八九'.index(n)
-                if idx<=len(known):
-                    mentions=[(ordinal.start(),ordinal.end(),list(known)[idx-1])]
-            if not mentions and facts.get('站点'):
+            ordinals=list(re.finditer(r'第([一二三四五六七八九1-9])(?:个|家|站)',text))
+            if not mentions and ordinals:
+                order=discussed or list(known)
+                for ordinal in ordinals:
+                    n=ordinal[1]
+                    idx=int(n) if n.isdigit() else '零一二三四五六七八九'.index(n)
+                    if idx>len(order):
+                        mentions=[]
+                        break
+                    mentions.append((ordinal.start(),ordinal.end(),order[idx-1]))
+            if not mentions and not ordinals and facts.get('站点'):
                 mentions=[(0,0,facts['站点'])]
             for i,(start,end,site) in enumerate(mentions):
                 known.setdefault(site,None)
@@ -226,6 +243,11 @@ def learn(turns,profile):
                             known[other]='未开通'
                 if end and not re.search('如果|假如|要是|以后|记得|之前|打算|准备|有没有|是不是|想开|要不要|等我|[?？吗么]',phrase):
                     tail=text[end:stop].strip('，,、 和。！! ')
+                    if len(ordinals)>1 and (re.search('会员|VIP',text+last,re.I) or re.search('说反了|说错了',text)):
+                        if tail in ('有','我有','开了','我开了'):
+                            status='已开通 VIP'
+                        elif tail in ('没','没有','我没有','没开'):
+                            status='未开通'
                     if len(mentions)>1 and tail=='没' and re.search(r'有V|开了V|会员',text,re.I):
                         status='未开通'
                     elif re.fullmatch(r'(?:我)?(?:还?没开(?:通)?|没[有开]?V|普通号|普通用户|非V|没会员)',tail,re.I):
@@ -261,7 +283,7 @@ def remember(panel,db,key,stamp,plan,draft,sent_ts):
     recent=plan['recent']+[dict(role='买家',ts=stamp,text=plan['question'])]
     if redact(draft['text'])!='（已隐藏）':
         recent.append(dict(role='卖家',ts=sent_ts,text=draft['text'][:300]))
-    put(panel,db,key,'recent',stamp,recent[-60:])
+    put(panel,db,key,'recent',stamp,recent[-HISTORY_LIMIT:])
     summary=current.get('summary',{})
     summary.pop('period_hint',None)
     if draft.get('period_hint'):

@@ -40,11 +40,11 @@ def focus(key,q,facts,previous):
         sites=list(facts.get('各站会员',{}))[-10:] or sites
     old=previous.get('topic') if previous.get('product')==key else ''
     topic=''
-    if re.search('限速面板|监控|托管|删.*(?:种|文件)|仅监|保护分类',q) or (old=='panel' and re.search('HR|种子|分类|RSS|暂停',q,re.I)):
+    if re.search('限速面板|监控|托管|删.*(?:种|文件)|仅监|保护分类|限速.*保.*种|只勾.*[Rr][Ss][Ss]',q) or (old=='panel' and re.search('HR|种子|分类|RSS|暂停|文件|做种|会停|被动|限速',q,re.I)):
         topic='panel'
     elif re.search('测速|跑分|欧洲节点|法兰克福|巴黎|speedtest|iperf',q,re.I):
         topic='bench'
-    elif re.search('站内|到账|入账|记账|上限.*倍',q):
+    elif re.search('站内|到账|入账|记账|上限.*倍|三倍|3倍|除三',q) or (old=='accounting' and re.search('咋算|怎么算',q)):
         topic='accounting'
     elif re.search(r'刷多少|上传量|刷到|刷出|保证.*[Tt]|真有\s*\d+\s*[Tt]|刷\d|每月.*上传|一个月.*上传',q):
         topic='estimate'
@@ -69,13 +69,13 @@ def evidence(panel,entries,state,q,doc):
     sites=state['sites']
     hints={'estimate':'月上传经验','accounting':'上传记账','bench':'测速资料','site':'会员 盒子 单种限速'}
     query=' '.join([q,*sites,hints.get(state['topic'],'')])
-    context=nc_knowledge.assemble(entries,key,query,sites=sites)
+    context=nc_knowledge.assemble(entries,key,query,sites=sites,limit=11000)
     references={}
     if sites:
         for name in sites:
             row=nc_sales.site_answer(name.casefold(),doc,panel.tenant_portal.SITE_NAMES)
             if row and not nc_memory.blocked(row[1]):
-                references[name]=row[1][:450]
+                references[name]=row[1][:900]
     return context,references
 
 
@@ -102,6 +102,10 @@ def supporting_answer(q,facts,entries,state,advice,rows):
     def body(name):
         e=entries.get(name,{})
         return e['body'] if e.get('enabled') and e.get('scope','') in ('',key) else ''
+    if re.search('(?:手机|网页).*(?:关掉|关机|锁屏|断网|关了)',q) and 'qB' in product['spec']:
+        return '关掉浏览器不影响服务器上的 qB 任务，只要任务还在运行就能继续传。'
+    if re.search('手机.*(?:行|能用|操作|没电脑)|没电脑',q) and 'qB' in product['spec']:
+        return '手机浏览器就能操作，下载和做种都在服务器上跑，不用一直开着电脑。'
     if re.search('盒子.*(?:干啥|做啥|干什么|干嘛|什么用|是什么)|什么是盒子',q):
         return '盒子就是远程服务器，可以全天下载和做种，不用家里的电脑一直开着。'
     if re.search('啥都不懂|啥也不懂|完全不懂',q):
@@ -148,9 +152,9 @@ def supporting_answer(q,facts,entries,state,advice,rows):
         return '上传量不能保证，种子数量、大小和热度每天都不同，下载也会占用流量。'
     if topic=='traffic' and key=='rs' and re.fullmatch('一天多少[？?]*',q):
         return '上传量每天会有波动，主要看种子数量和热度。'+product['traffic']
-    if topic=='accounting' and re.search('保证|保底',q):
+    if topic=='accounting' and re.search('保证|保底|保我',q):
         return '不能保证具体入账量，种子热度和站内统计限制都会影响结果。'
-    if topic=='accounting' and re.search('到账|入账|不一样|差|多少',q):
+    if topic=='accounting' and re.search('到账|入账|不一样|差|多少|咋算|怎么算',q):
         cap=body({'馒头':'mt_cap','憨憨':'hh_cap'}.get(facts.get('站点'),''))
         return '机器统计实际上传，站内按规则记账，不能直接换算。'+cap
     if topic=='estimate':

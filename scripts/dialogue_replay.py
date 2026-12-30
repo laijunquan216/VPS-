@@ -224,10 +224,11 @@ def main():
             parser.error('自拟题仅支持 C 组，文件上限 16 KiB')
         chains=json.loads(args.scenarios.read_text(encoding='utf-8'))
         if (not isinstance(chains,list) or not 1<=len(chains)<=12
-                or any(not isinstance(chain,list) or not 1<=len(chain)<=12 for chain in chains)
+                or any(not isinstance(chain,list) or not 1<=len(chain)<=40 for chain in chains)
+                or sum(map(len,chains))>144
                 or any(not isinstance(q,str) or not 1<=len(q.strip())<=100 or not q.isprintable()
                        or nc_memory.privacy_reason(q) for chain in chains for q in chain)):
-            parser.error('需 1 至 12 组，每组 1 至 12 句不含敏感信息的合成问题')
+            parser.error('需 1 至 12 组，合计最多 144 句，每组 1 至 40 句不含敏感信息的合成问题')
         groups=[[(q.strip(),) for q in chain] for chain in chains]
     total=sum(map(len,groups))
     limit=min(2*total,args.max_calls if args.max_calls is not None else 2*total)
@@ -320,7 +321,7 @@ def main():
         def remote(method,path,body=None):
             result = case.remote(method,path,body)
             if 'messages' in result:
-                result['messages'] += history[-60:]
+                result['messages'] += history[-nc_memory.HISTORY_LIMIT:]
             return result
         case.api.side_effect = remote
         counts = Counter()

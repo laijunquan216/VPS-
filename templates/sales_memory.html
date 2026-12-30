@@ -68,7 +68,7 @@
 <div class="answer">发送　{{ d.answer }}</div></div>{% else %}暂无诊断。需提前开启调试并成功发送回复。{% endfor %}</section>
 {% endif %}
 <section class="panel"><h2>全局记忆与调试设置</h2>
-<p>限定测试会保留最近 7 天最多 60 条筛查后的消息，以及 90 天会话摘要。调试默认关闭，开启后 24 小时自动结束，最多保留 30 组脱敏草稿和每次尝试的耗时、校验结果。敏感文本整条隐藏。本地直答没有模型草稿。关闭会清除全部调试记录。</p>
+<p>限定测试会保留最近 7 天最多 120 条筛查后的消息，以及 90 天会话摘要。调试默认关闭，开启后 24 小时自动结束，最多保留 30 组脱敏草稿和每次尝试的耗时、校验结果。敏感文本整条隐藏。本地直答没有模型草稿。关闭会清除全部调试记录。</p>
 <form method="post">{{ csrf_input() }}<div class="row">
 <label>客户偏好保留<select name="days">{% for n in [0,30,90,180,365] %}<option value="{{ n }}" {% if cfg.days==n %}selected{% endif %}>{{ n|string+' 天' if n else '关闭并清空偏好' }}</option>{% endfor %}</select></label>
 <label>模型套接字超时（秒）<input type="number" min="3" max="30" name="timeout" required value="{{ cfg.timeout }}"></label></div>

@@ -160,7 +160,7 @@
           <label class="inline"><span>生成式客服 · 限定测试<small>仅绑定一个普通账号现货商品。开启客服自动回复，关闭旧 AI 辅助、交易和库存自动化。</small></span>
             <input type="checkbox" role="switch" form="settings" name="generative" value="1" {% if cfg.get('generative') %}checked{% endif %}></label>
           <label>测试买家 ID<input form="settings" name="test_buyers" maxlength="660" value="{{ cfg.get('test_buyers',[])|join(', ') }}" placeholder="最多 10 个，以英文逗号分隔"></label>
-          <p>仅在限定测试中生效。将向所选模型发送筛查后的问题、最近最多 60 条对话、客户偏好和会话摘要、商品知识和可售摘要，可能产生费用。勿使用真实客户隐私。<a href="{{ url_for('sales_settings',tab='ai') }}">模型设置</a></p>
+          <p>仅在限定测试中生效。将向所选模型发送筛查后的问题、最近最多 120 条对话、客户偏好和会话摘要、商品知识和可售摘要，可能产生费用。勿使用真实客户隐私。<a href="{{ url_for('sales_settings',tab='ai') }}">模型设置</a></p>
         </fieldset>
         {% if not running %}
           <button form="settings" disabled id="save" class="wide">保存配置</button>

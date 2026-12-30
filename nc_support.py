@@ -355,7 +355,7 @@ def _complete(panel,prompt,payload,test,generate,timeout,standby,deadline=None,b
             params['enable_thinking'] = False
         body = json.dumps(params, ensure_ascii=False).encode()
         model_status.set("请求过长")
-        if len(body)>48000:
+        if len(body)>(96000 if generate else 48000):
             return None
         if standby and bailian(url):
             if not generate or test or not alternate or alternate==row['model']:

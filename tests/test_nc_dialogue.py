@@ -401,12 +401,12 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
         import nc_memory as memo
         self.start()
         earlier=[]
-        for i in range(70):
+        for i in range(130):
             self.incoming(f'第{i}次问候')
             earlier.append(self.msg.copy())
         self.incoming('我来了')
         turns=memo.merge(base.service,[],earlier,'u1',self.stamp,0,0)
-        self.assertEqual(len(turns),60)
+        self.assertEqual(len(turns),120)
         self.assertEqual(turns[0]['text'],'第10次问候')
         def buy(q):
             return dict(role='买家',text=q)
@@ -1639,3 +1639,78 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
         self.assertFalse(a.handoff_choice('不麻烦人工了'))
         self.assertTrue(a.handoff_choice('不麻烦人工了，还是转人工吧'))
         self.assertTrue(a.handoff_choice('麻烦人工帮一下'))
+
+    def test_v136_change_and_total(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',return_value=None):
+            self.assertIn('144 元',self.ask_trial('给我来俩'))
+            self.assertIn('一台 72 元',self.ask_trial('算了另一台朋友不要了'))
+            self.assertIn('一台 72 元',self.ask_trial('那总共多少'))
+            self.assertIn('几台',self.ask_trial('另一台不要了'))
+
+    def test_v136_site_and_policy(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',return_value=None):
+            self.ask_trial('馒头还没开会员')
+            self.ask_trial('下周再开')
+            self.assertIn('计下载',self.ask_trial('那今天下也免费么'))
+            self.assertIn('下一期',self.ask_trial('我就想问问能续不'))
+            self.assertIn('续',self.ask_trial('还没买呢'))
+            self.ask_trial('之前租过')
+            self.ask_trial('我有两台想续一台')
+            self.assertIn('不能随便续',self.ask_trial('能随便续一个么'))
+
+    def test_v136_followup_corrections(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',return_value=dict(text='只要勾选就行。')):
+            self.ask_trial('限速了能不能先保着种')
+            self.ask_trial('只勾了RSS')
+            self.assertIn('未保护',self.ask_trial('文件呢，会被动吗'))
+            self.ask_trial('设了保护分类')
+            self.assertIn('限上传',self.ask_trial('已经在做种的会停吗'))
+            self.assertIn('上限',self.ask_trial('三倍就是除三吗'))
+
+    def test_v136_site_order_and_budget(self):
+        import nc_memory as memo
+        turns=[dict(role='买家',text=t) for t in ('馒头','憨憨和馒头','第一个站呢')]
+        self.assertEqual(memo.site_order(turns),['憨憨','馒头'])
+        self.assertEqual(memo.learn(turns,{})['站点'],'憨憨')
+        turns.append(dict(role='买家',text='第一个我没开会员，第二个开了'))
+        self.assertEqual(memo.learn(turns,{})['各站会员'],{'憨憨':'未开通','馒头':'已开通 VIP'})
+        turns.append(dict(role='买家',text='说反了，第一个有，第二个没有'))
+        self.assertEqual(memo.learn(turns,{})['各站会员'],{'憨憨':'已开通 VIP','馒头':'未开通'})
+        for length in (140,300):
+            rows=[dict(role='买家',text=str(i)+'问'*length) for i in range(120)]
+            data=dict(history=rows,question='最新追问')
+            dialog.fit_history(data)
+            self.assertEqual(data['history'],rows[-len(data['history']):])
+            self.assertEqual(len(data['history'])==120,length==140)
+            self.assertGreater(len(data['history']),60)
+
+    def test_v136_writer_receives_long_session(self):
+        self.start()
+        history=[dict(role='买家',ts=self.stamp-100+i,text='之前的商品问题'+str(i)) for i in range(85)]
+        history[0]['text']='馒头和憨憨'
+        history.insert(0,dict(role='买家',ts=self.stamp-8*86400000,text='不再保留'))
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_memory.load',return_value={'recent':history}), \
+                patch('nc_support.complete',return_value=dict(text='你先说的是馒头。')) as model:
+            self.ask_trial('第一个站能刷吗')
+            data=model.call_args.args[2]
+            self.assertEqual(len(data['history']),85)
+            self.assertEqual(data['history'][0],dict(role='买家',text='馒头和憨憨'))
+            self.assertEqual(data['focus']['sites'],['馒头'])
+            self.assertEqual(data['summary']['站点顺序'],['馒头','憨憨'])
+
+    def test_v136_session_offline(self):
+        import nc_assistant as a
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',return_value=None):
+            self.assertIn('手机',self.ask_trial('我平时只用手机，家里没电脑'))
+            self.assertIn('服务器',self.ask_trial('手机关掉还在传吗'))
+            self.assertIn('手机',self.ask_trial('还记得我用啥设备吗'))
+            self.assertIn('放一边',self.ask_trial('先不谈续租'))
+            self.ask_trial('限速了能不能先保着种')
+            self.assertIn('RSS',self.ask_trial('只勾了RSS'))
+            self.assertIn('备份',self.ask_trial('文件呢，会被动吗'))
+        for private in ('我用手机号登录','手机关机，验证码发一下','我用手机，13800138000'):
+            self.assertFalse(dialog.clean_question(a,private))

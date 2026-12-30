@@ -267,7 +267,7 @@ def save(panel, kind):
         return key
 
 
-def assemble(entries, product, question, *, sites=None):
+def assemble(entries, product, question, *, sites=None, limit=6500):
     """Include only enabled, in-scope content. Examples never authorize actions."""
     item = entries.get(product, {})
     if item.get('kind') != 'product' or not item.get('enabled'):
@@ -303,7 +303,7 @@ def assemble(entries, product, question, *, sites=None):
             if score:
                 examples.append((score, bool(e['scope']), e['title'], e['body']))
     parts.extend(('参考案例 · '+title, body) for _,_,title,body in sorted(examples, reverse=True)[:3])
-    budget=6500-sum(len(k)+len(v) for k,v in parts)
+    budget=limit-sum(len(k)+len(v) for k,v in parts)
     for _,title,body in sorted(materials,key=lambda r:-r[0]):
         if budget<len(title)+50:
             break
