@@ -198,7 +198,7 @@ def clean_question(a, text):
         return False
     public=public_question(text)
     public=re.sub(r"(?<=用)手机(?=[，,。！？!?]|$)","移动设备",public)
-    public=re.sub(r"手机(?=关掉|关机|锁屏|断网|行[吗嘛么]|能用|可以用|怎么操作|能操作|端能用)","移动设备",public)
+    public=re.sub(r"手机(?=关掉|关机|锁屏|断网|行[吗嘛么]|能用|可以用|怎么操作|能操作|能控制|可以控制|端能用)","移动设备",public)
     return (not any(p.search(public) for p in
             (PRIVATE, a.SECRET, a.ESCALATE, nc_support.CREDENTIAL, nc_sales.PRIVATE))
             and not re.search(r'(?:\d[\s.\-]*){6}|[\u200b-\u200f\u202a-\u202e]', text))
@@ -479,7 +479,7 @@ def quote_request(q,previous):
     plain=re.sub(r'(?<=整)([一两二1-9])个(?=吧?$)',r'\1台',plain)
     plain=re.sub(r'(?:加一起|加一块|合起来|算下来|加起来|一共|总共)(?:得|要)?多少(?:银子|钱|块)?(?:啊|呢)?$','一共多少钱',plain)
     # A soft ending qualifies the request, not the quantity or the purchase itself.
-    soft=re.fullmatch(r'(?:老板)?(?:那|我)?(?:想|打算|准备)?(?:先)?(?:买|租|拍|来|拿|整)([一二两三四五六七八九十]|[1-9]\d?)台(?:试试看?|试一下|看看|看下|体验一下)[吧啊]?',plain)
+    soft=re.fullmatch(r'(?:老板)?(?:那|我)?(?:想|打算|准备)?(?:先)?(?:买|租|拍|来|拿|整|要)([一二两三四五六七八九十]|[1-9]\d?)台(?:试试看?|试一下|看看|看下|体验一下)[吧啊]?',plain)
     if not soft and previous.get('progress')=='quote':
         soft=re.fullmatch(r'([一二两三四五六七八九十]|[1-9]\d?)台(?:试试看?|看看|试一下)[吧啊]?',plain)
     if soft:
@@ -496,6 +496,12 @@ def quote_request(q,previous):
         if n==2:
             forms.append('两')
         plain=re.sub(r'^(?:到底|那到底)?(?:一共)?多少钱(?:你|帮我|给我)?算算[吧啊]?$', '总价',plain)
+        if re.fullmatch(r'(?:那)?(?:单价|每台|一台|1台)(?:是|要)?多少钱[呢啊]?',plain):
+            return dict(units=n,detail='unit',previous=bundle)
+        if re.fullmatch(r'回到刚才(?:那)?(?:'+'|'.join(forms)+r')台',plain):
+            return dict(units=n,detail='total',previous=bundle)
+        if plain in ('到期日分别呢','分别到哪天','分别到几号'):
+            return dict(units=n,detail='dates',previous=bundle)
         followup=re.sub(r'^(?:这|那)?(?:'+'|'.join(forms)+r')台','',plain)
         for kind,pattern in [('dates',DATES),('total',TOTAL),('buy',HOW)]:
             if re.fullmatch(pattern,followup):
@@ -560,6 +566,8 @@ def render_quote(a,panel,db,cfg,item,request):
     amount=f'{units*cents/100:.2f}'.rstrip('0').rstrip('.')
     if request['detail']=='dates':
         text=('一样，' if len(slots)==1 else '不一样，')+dates+'（北京时间）。'
+    elif request['detail']=='unit':
+        text=f'每台 {price} 元。'
     elif request['detail']=='total':
         text=f'每台 {price} 元，{units} 台一共 {amount} 元。'
     elif request['detail']=='buy':
@@ -1014,9 +1022,9 @@ def writer_plan(panel,entries,key,focus,doc,turns,combined,facts,summary,tools,t
     estimate=entries.get('rs_estimate',{})
     default_estimate=(key=='rs' and estimate.get('enabled') and estimate.get('scope','') in ('',key)
                       and estimate['body']==nc_knowledge.DEFAULTS['rs_estimate']['body'])
-    daily=(goal=='日均' and default_estimate
-           and any(t['role']=='卖家' and re.search('60.{1,3}90',t['text']) for t in turns[-8:]))
     monthly=key=='rs' and re.fullmatch(r'(?:那)?(?:一个月|每月|一月|一期)(?:大概|约)?(?:能)?(?:上传多少|多少上传|刷多少)t?[呢啊]?',nc_knowledge.normalized(combined))
+    if goal=='日均' and default_estimate:
+        data['日均参考']='按30天粗算约2–3T，取决于每日种子数量和大小，非保底。'
     if monthly:
         data['当前问题']='先答机器满周期上传经验范围和波动因素，不推算站内入账。'
     if cards:
@@ -1031,7 +1039,7 @@ def writer_plan(panel,entries,key,focus,doc,turns,combined,facts,summary,tools,t
     allow_standby=timeout>=5 and nc_support.standby_ready(panel)
     standby=False
     answer,reason=None,'超时'
-    for _ in range(2):
+    for attempt in range(2):
         start=monotonic()
         if deadline-start<0.5:
             break
@@ -1041,35 +1049,41 @@ def writer_plan(panel,entries,key,focus,doc,turns,combined,facts,summary,tools,t
             budget*=0.55
         raw=nc_support.complete(panel,WRITER+TOOLS+SALES_STYLE,data,generate=True,
                                 timeout=budget,bounded=True,standby=standby)
-        answer,reason=writer_check(raw,tools)
+        answer,reason=writer_check(raw,data["tools"])
         if answer and answer[0]=='chat':
             corrected=technical_correction(combined,focus.get('topic'),answer[1])
             compact=re.sub(r'\s+','',answer[1])
             benefit=nc_consult.benefit_check(cards,compact,combined,focus)
             target=focus.get('active_site')
-            if (target and any(name!=target for _,_,name in nc_memory.site_mentions(compact))
-                    and not nc_memory.site_mentions(combined)):
-                if target=='馒头' and re.search('限速|单种',combined):
-                    item=entries.get('mt_vip' if facts.get('会员')=='已开通 VIP' else 'mt_box',{})
-                    if (item.get('enabled') and item.get('scope','') in ('',key)
-                            and not cards.get(target,{}).get('卖家核定_speed')
-                            and not nc_memory.privacy_reason(item['body']) and len(item['body'])<=260):
-                        corrected=item['body']
-                if not corrected:
-                    answer=None
-                    reason='只回答本轮追问的'+target+'，不要切换站点'
+            number_issue=nc_consult.site_number_issue(compact,cards,focus,entries,key)
+            conflict=''
+            rescue=''
+            if target and any(name!=target for _,_,name in nc_memory.site_mentions(compact)) and not nc_memory.site_mentions(combined):
+                conflict='只回答本轮追问的'+target+'，不要切换站点。'
+            elif number_issue:
+                conflict=number_issue
             elif benefit:
-                corrected=benefit
-            elif monthly and default_estimate and (len(compact)>70 or not re.search(r'60[–—~～至到-]90[Tt]',compact)):
-                corrected='满流量一个周期大概能上传 60–90T，每天种子的数量和大小不同，会有浮动。'
-            elif preference and (len(compact)>50 or not re.search('优先.{0,4}馒头|先刷馒头|推荐.{0,3}馒头|选馒头',compact)
-                    or re.search('少占|省带宽|节省流量|三倍.{0,3}限速|免流量|不耗流量',compact)):
-                corrected=preference
+                conflict='猫站免计下载需要 VIP 和黄星同时满足，不能直接认定。保留原推荐和已知事实，只修正这一项。'
+                rescue=preference or benefit
+            elif monthly and default_estimate and not re.search(r'60[–—~～至到-]90[Tt]',compact):
+                conflict='按店内满周期机器上传经验范围回答，并说明波动，不推算站内入账。'
+                rescue=estimate['body']
+            elif preference and re.search('(?:优先|先刷|推荐|首选|选)(?:刷|用)?猫站',compact) and not re.search('不推荐|不选|别选|不优先',compact):
+                conflict='核对两站已知会员条件，根据推荐依据回答。'
+                rescue=preference
+            if conflict:
+                reason=conflict
+                if attempt and rescue:
+                    corrected=rescue
+                else:
+                    corrected=''
+                    answer=None
+                    # The original prompt and vetted material are already in data.
+                    # No lookup may be introduced while repairing public prose.
+                    data=dict(data,tools=[],previous_draft=raw["text"])
             elif re.search('VIP|会员|免下载|不计下载|Free',compact,re.I) and re.search(
                     '少占带宽|省带宽|不占带宽|不耗流量|节省机器流量|不消耗服务器流量|不扣机器流量',compact):
                 corrected='站内免计下载只影响分享率统计。实际下载仍占带宽，也会算进服务器流量。'
-            elif daily and len(compact)>45:
-                corrected='按满流量跑 30 天粗算，平均每天上传约 2–3T，看当天种子热度。'
             if answer and goal=='议价' and re.search('馒头|憨憨|猫站|计下载|单种|三倍|黑盒|白盒|做种|MB/s',answer[1],re.I):
                 corrected='同款统一价哈，没法再便宜了。'
             if answer and goal=='保证' and re.search('上传|入账|到账|测速|跑满|带宽|速度|刷流',summary.get('上次回复','')):
@@ -1077,7 +1091,7 @@ def writer_plan(panel,entries,key,focus,doc,turns,combined,facts,summary,tools,t
                     corrected='这个没法保证哈。'
             if corrected:
                 answer=('corrected',corrected)
-                reason='核对技术资料或本轮答复重点'
+                reason=conflict or '核对技术资料或本轮答复重点'
         if raw is None:
             reason=nc_support.model_status.get()
         draft=raw.get('text','') if isinstance(raw,dict) else ''
@@ -1099,6 +1113,7 @@ def writer_plan(panel,entries,key,focus,doc,turns,combined,facts,summary,tools,t
 
 
 SALES_STYLE = """
+先回答买家刚问的事。“刷哪个”先点名一个站和最重要的理由，比较另一站时保留否定和条件。“单种呢”只答当前站的单种建议，不重复会员、下载和记账规则。分开发来的“馒头有V”“猫站没”表示两站会员情况。只用站点档案中明确支持的数字和单位，不加无关技术参数。收到 correction 时只改 previous_draft 中有问题的内容，不添加交易信息。
 像卖家聊天，简单追问优先一句话，先说答案和最关键的一个理由，不用把各站规则再复述一次。复杂问题才展开。focus.active_site 是本次短问指向的站，优先于 profile 中最后提到的站。免计下载条件中的各项必须同时满足，缺一项不能推断享有，没提黄星就问有没有。买家纠正自己的会员信息时直接承接。
 按站点档案逐站匹配买家当前会员，卖家核定条款优先于旧表。未知身份不能当普通或 VIP。白盒不等于免下载，VIP 不等于免备案。三倍是上传记账上限，不是限速。免计下载不节省机器流量或带宽。Mbps 除以 8 得 MB/s，1 MiB/s 等于 1.048576 MB/s。裸 M 不推断单位，整机和单种分开判断，冲突时不给设置值。已有推荐依据时先给选择及一条理由。
 结合完整历史理解省略和指代，但只回答最新问题。已说明过的内容不用再铺垫，除非用户追问或更正。简短追问可以只回几个字。
@@ -1157,6 +1172,10 @@ def continuity(q,turns,facts,entries,key,last):
         return ''
     # A short follow-up can refer to just one of several previously discussed sites.
     mentions=nc_memory.site_mentions(q)
+    if re.fullmatch('(?:那)?关机影响吗',plain) and re.search('手机|电脑|浏览器',last):
+        return '关手机或电脑不影响，任务在服务器上跑。'
+    if re.fullmatch('(?:我)?(?:用)?手机(?:能|可以)(?:控制|操作|用)[不吗嘛么]?',plain):
+        return '可以，手机浏览器就能操作，任务在服务器上跑。'
     if re.fullmatch('(?:手机|电脑|网页|浏览器)(?:关了|关掉|关机)(?:也|还)?(?:能|会)(?:跑|下载|传|做种)吗',plain):
         return '可以，任务在服务器上跑，关掉本地设备不影响。'
     if len(mentions)==1:
@@ -1627,7 +1646,8 @@ def initial_plan(panel,db,cfg,item,q,buyer,messages,stamp,since,renewal_context=
             caution=nc_consult.rate_advice(cards,combined,focus)
             if caution:
                 return dict(local_plan('chat'),focus=focus,concerns=[],diagnostic='核对限速单位与范围',text=caution)
-        if writer and not (date_hint or uncertain_count or confirm or today or (bundle and not site_only) or RECALL.search(q)):
+        public_followup=not (commercial or fragments) and re.search('手机|电脑|关机|浏览器|托管|保护分类|保种|教程|HR',combined,re.I)
+        if writer and not (date_hint or uncertain_count or confirm or today or (bundle and not (site_only or public_followup)) or RECALL.search(q)):
             bargaining=negotiation(combined)
             if re.fullmatch(r'(?:算了|行吧?|那|好的?|嗯)?我?(?:先|再)?考虑(?:考虑|一下|下)?(?:吧|哈)?',nc_knowledge.normalized(combined)):
                 return dict(local_plan('chat'),text='好，慢慢考虑。',focus=focus,concerns=[],diagnostic='买家暂缓决定')

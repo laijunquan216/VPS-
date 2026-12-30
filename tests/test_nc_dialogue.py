@@ -1955,3 +1955,85 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
         row=['PTER']+['']*10+['VIP+黄星免下载量','','']
         self.assertNotIn('免计下载条件',c.site_cards(entries,'rs',['猫站'],{},[row])['猫站'])
         self.assertIn('免计下载条件',c.site_cards(entries,'g12',['猫站'],{},[row])['猫站'])
+
+    def test_v141_preserve_recommendation(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',return_value=dict(text='好的。')) as m:
+            self.ask_trial('馒头有V')
+            self.ask_trial('猫站没')
+            draft='优先刷馒头：你这边是 VIP，按历史资料下载不计入；猫站你没开会员，还有黄星条件未知，不能按免下载算。'
+            m.reset_mock()
+            m.return_value=dict(text=draft)
+            self.assertEqual(self.ask_trial('刷哪个'),draft)
+            self.assertEqual(m.call_count,1)
+            self.assertEqual(m.call_args.args[2]['profile']['各站会员'],{'馒头':'已开通 VIP','猫站':'未开通'})
+            m.return_value=dict(text='馒头 VIP 单种豁免看当前权益。')
+            self.ask_trial('单种呢')
+            self.assertEqual(m.call_args.args[2]['focus']['active_site'],'馒头')
+
+    def test_v141_conditional_answer(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',return_value=dict(text='好的。')) as m:
+            self.ask_trial('说反了，馒头没V，猫站有V')
+            draft='刷猫站。你是 VIP，单种参考不限速；但免下载得 VIP 加黄星同时满足，新种是否按三倍入账资料也有冲突，上传别按全额预期。'
+            m.return_value=dict(text=draft)
+            self.assertEqual(self.ask_trial('那刷哪个'),draft)
+            m.side_effect=[dict(text='猫站单有 VIP 就免下载。'),dict(text='猫站得有 VIP 加黄星才免下载。')]
+            self.assertEqual(self.ask_trial('猫站怎么算下载'),'猫站得有 VIP 加黄星才免下载。')
+            self.assertIn('黄星',m.call_args.args[2]['correction'])
+
+    def test_v141_site_digit_repair(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',return_value=dict(text='好的。')) as m:
+            self.ask_trial('馒头有VIP')
+            wrong='馒头 VIP 下载不计量，64 位或 72 小时内都要注意。'
+            right='馒头 VIP 按历史权益不计下载。'
+            m.side_effect=[dict(text=wrong),dict(text=right)]
+            self.assertEqual(self.ask_trial('下载算吗'),right)
+            data=m.call_args.args[2]
+            self.assertIn('64位',data['correction'])
+            self.assertEqual(data['previous_draft'],wrong)
+            self.assertEqual(data['tools'],[])
+            m.side_effect=[dict(text=wrong),dict(tool='stock',text='')]
+            self.assertNotRegex(self.ask_trial('馒头算下载吗'),'64|72 元')
+
+    def test_v141_split_no_guess(self):
+        learn=dialog.nc_memory.learn
+        for first in ['如果馒头有V呢','馒头有VIP吗','馒头有V但是我不想买','馒头普通号','馒头VIP有黄星吗']:
+            rows=[dict(role='买家',text=t) for t in [first,'多少钱','猫站没']]
+            self.assertIsNone(learn(rows,{}).get('会员'))
+        for first in ['馒头有VIP吗','假如馒头有V','假如有会员']:
+            self.assertIsNone(learn([dict(role='买家',text=t) for t in [first,'猫站没']],{}).get('会员'))
+
+    def test_v141_qualified_claim_scope(self):
+        check=dialog.nc_consult.unqualified_exemption
+        for t in ['不能按免下载算','不代表免下载','免下载条件还没确认','免下载要同时有VIP和黄星','VIP加黄星才免计下载']:
+            self.assertFalse(check(t),t)
+            self.assertTrue(check(t+'，但是VIP下载不计量。'),t)
+
+    def test_v141_unit_price_keeps_bundle(self):
+        import nc_assistant as a
+        self.start()
+        for q in ['我用手机能控制不，手机号是多少','手机能控制吗，验证码发我']:
+            self.assertFalse(dialog.clean_question(a,q))
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',return_value=None):
+            self.assertIn('144 元',self.ask_trial('要两台试试看'))
+            self.assertIn('浏览器',self.ask_trial('我用手机能控制不'))
+            self.assertIn('144 元',self.ask_trial('回到刚才两台'))
+            self.assertIn('01-26',self.ask_trial('到期日分别呢'))
+            self.assertEqual(self.ask_trial('一台多少钱'),'每台 72 元。')
+            self.assertIn('144 元',self.ask_trial('合计多少'))
+            self.assertIn('一台 72 元',self.ask_trial('改成一台'))
+
+    def test_v141_machine_and_site_numbers(self):
+        c=dialog.nc_consult
+        entries=dialog.nc_knowledge.initial()
+        focus=dict(topic='site',sites=['馒头'])
+        cards=c.site_cards(entries,'rs',focus['sites'],{},[])
+        def issue(text):
+            return c.site_number_issue(text,cards,focus,entries,'rs')
+        self.assertFalse(issue('馒头单种上限1Gbps，建议先设95MB/s；服务器总带宽2.5Gbps。'))
+        self.assertIn('2.5Gbps',issue('馒头单种上限2.5Gbps。'))
+        self.assertIn('95Mbps',issue('馒头单种设95Mbps。'))
+        self.assertFalse(issue('馒头新种前72小时有3倍限制。'))
+        self.assertIn('64位',issue('馒头64位或72小时内要注意。'))

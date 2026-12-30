@@ -211,10 +211,18 @@ def learn(turns,profile):
         known.setdefault(facts['站点'],facts.get('会员'))
     last=''
     discussed=[]
+    previous_buyer=''
     for t in turns:
         text=t['text']
         if t['role']=='买家':
             mentions=site_mentions(text)
+            # Only adjacent buyer statements can complete a split membership list.
+            split_level=(len(mentions)==1 and re.fullmatch(r'(?:我)?(?:也)?(?:没|没有|有)[。！! ]?',text[mentions[0][1]:])
+                         and not text[:mentions[0][0]].strip()
+                         and site_name(previous_buyer) and site_name(previous_buyer)!=mentions[0][2]
+                         and not re.search('假如|如果|以后|之前|要是|吗|么|[?？]|有没有|黄星',previous_buyer)
+                         and re.search(r'(?:有|没|开了|是)(?:VIP|V|会员)|普通号',previous_buyer,re.I))
+            previous_buyer=text
             if len(mentions)>1:
                 discussed=list(dict.fromkeys(m[2] for m in mentions))
             ordinals=list(re.finditer(r'第([一二三四五六七八九1-9])(?:个|家|站)',text))
@@ -248,7 +256,9 @@ def learn(turns,profile):
                             status='已开通 VIP'
                         elif tail in ('没','没有','我没有','没开'):
                             status='未开通'
-                    if len(mentions)>1 and tail=='没' and re.search(r'有V|开了V|会员',text,re.I):
+                    if split_level:
+                        status='未开通' if '没' in tail else '已开通 VIP'
+                    elif len(mentions)>1 and tail=='没' and re.search(r'有V|开了V|会员',text,re.I):
                         status='未开通'
                     elif re.fullmatch(r'(?:我)?(?:还?没开(?:通)?|没[有开]?V|普通号|普通用户|非V|没会员)',tail,re.I):
                         status='未开通'

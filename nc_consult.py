@@ -188,6 +188,66 @@ def benefit_answer(cards,q,focus,last):
     return '猫站按旧表要 VIP 和黄星同时满足。你有黄星吗？'
 
 
+def unqualified_exemption(part):
+    """A condition or denial qualifies only its own claim, never a later promise."""
+    for clause in re.split(r'[。；;！？!?，,]|但是|不过|然而',part):
+        for claim in re.finditer(r'免(?:计|算)?下载|不(?:计|算)(?:入)?下载|下载(?:量)?不(?:计|算|入账|扣)',clause):
+            before=clause[:claim.start()]
+            after=clause[claim.end():]
+            if re.search(r'(?:不能|不应|不可|没法|无法|不代表|不等于|不自动|不一定|不算|并非|不是|别|是否)(?:直接|当成|按|认定|说|算|就|享受|自动|能|有|可以|你|是|会){0,5}$',before):
+                continue
+            if re.match(r'(?:量)?(?:就?不算你享有|条件|资格|权益|待遇|规则|得|要|需|还要|还需|取决于|看|不成立|不满足|要看)',after):
+                continue
+            if re.search(r'黄星.{0,6}(?:才|同时满足|都满足|一起满足|缺一不可)',before):
+                continue
+            if re.search(r'(?:没|无|缺|没有)黄星.{0,4}不能$',before):
+                continue
+            return True
+    return False
+
+
+SITE_VALUE=re.compile(r'(?<![\d.])(\d+(?:\.\d+)?)\s*(位|小时|分钟|倍|Mbps|Gbps|MB/s|MiB/s)(?![a-zA-Z])')
+
+
+def site_number_issue(text,cards,focus,entries,key):
+    """Match quantities against the relevant site only, never examples or buyer claims."""
+    if focus['topic'] not in ('site','accounting') or not cards:
+        return ''
+    mentions=nc_memory.site_mentions(text)
+    if mentions:
+        segments=[(name,text[start:mentions[i+1][0] if i+1<len(mentions) else None])
+                  for i,(start,end,name) in enumerate(mentions)]
+        if len({m[2] for m in mentions})==1:
+            segments.append((mentions[0][2],text[:mentions[0][0]]))
+    elif len(focus['sites'])==1:
+        segments=[(focus['sites'][0],text)]
+    else:
+        return ''
+    for name,part in segments:
+        card=cards.get(name)
+        if not card or not SITE_VALUE.search(part):
+            continue
+        material=[v for field,v in card.items() if isinstance(v,str) and field!='买家会员']
+        single=re.match(r'^\s*(\d+(?:\.\d+)?)(?:$|[；;，,])',card.get('单种参考 MB/s',''))
+        if single:
+            material.append(single[1]+' MB/s')
+        for identifier in {'馒头':('mt_box','mt_cap','mt_vip'),'憨憨':('hh_box','hh_cap')}.get(name,()):
+            item=entries.get(identifier,{})
+            if item.get('enabled') and item.get('scope','') in ('',key):
+                material.append(item['body'])
+        supported=set(SITE_VALUE.findall(' '.join(material).replace('三倍','3倍')))
+        product=entries.get(key,{})
+        specs=SITE_VALUE.findall(product.get('spec','')+' '+product.get('traffic','')) if product.get('enabled') else []
+        for match in SITE_VALUE.finditer(part):
+            value,unit=match.groups()
+            prefix=re.split('[。；;！？!?，,]',part[:match.start()])[-1]
+            if (value,unit) in specs and re.search('整机|服务器|上下行|总带宽',prefix) and '单种' not in prefix:
+                continue
+            if (value,unit) not in supported:
+                return name+'资料未支持“'+value+unit+'”，删去这一项，保留有依据的回答。'
+    return ''
+
+
 def benefit_check(cards,text,question,focus):
     """Do not transfer a conditional exemption to every VIP or to another site."""
     cat=cards.get('猫站',{})
@@ -203,9 +263,7 @@ def benefit_check(cards,text,question,focus):
     mentions=nc_memory.site_mentions(text)
     parts=[text[end:mentions[i+1][0] if i+1<len(mentions) else None]
            for i,(_,end,name) in enumerate(mentions) if name=='猫站'] if mentions else [text]
-    if not any(re.search('免(?:计|算)?下载|不(?:计|算)(?:入)?下载|下载(?:量)?不(?:计|算|入账|扣)',part)
-               and not re.search('(?:要|需|看|确认|同时|还得|才|是否|得有).{0,10}黄星|黄星.{0,4}才',part)
-               for part in parts):
+    if not any(unqualified_exemption(part) for part in parts):
         return ''
     answer=benefit_answer(cards,question,focus,'')
     if answer:
