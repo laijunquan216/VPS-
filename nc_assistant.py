@@ -372,6 +372,23 @@ def checked(draft):
     return draft
 
 
+def support_triage(q):
+    # Local read-only advice for real incidents, preserving the manual takeover.
+    if re.search('文件不见|文件丢失|数据丢失|误删|文件没了',q):
+        tip='先暂停写入和自动清理，别重装或重新下载。告诉我缺少哪些文件和最后正常的时间。'
+    elif re.search('整台|整机|全部|都打不开|都连不上|宕机|断网',q):
+        tip='先换个网络试试，确认几个服务是否都连不上，告诉我从什么时候开始的。'
+    elif re.search('Vertex|VT|订阅',q,re.I):
+        tip='先看看 qB 能否打开。如果只有 Vertex 异常，告诉我是页面打不开还是订阅报错。'
+    elif re.search('qB|下载器',q,re.I):
+        tip='先看看 Vertex 能否打开，再区分是 qB 页面进不去，还是任务没有速度。'
+    elif '限速面板' in q:
+        tip='先看看 qB 能否打开，告诉我是限速面板进不去还是流量状态不更新。先别改托管和分类。'
+    else:
+        tip='先核对发货邮件里的地址，再换个网络试试。告诉我是整机还是单个软件异常，以及报错时间。'
+    return result('售后排查',tip+'截图请遮住账号、密码和地址，不要发种子文件或订阅链接。已转人工。',True)
+
+
 def compose(panel, db, cfg, item, question, buyer, allow_model):
     now = nc_orders.clock(panel)
     q = question.strip().casefold()
@@ -381,8 +398,8 @@ def compose(panel, db, cfg, item, question, buyer, allow_model):
         return result('问候', '你好，我是自动客服。可以问我现货、起租日期、租期或站点规则。需要卖家回复请发「转人工」。')
     if re.fullmatch(r'(谢谢|谢谢了|好的|好|收到|明白了|ok|多谢)[！!。]*', q):
         return result('确认', '好的，有问题随时联系。')
-    if re.search('售后|故障|断网|连不上|打不开|无法登录|宕机|登不上', q):
-        return result('售后排查', '请先确认使用的是最新发货邮件里的地址，并检查租期。若仍无法打开，请告诉卖家是 VT、qB 还是整个服务器异常，以及报错时间。截图请遮住密码和订阅地址。已转人工。', True)
+    if re.search('售后|故障|断网|连不上|打不开|无法登录|宕机|登不上|文件不见|文件丢失|数据丢失|误删了|文件没了',q):
+        return support_triage(q)
     if DELIVERY.search(q) and not BUY.search(q):
         if re.search(r'怎么发货|如何发货|发货方式|下单后|拍完', q):
             text = ('付款后等本会话的邮箱提示，按提示回复并二次确认。预订按档期交付。'

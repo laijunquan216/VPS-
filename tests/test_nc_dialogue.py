@@ -1486,7 +1486,10 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
             self.assertIn('01-24',self.ask_trial('现在有货吗'))
             self.assertIn('01-24',self.ask_trial('这么短啊'))
             m.return_value={'tool':'month','text':''}
-            self.assertIn('01-26',self.ask_trial('怎么不是一个月'))
+            explanation=self.ask_trial('怎么不是一个月')
+            self.assertIn('重置日',explanation)
+            self.assertNotIn('01-26',explanation)
+            self.assertIn('01-24',self.ask_trial('刚才那台还有吗'))
             m.return_value={'text':'实际用量看种子热度。'}
             self.ask_trial('我怕刷不完')
             self.assertIn('01-26',self.ask_trial('就不能给个久一点的吗'))
@@ -1769,3 +1772,64 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
         self.client.post('/sales/console',data=dict(data,action='save',rev=before,_csrf=self.token))
         self.assertEqual(self.config()['rev'],before)
         self.assertFalse(self.config()['active'])
+
+    def test_v138_focused_negotiation_and_promises(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete') as m:
+            m.return_value={'text':'馒头普通用户下 Free 也计下载。'}
+            self.ask_trial('馒头普通号')
+            m.return_value={'text':'同款统一价，馒头有三倍统计。'}
+            self.assertEqual(self.ask_trial('便宜点'),'同款统一价哈，没法再便宜了。')
+            self.assertIn('统一价',m.call_args.args[2]['本轮重点'])
+            self.assertTrue(m.call_args.args[2]['history'])
+            m.return_value={'text':'没有老客户优惠哈，同款都是统一价。'}
+            self.assertEqual(self.ask_trial('老客户优惠不'),m.return_value['text'])
+            m.return_value={'text':'上传量看种子热度和大小。'}
+            self.ask_trial('上传真有60T')
+            m.return_value={'text':'不能保证。满流量周期的上传是经验估算，实际取决于种子热度和大小。'}
+            self.assertEqual(self.ask_trial('保证不'),'这个没法保证哈。')
+        self.assertFalse(dialog.writer_check({'text':'没有老客户优惠哈，给你留好了。'},[])[0])
+
+    def test_v138_public_breakdown_and_private_files(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete') as model:
+            self.assertIn('整台服务器',self.ask_trial('坏了咋办'))
+            self.incoming('只有Vertex打不开')
+            self.step()
+            self.assertIn('qB',self.sent[-1])
+            self.assertEqual(self.chat()['state'],'manual')
+            self.incoming('在吗')
+            self.step()
+            self.assertEqual(len(self.sent),2)
+            model.assert_not_called()
+        for draft in ['把种子保持原样发我','发给我完整日志','把 .torrent 发过来']:
+            self.assertIsNone(dialog.writer_check(dict(text=draft),[])[0])
+
+    def test_v138_triage(self):
+        import nc_assistant
+        for q,term in [('qB打不开','Vertex'),('服务器断网','换个网络'),('限速面板打不开','托管'),
+                       ('文件没了','暂停写入'),('VT打不开','订阅报错')]:
+            result=nc_assistant.support_triage(q)
+            self.assertTrue(result['manual'])
+            self.assertIn(term,result['text'])
+            self.assertIn('遮住',result['text'])
+
+    def test_v138_panel_followups(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',return_value={'text':'全部都会停。'}):
+            self.ask_trial('限速面板有什么用')
+            self.assertIn('不会',self.ask_trial('只监控呢'))
+            self.assertIn('删除',self.ask_trial('那托管呢'))
+            self.assertIn('保留分类',self.ask_trial('设了保护分类'))
+            self.assertEqual(self.ask_trial('已经在做种的会停吗'),dialog.PANEL_SEEDING)
+            self.assertEqual(self.ask_trial('那下载中的呢'),dialog.PANEL_DOWNLOAD)
+
+    def test_v138_free_followup(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',return_value=None):
+            self.ask_trial('馒头没V')
+            for q in ['下Free算不','下Free也计吗']:
+                text=self.ask_trial(q)
+                self.assertIn('计下载',text)
+                self.assertNotIn('限速',text)
+                self.assertNotIn('95',text)

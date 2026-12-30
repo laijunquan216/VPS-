@@ -174,6 +174,7 @@ def main():
     parser.add_argument('--backup-model',default='',help='C 组备用线路模型，留空沿用主模型')
     parser.add_argument('--model', default='gpt-6.1-sol')
     parser.add_argument('--host', choices=['api-lb.cubence.ai','api.cubence.ai','bailian'], default='api-lb.cubence.ai')
+    parser.add_argument('--expect-silence',type=int,nargs='+',default=[],help='自拟题中应由人工接管而停答的全局轮号，从 1 开始')
     parser.add_argument('--max-calls',type=int,help='本次回放模型调用上限，包含纠错')
     suite=parser.add_mutually_exclusive_group()
     suite.add_argument('--scenarios',type=Path,help='仅 C 组，UTF-8 JSON 二维数组，每组一名模拟买家，仅限合成问题')
@@ -231,6 +232,11 @@ def main():
             parser.error('需 1 至 12 组，合计最多 144 句，每组 1 至 40 句不含敏感信息的合成问题')
         groups=[[(q.strip(),) for q in chain] for chain in chains]
     total=sum(map(len,groups))
+    silent=set(args.expect_silence)
+    if silent and (not args.scenarios or min(silent)<2 or max(silent)>total):
+        parser.error('停答轮号须为自拟题范围内的后续轮次')
+    if args.free or args.stress or args.semantic or args.round16 or args.round15=='s2':
+        silent.add(total)
     limit=min(2*total,args.max_calls if args.max_calls is not None else 2*total)
     if limit<1:
         parser.error('调用上限须为正整数')
@@ -339,17 +345,18 @@ def main():
                 case.incoming(parts[-1],**identity)
                 before=calls
                 started=monotonic()
+                sent_before=len(case.sent)
                 totals = case.step()
-                if (args.free or args.stress or args.semantic or args.round16 or args.round15=='s2') and index==total:
+                if index in silent:
                     with case.a.monitor.db() as db:
                         state=db.execute('SELECT state FROM nc_service_chat WHERE shop=? AND chat=?',
                                          ('shop1',identity['chat_id'])).fetchone()
-                    if len(case.sent)!=index-1 or not state or state['state']!='manual':
+                    if len(case.sent)!=sent_before or calls!=before or not state or state['state']!='manual':
                         raise RuntimeError('人工接管后的停答验证失败')
                     record(None,'manual')
                     print(parts[-1],'→ 已转人工，保持停答')
                     continue
-                if len(case.sent) != index:
+                if len(case.sent) != sent_before+1:
                     raise RuntimeError('模拟会话缺少回复或出现重复发送')
                 counts.update({k[9:]:v for k,v in totals.items() if k.startswith('dialogue_')})
                 diagnostic = (json.loads(case.config()['report']).get('diagnostics') or ['本地处理'])[-1]
@@ -401,7 +408,7 @@ def main():
                 case.stamp += 1
                 history.append(dict(case.msg,direction='outgoing',status='sent',
                                     sent_at=case.stamp,content=case.sent[-1]))
-        if sum(counts.values()) != total-int(args.free or args.stress or args.semantic or args.round16 or args.round15=='s2'):
+        if sum(counts.values()) != total-len(silent):
             raise RuntimeError('回复来源计数与回放轮数不一致')
         print(f"共 {total} 轮，{len(case.sent)} 条回复，AI 生成 {counts['generated']}，AI 识别后 NC 核验 {counts['facts']}，"
               f"本地处理 {counts['local']}，本地回退 {counts['fallback']}。")

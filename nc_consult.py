@@ -40,7 +40,7 @@ def focus(key,q,facts,previous):
         sites=list(facts.get('各站会员',{}))[-10:] or sites
     old=previous.get('topic') if previous.get('product')==key else ''
     topic=''
-    if re.search('限速面板|监控|托管|删.*(?:种|文件)|仅监|保护分类|限速.*保.*种|只勾.*[Rr][Ss][Ss]',q) or (old=='panel' and re.search('HR|种子|分类|RSS|暂停|文件|做种|会停|被动|限速',q,re.I)):
+    if re.search('限速面板|监控|托管|删.*(?:种|文件)|仅监|保护分类|限速.*保.*种|只勾.*[Rr][Ss][Ss]',q) or (old=='panel' and re.search('HR|种子|分类|RSS|暂停|文件|做种|会停|被动|限速|下载中的|那下载的',q,re.I)):
         topic='panel'
     elif re.search('测速|跑分|欧洲节点|法兰克福|巴黎|speedtest|iperf',q,re.I):
         topic='bench'
@@ -149,7 +149,7 @@ def supporting_answer(q,facts,entries,state,advice,rows):
     if topic=='traffic' and re.search('下载.*(?:占|扣).*流量',q) and '双向' in product['traffic']:
         return '下载也占流量，上传和下载合计。'+product['traffic']
     if topic in ('estimate','accounting','traffic') and re.fullmatch('(?:能)?保证不[？?]*',q):
-        return '上传量不能保证，种子数量、大小和热度每天都不同，下载也会占用流量。'
+        return '这个不能保证哈。'
     if topic=='traffic' and key=='rs' and re.fullmatch('一天多少[？?]*',q):
         return '上传量每天会有波动，主要看种子数量和热度。'+product['traffic']
     if topic=='accounting' and re.search('保证|保底|保我',q):
@@ -159,7 +159,9 @@ def supporting_answer(q,facts,entries,state,advice,rows):
         return '机器统计实际上传，站内按规则记账，不能直接换算。'+cap
     if topic=='estimate':
         if '一天' in q:
-            return '每天没有固定量，热门种子多的时候上传就多，不能按整月估算平均到每天。'
+            if key=='rs' and body('rs_estimate')==nc_knowledge.DEFAULTS['rs_estimate']['body']:
+                return '按满流量跑 30 天粗算，平均每天上传约 2–3T，具体看当天种子热度。'
+            return '每天没有固定量，主要看当天的种子数量和热度。'
         if re.search('保证|保底|忽悠|真能|真有|真刷|靠谱',q):
             if '保证' in q or '保底' in q:
                 return '不能保证。每天种子的数量、大小和热度都不同，站内统计还可能打折。'

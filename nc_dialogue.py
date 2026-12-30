@@ -812,6 +812,8 @@ def writer_check(raw,tools):
     if not isinstance(text,str) or len(text)>260 or (not tool and not text.strip()):
         return None,'请用简短正文或选择查询'
     norm=unicodedata.normalize('NFKC',text.strip())
+    if PRIVATE_FILE.search(norm):
+        return None,'不要索取种子、订阅或完整日志，只询问脱敏报错'
     reason=nc_memory.privacy_reason(norm)
     if reason:
         return None,reason
@@ -837,6 +839,7 @@ def commercial_reason(norm):
     public=re.sub(r'(?:不是|并非|不代表)(?:机器)?(?:当前|现在)?剩余(?:流量|量)','不代表实际余量',public)
     public=re.sub(r'(?:按|如果是)?满流量(?=的?(?:跑)?(?:一(?:个)?|整)?(?:完整)?周期|的经验)','满额度',public)
     public=public.replace('机器到期也不代表','租期结束也不代表')
+    public=re.sub(r'没有老客户优惠(?=哈|[，,。！!]|$)','统一价',public)
     public=re.sub(r'(?:想|打算)续租(?:的话)?(?=[，,]?(?:建议|可以提前|提前|到期前))','继续使用',public)
     public=re.sub(r'到期前(?=(?:几天|一周|提前|先问|问|咨询))','租期结束前',public)
     # A comparison question and an explanation of the billing cycle are
@@ -870,6 +873,59 @@ def commercial_reason(norm):
 
 
 
+# Public explanations never change inventory or give instructions to alter a tenant's files.
+PANEL_SEEDING='托管限速时，HR 受保护分类里正在做种的只限上传，保留分类会暂停。未保护的任务和文件会删除。'
+PANEL_DOWNLOAD='托管限速时，HR 受保护分类和保留分类中正在下载的任务会暂停。未保护的任务和文件会删除。'
+CYCLE_WHY=re.compile(r'(?:这台|这个|那|为啥|为什么|怎么|咋|租期){0,3}(?:不是|没有|不够|不到|不满|没满|没到)(?:整整?|满)?(?:一|1|壹)?个?月[啊呀吗呢嘛哦]*')
+BREAKDOWN=re.compile(r'(?:那|如果|万一|要是|以后|租了|买了|用了|中途|机器|服务器|盒子|软件|它|这个){0,5}(?:坏了?|出问题了?|出故障了?)(?:咋办|怎么办|怎么处理|找谁|呢)[啊呀吗]?')
+# Do not invite uploading private tracker material, even for troubleshooting.
+PRIVATE_FILE=re.compile(r'(?:种子文件|种子|\.torrent|订阅链接|订阅地址|完整日志).{0,12}(?:发我|发给我|传给我|发来|发过来)|(?:发我|发给我|传给我|发来|发过来).{0,10}(?:种子|\.torrent|订阅链接|订阅地址|完整日志)',re.I)
+
+
+def panel_answer(q):
+    if re.fullmatch('(?:那|如果)?(?:只开?|仅开?)监控(?:呢|可以吗|行吗|会停吗|会删种吗|做种会停吗)?',q):
+        return '只开监控不会暂停 RSS，也不会动 qB 任务或文件。'
+    if re.fullmatch('(?:那|换成|改成)?(?:开|开启)?托管呢',q):
+        return '托管在触发限速时会暂停勾选的 RSS，并删除未保护的 qB 任务和文件。开启前先核对保护分类。'
+    if re.fullmatch('(?:我|已经|我已经)?(?:设了|设置了|加了)保护分类',q):
+        return '核对一下是哪类保护。托管限速时，保留分类会暂停，HR 受保护分类才会让做种继续、限制上传。'
+    if re.search('只开监控|仅监控|只监控|没开托管|不开托管',q):
+        return ''
+    if re.search('(?:做种|保种).{0,12}(?:停|继续|会怎样)|会停.*做种',q):
+        return PANEL_SEEDING
+    if re.fullmatch('(?:那|那么)?(?:hr分类里)?(?:还在|正在)?下载中?的(?:呢|怎么办|会停吗|咋办)',q):
+        return PANEL_DOWNLOAD
+    return ''
+
+
+def sales_focus(question,summary):
+    """Use recent explanations as context, never as evidence for current stock."""
+    q=nc_knowledge.normalized(question)
+    if negotiation(question) and not re.search('单种|限速|下载|站点|会员|刷多少|带宽|教程',q):
+        return '议价'
+    if re.fullmatch('(?:能|可以|真能)?(?:保证|保底|包)(?:吗|不|么|嘛|吧|啊)?',q):
+        return '保证'
+    if re.fullmatch('(?:那|实际|站里|站内|能)*(?:到账|入账)(?:多少|呢|多少算|怎么算)?',q):
+        return '入账'
+    if re.search('刷哪个|哪个.*(?:划算|合适|优先)',q):
+        return '选择'
+    if re.search('我不信|别忽悠|真的假的|靠谱吗',q):
+        return '质疑'
+    if re.fullmatch('(?:那)?(?:一天|每天)(?:大概)?(?:能)?(?:传|上传|刷)?多少t?[呢啊]?',q) and re.search('上传|周期',summary.get('上次回复','')):
+        return '日均'
+    return ''
+
+
+FOCUS_HINTS={
+    '议价':'只说本店统一价。对比别人报价时可提醒看剩余流量和使用时间。别带入上次的站规或参数。',
+    '保证':'只回答能否保证，接住上轮提到的对象，不重报估算数字。效果不能保证。',
+    '入账':'区别机器上传和站内入账。已知站点则只说影响入账的关键条件，未知时问刷哪个站，不重报机器上传范围。',
+    '选择':'根据已知会员情况，先明确推荐一个，再说最重要的理由。黑白盒按站点分别判断。',
+    '质疑':'用一个具体依据回应疑问，不要重复整段免责声明。若缺少站点信息且影响判断，问站名。',
+    '日均':'若问日均上传，只说粗略日均和波动因素，不重复月上传范围。'
+}
+
+
 def technical_correction(question,topic,text):
     """Correct known, consequential misconceptions without replacing ordinary chat."""
     compact=re.sub(r'\s+','',text)
@@ -890,8 +946,6 @@ def technical_correction(question,topic,text):
             if '文件' in question:
                 return '只监控不会碰文件。托管触发限速时，未保护的 qB 任务连同文件会删除，重要文件先备份并设好保护分类。'
             return '仅监控不会动文件。开启托管后，限速时会暂停勾选的 RSS，还会删除 qB 未保护的任务和文件。'
-        if re.search('做种.*停|会停.*做种',question) and not all(k in compact for k in ('HR','保留分类','限上传','暂停')):
-            return '托管限速时，HR 受保护分类里正在做种的只限上传，保留分类会暂停。未保护的任务和文件会删除。'
         if re.search('未保护|未受保护|没有保护|没加保护',compact) and re.search(
                 '文件不会被?删|不会删(?:除)?文件|只会暂停|只暂停',compact) and not re.search('文件会被?删|文件.{0,2}清掉',compact):
             return '仅监控不会删种。开启托管后，限速时未受保护的 qB 任务和文件会被删除，先核对保护分类。'
@@ -923,6 +977,7 @@ def fit_history(data):
 def writer_plan(panel,entries,key,focus,doc,turns,combined,facts,summary,tools,timeout):
     state=dict(focus)
     state['sites']=list(dict.fromkeys(focus['sites']+list(facts.get('各站会员',{}))))[:6]
+    goal=sales_focus(combined,summary)
     context,refs=nc_consult.evidence(panel,entries,state,combined,doc)
     if len(nc_consult.families(combined))==2 or re.search('哪个|哪款|区别|对比|怎么选',combined):
         for other in entries.values():
@@ -932,6 +987,8 @@ def writer_plan(panel,entries,key,focus,doc,turns,combined,facts,summary,tools,t
     data=model_context(dict(question=combined,history=turns[:],profile=facts,context=context,
                             subject=entries[key]['title'],focus=focus,site_references=refs,
                             summary=summary,tools=tools))
+    if goal:
+        data['本轮重点']=FOCUS_HINTS[goal]
     fit_history(data)
     attempts=[]
     deadline=monotonic()+timeout
@@ -951,9 +1008,14 @@ def writer_plan(panel,entries,key,focus,doc,turns,combined,facts,summary,tools,t
         answer,reason=writer_check(raw,tools)
         if answer and answer[0]=='chat':
             corrected=technical_correction(combined,focus.get('topic'),answer[1])
+            if goal=='议价' and re.search('馒头|憨憨|猫站|计下载|单种|三倍|黑盒|白盒|做种|MB/s',answer[1],re.I):
+                corrected='同款统一价哈，没法再便宜了。'
+            if goal=='保证' and re.search('上传|入账|到账|测速|跑满|带宽|速度|刷流',summary.get('上次回复','')):
+                if len(answer[1])>28 or not re.search('不保证|不能保证|没法保证|不能保底|不保底|无法保证',answer[1]):
+                    corrected='这个没法保证哈。'
             if corrected:
                 answer=('corrected',corrected)
-                reason='核对技术资料'
+                reason='核对技术资料或本轮答复重点'
         if raw is None:
             reason=nc_support.model_status.get()
         draft=raw.get('text','') if isinstance(raw,dict) else ''
@@ -975,11 +1037,12 @@ def writer_plan(panel,entries,key,focus,doc,turns,combined,facts,summary,tools,t
 
 
 SALES_STYLE = """
-先回答买家这次问的事，前文用来理解省略和指代。换话题后不复述上个问题的注意事项。
+结合完整历史理解省略和指代，但只回答最新问题。已说明过的内容不用再铺垫，除非用户追问或更正。简短追问可以只回几个字。
+故障先分清整机、网络还是单个软件，只要脱敏的错误文字和发生时间。不要索取种子文件、账号、链接、订阅或完整日志，不承诺已修复。
 新手先用白话解释，再给一个能直接做的步骤。不要每次重复教程、免责声明、推销和反问。
 用买家听得懂的话讲事实，不说“不好编给你”“按店内历史资料”。没有实际案例时说明估算依据，不虚构租客或保证效果。不同站分别对应会员等级、黑白盒、Free 下载计量和单种限速，明确区分建议设置值和硬上限，资料冲突只提示具体不确定项。不要把租客推给上游。
 
-像熟悉商品的闲鱼卖家一样回答。先接买家最后一句，能一句说清就停，通常 30 到 60 字。质疑效果时说明估算依据和主要变量，不重复整段参数。买家问选哪款就先推荐并给一个理由，问能刷不就承接刚才的站点和会员状态。上轮提过资料时效、本轮没换站点或规则时，不必重复相同提醒。历史或冲突资料别说成现行保证。先给结论，通常一两句。不要每轮重复历史资料、备案、免责声明和整套参数，但有争议的资料保留必要限定。别主动报多个日期。
+像熟悉商品的闲鱼卖家一样回答。先接买家最后一句，能一句说清就停，长度随问题而定。质疑效果时说明估算依据和主要变量，不重复整段参数。买家问选哪款就先推荐并给一个理由，问能刷不就承接刚才的站点和会员状态。上轮提过资料时效、本轮没换站点或规则时，不必重复相同提醒。历史或冲突资料别说成现行保证。先给结论，通常一两句。不要每轮重复历史资料、备案、免责声明和整套参数，但有争议的资料保留必要限定。别主动报多个日期。
 议价、别人卖得便宜、送几天都属于协商，不是查库存。同款统一价，不跟价、不送天数。别把对方的报价当本店价格。比如“别人60”可以答“也看看那台剩多少流量、能用到哪天，我这边同款统一价哈”。只回答这个顾虑，不重复推销。
 讲新手用法直接说用浏览器打开预装工具，发货后有教程。不要提登录凭据。数据安全只解释备份、保种和删种风险。上传估算用满额度周期的条件表达，不代表当前机器余量。"""
 
@@ -1030,9 +1093,15 @@ def continuity(q,turns,facts,entries,key,last):
         return ''
     # A short follow-up can refer to just one of several previously discussed sites.
     mentions=nc_memory.site_mentions(q)
+    if re.fullmatch('(?:手机|电脑|网页|浏览器)(?:关了|关掉|关机)(?:也|还)?(?:能|会)(?:跑|下载|传|做种)吗',plain):
+        return '可以，任务在服务器上跑，关掉本地设备不影响。'
     if len(mentions)==1:
         start,end,name=mentions[0]
         rest=nc_knowledge.normalized(q[:start]+'站点'+q[end:])
+        if re.fullmatch('(?:我)?主要站点',rest) and not facts.get('会员'):
+            return f'你在{name}开会员了吗？'
+        if re.fullmatch('(?:反过来|说反了)站点有v',rest) and facts.get('各站会员',{}).get(name)=='已开通 VIP':
+            return f'好，{name}按 VIP 来看。另一个站现在有会员吗？'
         if re.fullmatch(r'(?:那|我|那我)?(?:只|就|单独|光|主要)?(?:想)?(?:刷|跑|用)站点(?:的话)?(?:呢|咋样|怎么样|行吗|行不|可以吗|可以不)?',rest):
             return consultation(name+'能刷吗',facts,last,entries,key)
     if len(nc_consult.families(q))==2 and re.search('选哪|推荐|哪个好',plain):
@@ -1239,7 +1308,7 @@ def initial_plan(panel,db,cfg,item,q,buyer,messages,stamp,since,renewal_context=
     today=bool(re.fullmatch('今天(?:租|拍|买)(?:能|可以)?(?:用)?到(?:哪天|几号)[？?]*',q))
     download_today=re.fullmatch('(?:那|那我|我)?(?:今天|明天|后天)(?:下载|下)(?:种子|free种?)?(?:也|还)?(?:免费|算下载|计下载|扣下载)(?:吗|么|嘛|不)?',plain)
     if (not clean_question(a,q) or (a.POOL_DATE.search(q) and not download_today and not confirm and not today and not day and not short and not postpone and not date_hint)
-            or a.DELIVERY.search(q) or re.search('故障|断网|连不上|打不开|无法登录|宕机|登不上|预[订定]|我要了',q)):
+            or a.DELIVERY.search(q) or re.search('故障|断网|连不上|打不开|无法登录|宕机|登不上|文件不见|文件丢失|数据丢失|误删了|文件没了|预[订定]|我要了',q)):
         return None
     bound = a.listings(cfg,item)
     try:
@@ -1307,19 +1376,33 @@ def initial_plan(panel,db,cfg,item,q,buyer,messages,stamp,since,renewal_context=
         profile=entries[key]
         focus=nc_consult.focus(key,combined,facts,old_focus)
         focus['listing']=bound_key
+        if writer and not fragments:
+            if focus['topic']=='panel' and not commercial:
+                policy=panel_answer(plain)
+                if policy:
+                    return dict(local_plan('chat'),focus=focus,concerns=[],diagnostic='核对限速托管分类',text=policy)
+            if not cross and '重置日' in profile['price'] and CYCLE_WHY.fullmatch(plain):
+                return dict(local_plan('chat'),focus=focus,diagnostic='解释当前租期，不切换档期',
+                            text='租期算到这台机器的下次流量重置日，每台重置日期不一样，所以不是从下单当天算整月。')
+            if BREAKDOWN.fullmatch(plain):
+                return dict(local_plan('chat'),focus=focus,concerns=[],diagnostic='售后初步排查',
+                            text='是整台服务器连不上，还是只有某个软件打不开？告诉我报错文字和发生时间就行，别发私人信息或种子文件。')
         order=nc_memory.site_order(turns)
         if order:
             summary['站点顺序']=order
             if not nc_memory.site_mentions(q) and re.search('第[一二三四五六七八九1-9](?:个|家|站)',q) and facts.get('站点') in order:
                 focus.update(sites=[facts['站点']],topic='site')
-        if download_today and not fragments and writer:
+        if (download_today or re.fullmatch('(?:那)?下free种?也?(?:计|算|扣)(?:下载)?(?:吗|不|么)',plain)) and not fragments and writer:
             focus['topic']='site'
             if not facts.get('站点'):
                 return dict(local_plan('chat'),text='你问的是哪个站的下载统计？',focus=focus)
             if facts['站点']=='馒头' and facts.get('会员')=='未开通':
                 box=entries.get('mt_box',{})
                 if box.get('enabled') and box.get('scope','') in ('',key) and not nc_memory.blocked(box['body']) and len(box['body'])<=260:
-                    return dict(local_plan('chat'),text=box['body'],focus=focus,diagnostic='核对普通会员下载规则')
+                    text=box['body']
+                    if not download_today and text==nc_knowledge.DEFAULTS['mt_box']['body']:
+                        text='算的，馒头普通用户用这台下 Free 种也计下载。'
+                    return dict(local_plan('chat'),text=text,focus=focus,diagnostic='核对普通会员下载规则')
 
         if writer and not cross and not fragments:
             follow=previous.get('progress')=='two_periods' and (
@@ -1453,7 +1536,8 @@ def initial_plan(panel,db,cfg,item,q,buyer,messages,stamp,since,renewal_context=
             if re.fullmatch(r'(?:算了|行吧?|那|好的?|嗯)?我?(?:先|再)?考虑(?:考虑|一下|下)?(?:吧|哈)?',nc_knowledge.normalized(combined)):
                 return dict(local_plan('chat'),text='好，慢慢考虑。',focus=focus,concerns=[],diagnostic='买家暂缓决定')
             tutorial=re.fullmatch(r'(?:对了)?(?:有(?:没有)?)?(?:图文|使用)?教程(?:有没有|有吗|吗|么)?',nc_knowledge.normalized(q))
-            tools=[] if cross or comparing or bargaining or tutorial else ['stock','longer','month','buy']
+            advice=sales_focus(combined,summary) in ('保证','质疑','入账','日均')
+            tools=[] if cross or comparing or bargaining or tutorial or advice else ['stock','longer','month','buy']
             if cross:
                 summary.pop('上次咨询的截止时间（须复查）',None)
             if requested_day and tools and not re.search('长|久|晚|满月|其他|换|别的',combined):
@@ -1480,6 +1564,8 @@ def initial_plan(panel,db,cfg,item,q,buyer,messages,stamp,since,renewal_context=
             if bargaining or tutorial:
                 if tutorial:
                     text=TUTORIAL
+                elif '老客户' in combined:
+                    text='老客户也是同款统一价哈。'
                 elif '送' in combined:
                     text='租期按机器重置时间算，没法额外送天数哈。'
                 elif re.search('别人|隔壁|人家|他家|别家',combined):
