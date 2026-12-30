@@ -1219,7 +1219,7 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
             model.side_effect=None
             model.return_value=dict(tool='stock')
             self.assertNotIn('72 元',self.ask_trial('G12限速咋回事'))
-            self.assertEqual(model.call_args.args[2]['tools'],[])
+            self.assertEqual(model.call_args.args[2]['tools'],list(dialog.PUBLIC_READS))
 
     def test_v129_multiple_sites_and_correction(self):
         self.start()
@@ -1237,7 +1237,7 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
         with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete') as model:
             model.return_value=dict(text='RS 按月算流量，G12 看滚动 24 小时。')
             self.assertEqual(self.ask_trial('RS和G12哪个好'),model.return_value['text'])
-            self.assertEqual(model.call_args.args[2]['tools'],[])
+            self.assertEqual(model.call_args.args[2]['tools'],dialog.read_tools(False,'u1'))
             self.assertIn('512 GB',str(model.call_args.args[2]['context']))
             self.ask_trial('要26号的')
             model.return_value=dict(tool='stock')
@@ -1254,7 +1254,7 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
                 reply=self.ask_trial(q)
                 self.assertIn('统一',reply)
                 self.assertNotIn('01-24',reply)
-                self.assertEqual(model.call_args.args[2]['tools'],[])
+                self.assertEqual(model.call_args.args[2]['tools'],dialog.read_tools(False,'u1'))
             for q,answer in [
                 ('一个月真刷60T？','满流量一个周期估计能传 60–90T，种子热度会影响结果。'),
                 ('到账多少','机器上传估算，不是站内到账保证。'),
@@ -2119,7 +2119,7 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
                            ('你这72贵在哪','可以对比一下带宽、流量，我们还有预装环境和教程。')]:
                 model.return_value=dict(text=text)
                 self.assertEqual(self.ask_trial(q),text)
-                self.assertEqual(model.call_args.args[2]['tools'],[])
+                self.assertEqual(model.call_args.args[2]['tools'],dialog.read_tools(False,'u1'))
             self.assertIn('144 元',self.ask_trial('两台总价多少'))
             model.return_value=dict(tool='estimate_total')
             self.assertIn('不够',self.ask_trial('凑齐三台一块儿得花多少银子'))
@@ -2144,3 +2144,133 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
         for text in ['不是每天保底','不是实测保证','单次测速不代表机器的保底速度','不享受优惠']:
             self.assertFalse(dialog.commercial_reason(text),text)
             self.assertTrue(dialog.commercial_reason(text+'，我保证到账。'))
+
+    def test_v144_changes_replace_selection_not_trials(self):
+        import nc_assistant as a
+        self.start()
+        def saved():
+            with self.a.monitor.db() as db:
+                return dialog.nc_memory.load(self.a,db,('shop1',a.digest('u1'),'item1'),self.stamp)['summary']
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',return_value=dict(tool='estimate_total')) as m:
+            self.assertIn('72 元',self.ask_trial('一台啥价'))
+            self.assertIn('144 元',self.ask_trial('改两台'))
+            old=saved()['bundle']
+            self.assertIn('72 元',self.ask_trial('假如改回一台呢'))
+            self.assertEqual(saved()['bundle'],old)
+            self.assertIn('01-24',self.ask_trial('又改回一台'))
+            self.assertNotIn('bundle',saved())
+            slot=saved()['slot']
+            for q in ('如果两台呢','两台多少钱','两台一共多少'):
+                self.assertIn('144 元',self.ask_trial(q))
+                self.assertEqual(slot,saved()['slot'])
+            self.assertIn('72 元',self.ask_trial('总价再说下'))
+            self.assertIn('72 元',self.ask_trial('我只是问问续租价格'))
+            self.assertIn('统一',self.ask_trial('续租打折不'))
+            self.assertIn('72 元',self.ask_trial('最低多少'))
+            self.assertIn('01-24',self.ask_trial('行就一台'))
+            self.assertIn('请勿下单',self.ask_trial('咋付款'))
+            m.assert_not_called()
+        with self.a.monitor.db() as db:
+            for t in ('nc_orders','nc_purchase_prompt','nc_purchase_hold','nc_intent','nc_renewals'):
+                self.assertFalse(db.execute('SELECT 1 FROM '+t).fetchone(),t)
+
+    def test_v144_consistent_tools_and_verified_price(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete') as m:
+            self.ask_trial('来两台')
+            for q,tool,expected in [('你这配置呢','spec','320'),('这个量咋算','traffic','120'),
+                                    ('能抹个零不','discount','统一'),('后面想继续用呢','renew_policy','续'),
+                                    ('要付几个银子来着','current_total','144 元'),
+                                    ('看下我选的','previous','01-26'),('馒头有什么限制','site_rules','馒头')]:
+                m.return_value=dict(tool=tool)
+                self.assertIn(expected,self.ask_trial(q),q)
+                payload=m.call_args.args[2]
+                self.assertEqual(payload['tools'],dialog.read_tools(False,'u1'))
+                self.assertEqual(payload['summary']['此前报价台数（未锁定）'],2)
+            m.return_value=dict(tool='estimate_total',text='合计1元')
+            result=self.ask_trial('那如果凑够两台要几个银子')
+            self.assertIn('144 元',result)
+            self.assertNotIn('1元',result)
+            self.assertIn('144 元',self.ask_trial('总价再说下'))
+
+    def test_v144_recheck_after_sold_and_expired(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',return_value=None):
+            self.assertIn('01-24',self.ask_trial('行就一台'))
+            with self.a.monitor.db() as db:
+                db.execute('UPDATE servers SET reset_day=26 WHERE reset_day=24')
+            reply=self.ask_trial('总价再说下')
+            self.assertIn('变化',reply)
+            self.assertNotIn('01-26',reply)
+            self.assertIn('144 元',self.ask_trial('改两台'))
+            self.now+=base.timedelta(seconds=901)
+            self.stamp=int(self.now.timestamp()*1000)
+            self.assertNotIn('144 元',self.ask_trial('总价再说下'))
+
+    def test_v144_lease_tool_scope(self):
+        import nc_renewal
+        self.action('save',**self.form)
+        sid=self.add(rented=1)
+        with self.a.monitor.db() as db:
+            db.execute("UPDATE servers SET renter_name='old' WHERE id=?",(sid,))
+            row=list(nc_renewal.tenants(self.a,db,'shop1',self.now))[-1]
+        self.client.post('/sales/tenants',data=dict(sid=str(sid),buyer='u2',verified='1',check=row['check'],_csrf=self.token))
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',return_value=dict(tool='lease_info')) as m:
+            answer=self.ask_trial('手头一台还想接着用')
+            self.assertIn('绑定',answer)
+            self.assertNotIn('01-26',answer)
+            self.assertNotIn('u2',str(m.call_args.args[2]))
+        self.assertNotIn('lease_info',dialog.read_tools(False,None))
+        for tool in ['pay','ship','reserve','change','cancel','renew','transfer']:
+            self.assertIsNone(dialog.writer_check(dict(tool=tool),dialog.read_tools(False,'u1'))[0])
+        for field in ('buyer','sku','units','price','shop','item'):
+            self.assertIsNone(dialog.writer_check({'tool':'lease_info',field:'u2'},dialog.read_tools(False,'u1'))[0])
+
+    def test_v144_calculations_and_topic(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',return_value=None) as m:
+            self.assertIn('4.44 天',self.ask_trial('120T满速跑多久'))
+            answer=self.ask_trial('限速80一天上传多少')
+            self.assertIn('6.912 TB',answer)
+            self.assertIn('864 GB',answer)
+            self.assertIn('6.912 TB',self.ask_trial('换成80 MB/s一天能传多少'))
+            self.assertNotIn('864 GB',self.ask_trial('80 MB/s 一天能传多少'))
+            m.assert_not_called()
+        self.assertFalse(dialog.nc_consult.transfer_answer('120T满速跑多久',dialog.nc_knowledge.DEFAULTS['g12']))
+        text='记得，你想接着问哪一块？'
+        self.assertEqual(dialog.writer_check(dict(text=text,tool=None),[])[0],('chat',text))
+        for add in ['一块钱','一台10块','我给你打折','已帮你锁定','看 bad.example']:
+            self.assertIsNone(dialog.writer_check(dict(text=text+add),[])[0],add)
+
+    def test_v144_short_confirmation_after_trial(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',return_value=None):
+            self.assertIn('144 元',self.ask_trial('来两台'))
+            self.assertIn('72 元',self.ask_trial('如果一台可以吗'))
+            self.assertIn('几台',self.ask_trial('好'))
+            self.assertIn('144 元',self.ask_trial('总价再说下'))
+            self.assertIn('01-24',self.ask_trial('不要两台了，改回一台'))
+            self.assertIn('72 元',self.ask_trial('确认'))
+            self.assertIn('请勿下单',self.ask_trial('怎么付款'))
+        with self.a.monitor.db() as db:
+            for table in ('nc_purchase_hold','nc_purchase_prompt','nc_orders'):
+                self.assertFalse(db.execute('SELECT 1 FROM '+table).fetchone())
+
+    def test_v144_lease_diagnostics_do_not_expose_tenant(self):
+        import nc_assistant as a
+        self.start()
+        with self.a.monitor.db() as db:
+            db.execute('UPDATE nc_memo_config SET debug_until=?',(self.stamp+60000,))
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',return_value=dict(tool='lease_info')):
+            self.ask_trial('要两台')
+            self.assertIn('绑定',self.ask_trial('手头一台还想接着用'))
+        with self.a.monitor.db() as db:
+            memory=dialog.nc_memory.load(self.a,db,('shop1',a.digest('u1'),'item1'),self.stamp)
+            trace=memory['debug'][-1]
+            self.assertEqual(trace['answer'],'（已隐藏）')
+            self.assertEqual(trace['drafts'][0]['intent'],'lease_info')
+            self.assertEqual(memory['summary']['bundle']['units'],2)
+            self.assertNotIn('手头一台',str(memory))
+        msg=dict(direction='outgoing',status='sent',sent_at=99,message_type='text',content='原机到 2027-01-24 01:00（北京时间），续一期 72 元。')
+        self.assertEqual(dialog.nc_memory.merge(a,[],[msg],'u1',100,0,0),[])

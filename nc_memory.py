@@ -137,6 +137,8 @@ def merge(a,old,messages,buyer,stamp,since,clear):
         text=msg.get('content')
         if not isinstance(text,str) or not a.nc_dialogue.clean_question(a,text):
             continue
+        if not incoming and text.startswith('原机到 '):
+            continue  # Do not re-import a private lease lookup from remote history.
         role='买家' if incoming else '卖家'
         if any(t['role']==role and t['text']==text and abs(t['ts']-ts)<1200 for t in old):
             continue
@@ -299,13 +301,24 @@ def remember(panel,db,key,stamp,plan,draft,sent_ts):
         return
     if plan['intent']=='lease_info':
         # Never save the private lease answer for the next model request.
-        put(panel,db,key,'summary',stamp,dict(topic='续租咨询',progress='lease_info'))
+        prior=current.get('summary',{}) if plan.get('preserve_selection') else {}
+        put(panel,db,key,'summary',stamp,dict(prior,topic='续租咨询',progress='lease_info'))
+        if plan.get('attempts') and settings(db)['debug_until']>stamp:
+            # Account for the model call without persisting either side of a private lookup.
+            attempts=[dict(d,text='（已隐藏）') for d in plan['attempts']]
+            log_debug(panel,db,key,stamp,current,plan,draft,attempts,'（已隐藏）','（已隐藏）')
         return
     recent=plan['recent']+[dict(role='买家',ts=stamp,text=plan['question'])]
     if redact(draft['text'])!='（已隐藏）':
         recent.append(dict(role='卖家',ts=sent_ts,text=draft['text'][:300]))
     put(panel,db,key,'recent',stamp,recent[-HISTORY_LIMIT:])
     summary=current.get('summary',{})
+    summary.pop('trial_units',None)
+    if plan['intent']=='estimate_total' and not plan['quote'].get('previous'):
+        # A bare yes must not accept a what-if or silently revive another quantity.
+        selected=summary.get('bundle',{}).get('units',1 if summary.get('slot') else 0)
+        if plan['quote']['units']!=selected:
+            summary['trial_units']=plan['quote']['units']
     summary.pop('period_hint',None)
     if draft.get('period_hint'):
         summary['period_hint']=draft['period_hint']
@@ -329,10 +342,15 @@ def remember(panel,db,key,stamp,plan,draft,sent_ts):
     if settings(db)['days'] and plan['facts']!=current.get('profile',{}) and 'manual' not in current.get('profile',{}):
         put(panel,db,key,'profile',stamp,plan['facts'])
     if settings(db)['debug_until']>stamp:
-        traces=current.get('debug',[])
-        traces.append(dict(ts=stamp,question=redact(plan['question']),intent=plan['intent'],focus=plan.get('focus',{}),drafts=plan.get('attempts',[]),
-                           answer=redact(draft['text']),source=draft['engine'],status=plan.get('diagnostic','')))
-        put(panel,db,key,'debug',stamp,[x for x in traces if x['ts']>stamp-DAY][-30:])
+        log_debug(panel,db,key,stamp,current,plan,draft,plan.get('attempts',[]),
+                  redact(plan['question']),redact(draft['text']))
+
+
+def log_debug(panel,db,key,stamp,current,plan,draft,attempts,question,answer):
+    traces=current.get('debug',[])
+    traces.append(dict(ts=stamp,question=question,intent=plan['intent'],focus=plan.get('focus',{}),drafts=attempts,
+                       answer=answer,source=draft['engine'],status=plan.get('diagnostic','')))
+    put(panel,db,key,'debug',stamp,[x for x in traces if x['ts']>stamp-DAY][-30:])
 
 
 def install(panel):

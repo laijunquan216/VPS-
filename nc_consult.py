@@ -77,6 +77,27 @@ BARE_RATE=re.compile(r'\d+(?:\.\d+)?\s*[MG](?![a-zA-Z])',re.I)
 UNIT_NOTE='Mbps 是兆比特每秒，MB/s 是十进制兆字节每秒，MiB/s 是二进制兆字节每秒。只换算明确的单位。'
 
 
+def transfer_answer(question,profile):
+    """Decimal theoretical throughput. Do not infer an unlabelled rate or a live quota."""
+    q=re.sub(r'[\s，,?？。]','',unicodedata.normalize('NFKC',question))
+    if re.fullmatch(r'(?:那|这款|这台)?(?:120[Tt][Bb]?)?满速(?:能|可以)?(?:跑|用|刷)(?:多久|几天|多长时间)(?:用完|跑完|刷完)?[呀呢啊]?',q):
+        rs=nc_knowledge.DEFAULTS['rs']
+        if all(profile.get(k)==rs[k] for k in ('title','spec','traffic')):
+            days=120e12/(2.5*RATE_FACTORS['Gbps']*86400)
+            return f'按上下行合计持续跑满 2.5 Gbps 算，120 TB 理论上约 {days:.2f} 天用完。实际速度有波动，通常会更久。'
+    match=re.fullmatch(r'(?:那|如果|按|换成|改成)?(?:上传|上行)?(?:限速|限到|限)?(?:到|在)?(\d{1,6}(?:\.\d{1,6})?)'
+                       r'(Mbps|MB/s|MiB/s|Gbps|[Mm])?(?:跑满|跑|传|持续)?(?:一天|每天|24小时)(?:能|可以)?'
+                       r'(?:上?传|跑|刷)?多少(?:流量|上传|[Tt][Bb]?)?[呢啊]?',q)
+    if match:
+        n,unit=match.groups()
+        def amount(source):
+            gb=float(n)*RATE_FACTORS[source]*86400/1e9
+            return f'{gb/1000:.5g} TB' if gb>=1000 else f'{gb:.5g} GB'
+        units=[unit] if unit in RATE_FACTORS else ['MB/s','Mbps']
+        return '持续跑满一天，'+'，'.join(f'{n} {u} 约 {amount(u)}' for u in units)+'。这是理论传输量，站内入账另算。'
+    return ''
+
+
 def unit_answer(question):
     q=re.sub(r'[\s?？。]','',unicodedata.normalize('NFKC',question))
     if re.fullmatch(r'(?:Mbps|MB/s|MiB/s)(?:和|跟)(?:Mbps|MB/s|MiB/s)(?:有啥区别|有什么区别|区别)',q):
