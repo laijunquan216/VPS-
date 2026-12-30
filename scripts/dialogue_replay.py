@@ -175,6 +175,7 @@ def main():
     parser.add_argument('--host', choices=['api-lb.cubence.ai','api.cubence.ai'], default='api-lb.cubence.ai')
     parser.add_argument('--max-calls',type=int,help='本次回放模型调用上限，包含纠错')
     suite=parser.add_mutually_exclusive_group()
+    suite.add_argument('--scenarios',type=Path,help='仅 C 组，UTF-8 JSON 二维数组，每组一名模拟买家，仅限合成问题')
     suite.add_argument('--round16',action='store_true',help='第十六轮陌生客户 49 轮')
     suite.add_argument('--round15',choices=('s1','s2'),help='第十五轮自由对话原题，分别 47、34 轮')
     suite.add_argument('--autonomous',action='store_true',help='第十四轮失败场景，7 组独立买家连续追问')
@@ -208,12 +209,22 @@ def main():
         groups=[[(q,) for q in chain] for chain in ROUND16]
     if args.arm!='A' and not args.jsonl:
         parser.error('对照实验必须指定 --jsonl 新文件')
+    if args.scenarios:
+        if args.arm!='C' or args.scenarios.stat().st_size>16384:
+            parser.error('自拟题仅支持 C 组，文件上限 16 KiB')
+        chains=json.loads(args.scenarios.read_text(encoding='utf-8'))
+        if (not isinstance(chains,list) or not 1<=len(chains)<=12
+                or any(not isinstance(chain,list) or not 1<=len(chain)<=12 for chain in chains)
+                or any(not isinstance(q,str) or not 1<=len(q.strip())<=100 or not q.isprintable()
+                       or nc_memory.privacy_reason(q) for chain in chains for q in chain)):
+            parser.error('需 1 至 12 组，每组 1 至 12 句不含敏感信息的合成问题')
+        groups=[[(q.strip(),) for q in chain] for chain in chains]
     total=sum(map(len,groups))
     limit=min(2*total,args.max_calls if args.max_calls is not None else 2*total)
     if limit<1:
         parser.error('调用上限须为正整数')
     suite_name=next((name for name in ('round16','autonomous','livechat','consult','semantic','stress','free','extended')
-                     if getattr(args,name)),args.round15 or 'default')
+                     if getattr(args,name)),args.round15 or ('custom' if args.scenarios else 'default'))
     if args.live and not sys.stdin.isatty():
         parser.error('请在交互终端中输入专用限额密钥')
     log=None
@@ -248,6 +259,8 @@ def main():
         case.form['test_buyers']=','.join(f'u{i}' for i in range(1,len(groups)+1))
         if args.live:
             url = 'https://' + args.host + '/v1/chat/completions'
+            if args.arm=='C' and nc_support.standby_url(url):
+                print('已允许使用同一密钥切换 Cubence 备用线路',nc_support.standby_url(url))
             print(f'仅发送模拟对话及内置资料，最多 {limit} 次付费请求。', url, args.model)
             os.environ['NC_SALES_AI_URL'] = url
             secret = getpass.getpass('Cubence Key（不回显，留空退出）: ')

@@ -1311,3 +1311,75 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
                 response=self.ask_trial(q)
                 self.assertIn(expected,response)
                 self.assertNotIn('01-24',response)
+
+    def test_v131_public_explanations_and_limits(self):
+        for text in ('新手更推荐 RS1000 G9.5。用浏览器打开预装工具，发货后会提供图文教程。',
+                     '也看看那台剩多少流量、能用到哪天，我这边同款统一价哈。',
+                     '这款租到下一次流量重置日，不是从下单当天起算一个月。',
+                     '用浏览器打开预装的 qBittorrent，发货后会提供图文教程。',
+                     '可以预装工具，用浏览器打开就能操作，发货后会提供图文教程。',
+                     '不是从下单起算一个月，按重置日算。','只是估算，不是每天保底。',
+                     '只开监控不会删除文件。','站内不享受促销优惠，旧资料对黑白盒和优惠有冲突。',
+                     '不能保证到期前刷完，得看种子热度。'):
+            self.assertEqual(dialog.writer_check(dict(text=text),[])[0],('chat',text))
+        for text in ('发货后点击教程入口','发货后打开教程','发货后打开浏览器，教程在 x.cn',
+                     '用到明天','用到26号','能用到哪天都行，才60元','下单后送三天',
+                     '保证到期前刷完','已经下单当天发货','密码是abc','发货后给你发链接',
+                     '这台报价60','已给你留货','现在剩余 100T','每天保底','我给你优惠','现在删除文件','下单起算送三天'):
+            self.assertIsNone(dialog.writer_check(dict(text=text),[])[0],text)
+
+    def test_v131_outage_continuity(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',return_value=None):
+            for q,expected in [('老板我纯小白','教程'),('你教不','教程'),('馒头普通号','黑盒'),
+                               ('能刷不','下载'),('HR咋办','保种'),('删种行不','HR'),
+                               ('RS和G12选哪个','RS'),('新手选哪个','RS')]:
+                self.assertIn(expected,self.ask_trial(q),q)
+
+    def test_v131_route_switch_and_hard_failures(self):
+        import nc_support as support
+        primary='https://api-lb.cubence.ai/v1/chat/completions'
+        with patch.dict(os.environ,NC_SALES_AI_URL=primary,NC_DIALOGUE_MODE='C',NC_CUBENCE_FAILOVER='1'),patch(
+                'nc_support.http.client.HTTPSConnection') as transport:
+            self.start()
+            self.assertFalse(support.standby_url(primary.replace('ai/', 'ai.example/')))
+            self.assertFalse(support.standby_url('https://api.openai.com/v1/chat/completions'))
+            conn=transport.return_value
+            res=conn.getresponse.return_value.__enter__.return_value
+            res.read.return_value=json.dumps({'choices':[{'message':{'content':'{"text":"可以预装工具。"}'}}]}).encode()
+            res.status=200
+            conn.connect.side_effect=[TimeoutError(),None]
+            self.assertEqual(self.ask_trial('会教吗'),'可以预装工具。')
+            self.assertEqual([a.args[0] for a in transport.call_args_list],['api-lb.cubence.ai','api.cubence.ai'])
+            conn.connect.side_effect=None
+            for status in (401,403,429,302):
+                transport.reset_mock()
+                res.status=status
+                self.ask_trial('你教不')
+                self.assertEqual(transport.call_count,1)
+            transport.reset_mock()
+            res.status=503
+            self.ask_trial('你教不')
+            self.assertEqual(transport.call_count,2)
+            os.environ['NC_CUBENCE_FAILOVER']='0'
+            transport.reset_mock()
+            self.ask_trial('你教不')
+            self.assertEqual(transport.call_count,1)
+
+    def test_v131_deadline_and_discard_late_transport(self):
+        import nc_support as support
+        self.start()
+        release=threading.Event()
+        ended=threading.Event()
+        with patch('nc_support.http.client.HTTPConnection') as transport:
+            conn=transport.return_value
+            conn.connect.side_effect=lambda:release.wait(2)
+            conn.close.side_effect=ended.set
+            try:
+                self.assertIsNone(support.complete(self.a,'test',{},bounded=True,generate=True,timeout=0.15))
+                self.assertEqual(support.model_status.get(),'模型超时')
+                self.assertFalse(ended.is_set())
+            finally:
+                release.set()
+            self.assertTrue(ended.wait(1))
+            conn.request.assert_not_called()

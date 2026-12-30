@@ -1,6 +1,33 @@
-# NC V1.30 · 后台自动销售与智能客服
+# NC V1.31 · 后台自动销售与智能客服
 
 [管理员手册、升级与回退](SALES_ADMIN.md)
+
+## V1.31 客服多轮答疑与双线路切换
+
+C 模式区分打开预装软件和引导访问教程，允许比较租期、解释计费周期。模型不可用时沿用当前站点、会员状态和近期对话答疑。默认仍用 A，不自动开启销售、发货或备用线路。
+
+### 测试双线路
+
+仅在隔离测试进程设置 `NC_DIALOGUE_MODE=C` 和 `NC_CUBENCE_FAILOVER=1`。若后者未设置或值不是 1，将只用主线路。仅支持已绑定以下两个完整地址之一的 Cubence 密钥，开启后同一密钥、模型和脱敏请求可以发送到另一个地址。两次尝试都可能产生费用。
+
+- `https://api-lb.cubence.ai/v1/chat/completions`
+- `https://api.cubence.ai/v1/chat/completions`
+
+C 模式的模型请求按轮共用超时预算，不包含本地处理及闲鱼网络耗时。启用双线路且预算至少 5 秒时，首轮写作请求最多使用约 60% 时间。仅连接失败、超时或 HTTP 502、503、504 时尝试另一线路。认证错误、限流、重定向均不切换。重试、纠错、查询后报价共用第二次机会。第二次请求失败后回退，迟到的响应丢弃。超时中的后台请求在实际结束前仍占用并发名额，名额耗尽时直接回退。停用时移除备用变量并重启测试进程。无数据库迁移。
+
+### 第十九轮验收
+
+使用合成买家，在测试目录分别运行 49 轮原题、59 轮追问和自拟题。自拟题文件使用 UTF-8 JSON，每组一个数组，组与组之间不共享会话。例如 `[["老板在吗","小白选哪款"],["馒头普通号","能刷吗"]]`。不要放入真实聊天、账号、凭据或联系方式。每组最多 12 句，最多 12 组。回放会保存问题原文。
+
+```bash
+umask 077
+d=$(mktemp -d)
+python scripts/dialogue_replay.py --arm C --round16 --max-calls 98 --jsonl "$d/C49.jsonl"
+python scripts/dialogue_replay.py --arm C --autonomous --max-calls 118 --jsonl "$d/C59.jsonl"
+python scripts/dialogue_replay.py --arm C --scenarios cases.json --max-calls 34 --jsonl "$d/custom.jsonl"
+```
+
+默认离线。授权实测时在交互终端加 `--live --model gpt-6.1-sol --host api-lb.cubence.ai`，双线路另需上述环境变量。查看 `trace.drafts[].route` 区分 primary 和 standby，结合 decision、reason 和最终答复核实切换是否成功。重试也计入请求上限。若未触发真实故障，单独列出模拟测试结果。
 
 ## V1.30 查询后组织报价
 

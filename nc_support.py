@@ -1,5 +1,5 @@
 """Admin-managed FAQs, model settings and scoped client tokens in a separate DB."""
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from contextlib import closing, contextmanager
 import hashlib
 import http.client
@@ -137,11 +137,51 @@ def classify(panel, question, catalog, test=False):
 model_status = ContextVar('model_status', default='模型无结果')
 
 
-def complete(panel, prompt, payload, *, test=False, generate=False, timeout=6):
-    """OpenAI-compatible JSON transport. Never follow redirects or log model data."""
+_CUBENCE = ('https://api-lb.cubence.ai/v1/chat/completions',
+            'https://api.cubence.ai/v1/chat/completions')
+
+
+def standby_url(primary):
+    """Never forward a key to an arbitrary fallback host."""
+    if os.environ.get('NC_CUBENCE_FAILOVER')=='1' and primary in _CUBENCE:
+        return _CUBENCE[1-_CUBENCE.index(primary)]
+    return ''
+
+
+def complete(panel, prompt, payload, *, test=False, generate=False, timeout=6, bounded=False, standby=False):
+    """Opt-in wall clock limit, including DNS and slow streamed responses."""
     model_status.set("模型并发已满")
-    if not MODEL_SLOTS.acquire(blocking=False):
+    if timeout<=0 or not MODEL_SLOTS.acquire(blocking=False):
         return None
+    if not bounded:
+        return _complete(panel,prompt,payload,test,generate,timeout,standby)
+    # A delayed transport keeps its slot until it actually exits. Late answers
+    # are never consumed, and a stuck network cannot create unlimited threads.
+    import queue
+    done=queue.Queue(maxsize=1)
+    context=copy_context()
+    deadline=monotonic()+timeout
+    def run():
+        try:
+            result=_complete(panel,prompt,payload,test,generate,timeout,standby,deadline)
+            done.put((result,model_status.get()))
+        except Exception:
+            done.put((None,'模型调用异常'))
+    try:
+        threading.Thread(target=context.run,args=(run,),daemon=True).start()
+    except RuntimeError:
+        MODEL_SLOTS.release()
+        return None
+    try:
+        result,status=done.get(timeout=max(0,deadline-monotonic()))
+    except queue.Empty:
+        model_status.set('模型超时')
+        return None
+    model_status.set(status)
+    return result
+
+
+def _complete(panel,prompt,payload,test,generate,timeout,standby,deadline=None):
     try:
         model_status.set("检查模型设置和地址")
         url = endpoint()
@@ -163,10 +203,24 @@ def complete(panel, prompt, payload, *, test=False, generate=False, timeout=6):
         model_status.set("请求过长")
         if len(body)>48000:
             return None
+        if standby:
+            url=standby_url(url) if generate and not test else ''
+            if not url:
+                return None
+        if deadline is not None:
+            timeout=deadline-monotonic()
+            if timeout<=0:
+                raise TimeoutError
         p = urlsplit(url)
         transport = http.client.HTTPSConnection if p.scheme == 'https' else http.client.HTTPConnection
         model_status.set("连接失败")
         with closing(transport(p.hostname, p.port, timeout=timeout)) as conn:
+            if deadline is not None:
+                conn.connect()
+                remaining=deadline-monotonic()
+                if remaining<=0:
+                    raise TimeoutError
+                conn.sock.settimeout(remaining)
             conn.request('POST', p.path, body, {'Content-Type': 'application/json',
                                                'Authorization': 'Bearer ' + key})
             with conn.getresponse() as response:

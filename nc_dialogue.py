@@ -781,13 +781,25 @@ def writer_check(raw,tools):
     public=re.sub(r'不代表(?:机器)?(?:当前)?剩余流量','不代表实际余量',public)
     public=re.sub(r'(?:按|如果是)?满流量(?=(?:跑)?(?:一(?:个)?|整)?(?:完整)?周期|的经验)','满额度',public)
     public=public.replace('机器到期也不代表','租期结束也不代表')
+    # A comparison question and an explanation of the billing cycle are
+    # not offers. Match just the public phrase; still validate the rest.
+    public=re.sub(r'(?:可|能)?用到(?:哪天|几号|什么时候|啥时候)(?=$|[，,。?？!！、\s])','使用期限',public)
+    public=re.sub(r'(?:不是|并非|不按)(?:从|按)?下单(?=当?天|日|时间|那天|起算)','不按购买',public)
+    public=re.sub(r'不确定到期前(?:能)?刷完','不一定够时间刷完',public)
+    public=re.sub(r'(?:不是|并非|不作|没有)(?:每天|每月|每日)保底','有波动',public)
+    public=re.sub(r'不享受(?:促销|下载)?优惠|(?:黑白盒和|下载)优惠(?=有冲突|失效)','站点记账规则',public)
+    public=re.sub(r'不会(?:操作\s*RSS、改动\s*qB\s*任务或)?删除文件','不改文件',public,flags=re.I)
     # Static sizes, rates, hours and estimates do not represent a sale.
     if (nc_consult.FORBIDDEN.search(public) or COMMITMENT.search(public.replace('不限速','无单种限制'))
             or re.search(r'送你|多送|免费延长|给你留|已.{0,4}(?:收款|发出|预订)|\{事实\}',public)):
         return None,'不能承诺交易、代办或效果'
-    if ('教程' in norm and (not re.search('发货后|交付后|收到后|后续',norm)
-            or re.search('点击|入口|地址|发送|发你|发给|打开|《',norm))):
-        return None,'只说明发货后提供教程'
+    if '教程' in norm:
+        # Permit opening software without inviting the buyer to open a link.
+        description=re.sub(r'打开\s*(?:预装的?\s*)?(?:工具|软件|浏览器|Vertex|qB(?:ittorrent)?|限速面板)', '使用软件',norm,flags=re.I)
+        description=re.sub(r'浏览器打开(?=就(?:能|可以)操作)','浏览器使用',description)
+        if (not re.search('发货后|交付后|收到后|后续',norm)
+                or re.search('点击|入口|地址|发送|发你|发给|打开|《|跳转|点开|复制',description)):
+            return None,'只说明发货后提供教程'
     public=re.sub('一台(?=(?:远程|德国|放在|可以|能|用来|用于|服务器|电脑))','单台',public)
     if re.search(r'^(?:[0-9.]+|[一二三四五六七八九十百]+)[！。]?$|可租|可拍|卖完|售完|已订|可下单|已卖|已租|可供|已售|可以拍|'
                  r'有货|缺货|没货|现货|库存|售罄|有售|还能租|可用到|到期|用到|还有.{0,4}台|剩余|还剩|满流量|'
@@ -813,29 +825,42 @@ def writer_plan(panel,entries,key,focus,doc,turns,combined,facts,summary,tools,t
         data['history'].pop(0)
     attempts=[]
     deadline=monotonic()+timeout
-    answer,reason=None,"超时"
+    allow_standby=bool(nc_support.standby_url(nc_support.endpoint())) and timeout>=5
+    standby=False
+    answer,reason=None,'超时'
     for _ in range(2):
         start=monotonic()
         if deadline-start<0.5:
             break
         nc_support.model_status.set('模型无结果')
-        raw=nc_support.complete(panel,WRITER+TOOLS+SALES_STYLE,data,generate=True,timeout=max(1,round(deadline-start)))
+        budget=deadline-start
+        if allow_standby and not attempts:
+            budget*=0.6
+        raw=nc_support.complete(panel,WRITER+TOOLS+SALES_STYLE,data,generate=True,
+                                timeout=budget,bounded=True,standby=standby)
         answer,reason=writer_check(raw,tools)
         if raw is None:
             reason=nc_support.model_status.get()
         draft=raw.get('text','') if isinstance(raw,dict) else ''
         proposed=raw.get('tool','chat') if isinstance(raw,dict) else 'unknown'
-        attempts.append(dict(intent=proposed if proposed in [*tools,'chat'] else 'unknown',
+        attempts.append(dict(route='standby' if standby else 'primary',
+                             intent=proposed if proposed in [*tools,'chat'] else 'unknown',
                              decision=answer[0] if answer else 'rejected',reason=reason or '通过',
                              text=nc_memory.redact(draft),elapsed_ms=int((monotonic()-start)*1000)))
-        if answer or raw is None:
+        if answer:
+            break
+        if raw is None:
+            if allow_standby and len(attempts)==1 and reason in (
+                    '模型超时','连接失败','HTTP 502','HTTP 503','HTTP 504'):
+                standby=True
+                continue
             break
         data=dict(data,correction=reason)
     return answer,reason,attempts
 
 
 SALES_STYLE = """
-像熟悉商品的闲鱼卖家一样回答。先给结论，通常一两句。不要每轮重复历史资料、备案、免责声明和整套参数，但有争议的资料保留必要限定。别主动报多个日期。
+像熟悉商品的闲鱼卖家一样回答。买家问选哪款就先推荐并给一个理由，问能刷不就承接刚才的站点和会员状态。上轮提过资料时效、本轮没换站点或规则时，不必重复相同提醒。历史或冲突资料别说成现行保证。先给结论，通常一两句。不要每轮重复历史资料、备案、免责声明和整套参数，但有争议的资料保留必要限定。别主动报多个日期。
 议价、别人卖得便宜、送几天都属于协商，不是查库存。同款统一价，不跟价、不送天数。别把对方的报价当本店价格。比如“别人60”可以答“也看看那台剩多少流量、能用到哪天，我这边同款统一价哈”。只回答这个顾虑，不重复推销。
 讲新手用法直接说用浏览器打开预装工具，发货后有教程。不要提登录凭据。数据安全只解释备份、保种和删种风险。上传估算用满额度周期的条件表达，不代表当前机器余量。"""
 
@@ -846,6 +871,59 @@ required 是本轮必须使用的字段，每个恰好一次，用原样占位�
 
 def price_question(q):
     return re.sub(r'^(?:行吧|好吧|那就|那|行|好)[，, ]*','',nc_knowledge.normalized(q))
+
+
+def continuity(q,turns,facts,entries,key,last):
+    """Use the recent subject only for short, unambiguous follow-ups."""
+    plain=nc_knowledge.normalized(q)
+    if re.fullmatch('(?:老板|你好)?在(?:不|吗|么|不在)',plain):
+        return '在的，想了解哪款？'
+    if re.fullmatch('(?:好的?|行|行吧)?(?:谢谢|我先看看|多谢|好)',plain):
+        return '好，有问题随时问。'
+    if re.fullmatch('(?:什么是pt|pt是(?:什么|啥|干嘛的)|pt啥意思)',plain):
+        return 'PT 是私有种子站，下载后通常还要继续做种，留意站里的分享率和保种要求。'
+    if re.fullmatch('(?:这台|这款|机器|服务器)?(?:啥|什么)配置',plain):
+        return entries[key]['spec']
+    site=facts.get('站点')
+    def reviewed(name):
+        item=entries.get(name,{})
+        if item.get('enabled') and item.get('scope','') in ('',key) and not nc_memory.privacy_reason(item['body']):
+            return item['body']
+        return ''
+    if re.search('会员|vip',plain) and '限速' in plain and not site:
+        return '你说的是哪个站？会员能不能免单种限速，各站规定不同。'
+    if '哪个站' in last and '限速' in last and site=='馒头' and nc_memory.site_name(q)==site:
+        return reviewed('mt_vip') or reviewed('mt_box')
+    if re.fullmatch('(?:那|这个站)?(?:单种|上传)?(?:限速多少|设多少|设置多少)',plain) and site:
+        if site=='馒头':
+            return reviewed('mt_vip' if facts.get('会员')=='已开通 VIP' else 'mt_box')
+        if site=='憨憨':
+            return reviewed('hh_box')
+    if re.fullmatch('(?:刷哪个|哪个站)(?:划算|比较好|更好)',plain):
+        levels=facts.get('各站会员',{})
+        if levels.get('馒头')=='已开通 VIP' and '不计下载' in reviewed('mt_vip'):
+            return '想保分享率，优先用你开了 VIP 的馒头。按历史权益不计下载，上传还要看站内统计规则。'
+    if re.fullmatch('(?:老板)?我?(?:是个?|纯|完全是|是纯)?(?:新手|小白|第一次用)',plain):
+        return guidance(q,entries[key])
+    if re.fullmatch('(?:你|老板)?(?:会|能|可以)?教(?:我)?(?:不|吗|么|一下)?',plain):
+        return '发货后有图文教程，哪一步不会可以在这问我。'
+    if re.fullmatch('(?:那|现在)?(?:能删(?:种)?吗|可以删吗|删种行不|删了行吗|能不能删)',plain) and re.search(
+            'HR|保种要求|保种时长',last,re.I):
+        return '有 HR 的种先看站内是否达标，没达标就继续保种，也别让自动删种删掉它。'
+    if re.fullmatch('(?:那|到底)?(?:能刷不|能刷吗|能不能刷|可以刷吗|能用不|刷得了吗)',plain):
+        if site and site in last and len(nc_memory.site_mentions(last))==1:
+            advice=consultation(site+'能刷吗',facts,last,entries,key)
+            if advice and advice!=last:
+                return advice
+            if site=='馒头' and advice and advice==nc_knowledge.DEFAULTS['mt_box']['body'] and facts.get('会员')!='已开通 VIP':
+                return '能刷，但'+site+'按黑盒算，普通号会计下载，注意分享率和单种限速。'
+        return '你想刷哪个站？不同站对盒子和上传限速的要求不一样。'
+    if re.fullmatch('(?:新手|小白|我|那)?(?:选哪个|推荐哪个|怎么选|选哪款)',plain):
+        subjects=nc_consult.families(' '.join(t['text'] for t in turns[-4:])+' '+q)
+        if len(subjects)==2 and all(entries.get(k,{}).get('enabled') and
+                entries[k]['traffic']==nc_knowledge.DEFAULTS[k]['traffic'] for k in ('rs','g12')):
+            return '想省心刷流，建议选 RS1000 G9.5。它按月算流量，不用像 G12 那样盯着过去 24 小时的用量。'
+    return ''
 
 
 def negotiation(q):
@@ -925,10 +1003,10 @@ def prepare(panel,db,cfg,item,q,buyer,messages,stamp,since,renewal_context=False
                  result=fields,required=required)
     start=monotonic()
     nc_support.model_status.set('模型无结果')
-    raw=nc_support.complete(panel,QUOTE_STYLE,payload,generate=True,timeout=remaining)
+    raw=nc_support.complete(panel,QUOTE_STYLE,payload,generate=True,timeout=remaining,bounded=True)
     template=checked_template(raw,required)
     reason='待发送前核对' if template else (nc_support.model_status.get() if raw is None else '报价占位符或措辞不合规，保留 NC 答复')
-    plan['attempts'].append(dict(intent='compose',decision='compose' if template else 'rejected',
+    plan['attempts'].append(dict(intent='compose',route='primary',decision='compose' if template else 'rejected',
         reason=reason,text=nc_memory.redact(raw.get('text','') if isinstance(raw,dict) else ''),
         elapsed_ms=round((monotonic()-start)*1000)))
     plan['diagnostic']=reason
@@ -1044,7 +1122,7 @@ def initial_plan(panel,db,cfg,item,q,buyer,messages,stamp,since,renewal_context=
             return dict(intent=kind,text='',engine='local',recent=recent,question=q,
                         facts=facts,concerns=['租期'],diagnostic='按本轮要求核对档期',**kwargs)
         subject=question_subject(plain,previous)
-        comparing=writer and subject=='compare' and len(nc_consult.families(plain))==2
+        comparing=writer and subject=='compare' and (len(nc_consult.families(plain))==2 or previous.get('progress')=='compare')
         if subject and not comparing:
             return local_plan(subject)
         bound_key=key
@@ -1195,6 +1273,9 @@ def initial_plan(panel,db,cfg,item,q,buyer,messages,stamp,since,renewal_context=
                     text='同款统一价哈，没法再便宜了。'
                 return dict(info,intent='chat',engine='fallback',text=text)
             if comparing:
+                recommendation=continuity(combined,turns,facts,entries,key,summary['上次回复'])
+                if recommendation:
+                    return dict(info,intent='chat',engine='fallback',text=recommendation)
                 return dict(info,intent='compare',engine='fallback',text='')
             fallback=direct_intent(q,prior,previous) or route(a,combined,prior and prior['later'])
             if focus['sites'] and not commercial and fallback!='stock':
@@ -1204,7 +1285,7 @@ def initial_plan(panel,db,cfg,item,q,buyer,messages,stamp,since,renewal_context=
                     return dict(info,intent='quote',prior_slot=prior['sku'],engine='fallback',text='',
                                 quote=dict(units=1,detail='new',target=requested_day,buy=fallback=='buy'))
                 return dict(info,intent=fallback,engine='fallback',text='')
-            text=recall_answer(q,facts) or nc_consult.supporting_answer(
+            text=recall_answer(q,facts) or continuity(combined,turns,facts,entries,key,summary['上次回复']) or nc_consult.supporting_answer(
                 combined,facts,entries,focus,consultation(combined,facts,summary['上次回复'],entries,key),doc['sites'])
             if not text and 'Vertex' in profile['spec'] and 'qB' in profile['spec'] and re.search('盒子.*(?:怎么|咋)用',combined):
                 text='用浏览器打开 qB 下载做种，想自动订阅再配 Vertex。发货后有图文教程。'
