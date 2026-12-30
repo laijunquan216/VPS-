@@ -1379,6 +1379,8 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
                 self.assertIsNone(support.complete(self.a,'test',{},bounded=True,generate=True,timeout=0.15))
                 self.assertEqual(support.model_status.get(),'模型超时')
                 self.assertFalse(ended.is_set())
+                row,=support.usage_report(self.a)
+                self.assertEqual((row['n'],row['ok']),(1,0))
             finally:
                 release.set()
             self.assertTrue(ended.wait(1))
@@ -1476,3 +1478,88 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
             conn.getresponse.side_effect=[TimeoutError(),conn.getresponse.return_value]
             self.assertEqual(self.ask_trial('会教吗'),'能预装。')
             self.assertEqual([json.loads(x.args[2])['model'] for x in conn.request.call_args_list],['first','second'])
+
+    def test_v134_month_does_not_reset_offer(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete') as m:
+            m.return_value={'tool':'stock','text':''}
+            self.assertIn('01-24',self.ask_trial('现在有货吗'))
+            self.assertIn('01-24',self.ask_trial('这么短啊'))
+            m.return_value={'tool':'month','text':''}
+            self.assertIn('01-26',self.ask_trial('怎么不是一个月'))
+            m.return_value={'text':'实际用量看种子热度。'}
+            self.ask_trial('我怕刷不完')
+            self.assertIn('01-26',self.ask_trial('就不能给个久一点的吗'))
+
+            with self.a.monitor.db() as db:
+                db.execute('UPDATE servers SET is_rented=1 WHERE reset_day=26')
+            self.assertIn('售罄',self.ask_trial('可以再久一点吗'))
+
+    def test_v134_corrections(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete') as m:
+            for q,draft,expected in [
+                ('限速面板有什么用','暂停 RSS，不会动 qB。','未保护'),
+                ('会删我的种子吗','未保护的分类可能暂停，但文件不会被删除。','会被删除'),
+                ('有HR的种子怎么办','暂停做种。','限制上传'),
+                ('HR咋办','可以靠免费种拉 HR。','保种'),
+                ('站里实际能到账多少','站内入账大概就是你实际上传量的三分之一左右。','不能按总上传')]:
+                m.return_value={'text':draft}
+                self.assertIn(expected,self.ask_trial(q),q)
+
+    def test_v134_prose(self):
+        for text in ['用浏览器打开预装好的面板，发货后有图文教程。','同系列公开测速仅供参考，不能当保底哈。']:
+            self.assertEqual(dialog.writer_check({'text':text},[])[0],('chat',text))
+            for suffix in ['保证能跑满','只要72元','打开教程地址 https://example.org']:
+                self.assertIsNone(dialog.writer_check({'text':text+suffix},[])[0])
+
+    def test_v134_bailian(self):
+        import nc_support as support
+        url='https://ws-test.cn-beijing.maas.aliyuncs.com/compatible-mode/v1'
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C',NC_SALES_AI_URL=url),patch('nc_support.http.client.HTTPSConnection') as transport:
+            self.start()
+            self.assertFalse(support.standby_ready(self.a))
+            self.client.post('/sales/settings',data=dict(_csrf=self.token,action='model',
+                             model='qwen4-max',backup='qwen4-35b-a3b',enabled=1))
+            conn=transport.return_value
+            response=conn.getresponse.return_value.__enter__.return_value
+            response.read.return_value=json.dumps({'usage':{'prompt_tokens':100,'completion_tokens':12,
+                'prompt_tokens_details':{'cached_tokens':20}},
+                'choices':[{'message':{'content':'{"text":"能预装。"}'}}]}).encode()
+            response.status=200
+            conn.getresponse.side_effect=[TimeoutError(),conn.getresponse.return_value]
+            self.assertEqual(self.ask_trial('会教吗'),'能预装。')
+            calls=conn.request.call_args_list
+            self.assertEqual([json.loads(x.args[2])['model'] for x in calls],['qwen4-max','qwen4-35b-a3b'])
+            for call in calls:
+                self.assertEqual(call.args[1],'/compatible-mode/v1/chat/completions')
+                self.assertFalse(json.loads(call.args[2])['enable_thinking'])
+            rows={r['model']:r for r in support.usage_report(self.a)}
+            self.assertEqual(rows['qwen4-max']['ok'],0)
+            self.assertEqual(rows['qwen4-35b-a3b']['cached'],20)
+            self.assertAlmostEqual(rows['qwen4-35b-a3b']['cost'],0.0000688)
+            page=self.client.get('/sales/settings?tab=ai').get_data(as_text=True)
+            self.assertIn('含缓存 20',page)
+            self.assertNotIn('private-test-key',page)
+            self.assertFalse(support.bailian(url.replace('.com/', '.com.evil.invalid/')))
+
+    def test_v134_usage_missing_and_unavailable(self):
+        import nc_support as support
+        support.record_usage(self.a,'qwen4-max',True,42,True,{'prompt_tokens':0})
+        row=support.usage_report(self.a)[0]
+        self.assertEqual((row['n'],row['measured'],row['cost']),(1,0,None))
+        with patch('nc_support.sqlite3.connect',side_effect=support.sqlite3.OperationalError):
+            support.record_usage(self.a,'qwen4-max',True,5,False,None)
+            self.assertIsNone(support.usage_report(self.a))
+        self.assertEqual(support.usage_report(self.a)[0],row)
+
+    def test_v134_quota_rejection_does_not_switch(self):
+        url='https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions'
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C',NC_SALES_AI_URL=url),patch('nc_support.http.client.HTTPSConnection') as transport:
+            self.start()
+            self.client.post('/sales/settings',data=dict(_csrf=self.token,action='model',
+                             model='qwen4-max',backup='qwen4-35b-a3b',enabled=1))
+            conn=transport.return_value
+            conn.getresponse.return_value.__enter__.return_value.status=403
+            self.ask_trial('会教吗')
+            self.assertEqual(conn.request.call_count,1)

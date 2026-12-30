@@ -22,10 +22,93 @@ DB_ERRORS = (sqlite3.Error, OSError)
 MODEL_SLOTS = threading.BoundedSemaphore(2)
 
 
+# Beijing pay-as-you-go Chat Completions. Never infer a destination from a key.
+QWEN_PRICES = {'qwen4-max': (10,30), 'qwen4-35b-a3b': (0.4,2.4),
+               'qwen3.8-max': (12,36), 'qwen3.8-flash': (0.8,2.7)}
+
+
+def bailian(url):
+    return bool(re.fullmatch(
+        r'https://(?:ws-[a-z0-9-]+\.cn-beijing\.maas\.aliyuncs\.com|dashscope\.aliyuncs\.com)'
+        r'/compatible-mode/v1(?:/chat/completions)?/?',url))
+
+
+def standby_ready(panel):
+    url=endpoint()
+    if standby_url(url):
+        return True
+    if not bailian(url):
+        return False
+    try:
+        with reader(panel) as db:
+            backup=backup_model(db,url)
+            return bool(backup and db.execute(
+                'SELECT 1 FROM provider WHERE target=? AND model<>?',(url,backup)).fetchone())
+    except DB_ERRORS:
+        return False
+
+
+def usage_path(panel):
+    return Path(str(path_for(panel))+'.usage')
+
+
+def record_usage(panel,model,official,elapsed,success,usage):
+    # Separate file: the caller can hold a sales transaction while waiting.
+    try:
+        path=usage_path(panel)
+        path.touch(mode=0o600,exist_ok=True)
+        data=usage if isinstance(usage,dict) else {}
+        inp,out=data.get('prompt_tokens'),data.get('completion_tokens')
+        known=all(type(x) is int and 0<=x<=100000000 for x in (inp,out))
+        if not known:
+            inp=out=0
+        details=data.get('prompt_tokens_details')
+        cached=details.get('cached_tokens') if isinstance(details,dict) else None
+        cached=cached if type(cached) is int and 0<=cached<=inp else 0
+        with closing(sqlite3.connect(path,timeout=0.08)) as db, db:
+            db.execute("""CREATE TABLE IF NOT EXISTS calls(
+                day TEXT,model TEXT,official INTEGER,n INTEGER,ok INTEGER,ms INTEGER,
+                measured INTEGER,inp INTEGER,out INTEGER,cached INTEGER,
+                PRIMARY KEY(day,model,official))""")
+            db.execute("""INSERT INTO calls VALUES(date('now','+8 hours'),?,?,1,?,?,?,?,?,?)
+                ON CONFLICT(day,model,official) DO UPDATE SET
+                n=n+1,ok=ok+excluded.ok,ms=ms+excluded.ms,measured=measured+excluded.measured,
+                inp=inp+excluded.inp,out=out+excluded.out,cached=cached+excluded.cached""",
+                (model,int(official),int(success),elapsed,int(known),inp,out,cached))
+            db.execute("DELETE FROM calls WHERE day<date('now','+8 hours','-30 days')")
+    except (sqlite3.Error,OSError,AttributeError):
+        pass  # Metering must never interrupt chat.
+
+
+def usage_report(panel):
+    try:
+        uri=usage_path(panel).resolve().as_uri()+'?mode=ro'
+        with closing(sqlite3.connect(uri,uri=True,timeout=0.1)) as db:
+            db.row_factory=sqlite3.Row
+            rows=db.execute("""SELECT model,official,sum(n) n,sum(ok) ok,round(sum(ms)*1.0/sum(n)) ms,
+                sum(measured) measured,sum(inp) inp,sum(out) out,sum(cached) cached FROM calls
+                WHERE day>=date('now','+8 hours','start of month')
+                GROUP BY official,model ORDER BY n DESC""").fetchall()
+        result=[]
+        for row in rows:
+            rate=QWEN_PRICES.get(row['model']) if row['official'] else None
+            cost=None
+            if rate and row['measured']:
+                cost=(row['inp']*rate[0]+row['out']*rate[1])/1000000
+            result.append(dict(row,cost=cost))
+        return result
+    except DB_ERRORS:
+        return None if usage_path(panel).exists() else []
+
+
 def endpoint():
     # Set by the server operator, never by an API caller or a web form.
     url = os.environ.get('NC_SALES_AI_URL', DEFAULT_URL).strip()
     try:
+        if bailian(url):
+            url=url.rstrip('/')
+            if url.endswith('/v1'):
+                url+='/chat/completions'
         p = urlsplit(url)
         if (not p.hostname or p.username is not None or p.password is not None or p.query
                 or p.fragment or not p.path or not url.isascii() or p.port == 0
@@ -83,6 +166,8 @@ def backup_model(db,target):
 
 def settings(panel, admin=False):
     data = dict(faqs=[], clients=[], enabled=False, configured=False, model='', target=endpoint())
+    if admin:
+        data.update(bailian=bailian(data['target']))
     if not path_for(panel).exists():
         return data
     with reader(panel) as db:
@@ -173,10 +258,11 @@ def complete(panel, prompt, payload, *, test=False, generate=False, timeout=6, b
     import queue
     done=queue.Queue(maxsize=1)
     context=copy_context()
+    meter={}  # Only the waiting caller persists bounded attempts, even on timeout.
     deadline=monotonic()+timeout
     def run():
         try:
-            result=_complete(panel,prompt,payload,test,generate,timeout,standby,deadline,benchmark_model)
+            result=_complete(panel,prompt,payload,test,generate,timeout,standby,deadline,benchmark_model,meter)
             done.put((result,model_status.get()))
         except Exception:
             done.put((None,'模型调用异常'))
@@ -188,13 +274,19 @@ def complete(panel, prompt, payload, *, test=False, generate=False, timeout=6, b
     try:
         result,status=done.get(timeout=max(0,deadline-monotonic()))
     except queue.Empty:
-        model_status.set('模型超时')
-        return None
+        result,status=None,'模型超时'
+    if 'attempt' in meter:
+        model,official,started=meter['attempt']
+        ok,usage=meter.get('response',(False,None)) if status!='模型超时' else (False,None)
+        record_usage(panel,model,official,round((monotonic()-started)*1000),ok,usage)
     model_status.set(status)
     return result
 
 
-def _complete(panel,prompt,payload,test,generate,timeout,standby,deadline=None,benchmark_model=None):
+def _complete(panel,prompt,payload,test,generate,timeout,standby,deadline=None,benchmark_model=None,meter=None):
+    started=None
+    success=False
+    usage=None
     try:
         model_status.set("检查模型设置和地址")
         url = endpoint()
@@ -216,13 +308,16 @@ def _complete(panel,prompt,payload,test,generate,timeout,standby,deadline=None,b
             {'role':'user','content':json.dumps(payload, ensure_ascii=False)}])
         if generate:
             params['max_tokens'] = 300
-            if model.lower().startswith('qwen'):
-                params['enable_thinking'] = False
+        if (generate or bailian(url)) and model.lower().startswith('qwen'):
+            params['enable_thinking'] = False
         body = json.dumps(params, ensure_ascii=False).encode()
         model_status.set("请求过长")
         if len(body)>48000:
             return None
-        if standby:
+        if standby and bailian(url):
+            if not generate or test or not alternate or alternate==row['model']:
+                return None
+        elif standby:
             url=standby_url(url) if generate and (not test or benchmark_model is not None) else ''
             if not url:
                 return None
@@ -233,6 +328,9 @@ def _complete(panel,prompt,payload,test,generate,timeout,standby,deadline=None,b
         p = urlsplit(url)
         transport = http.client.HTTPSConnection if p.scheme == 'https' else http.client.HTTPConnection
         model_status.set("连接失败")
+        started=monotonic()
+        if meter is not None:
+            meter['attempt']=(model,bailian(url),started)
         with closing(transport(p.hostname, p.port, timeout=timeout)) as conn:
             if deadline is not None:
                 conn.connect()
@@ -251,7 +349,9 @@ def _complete(panel,prompt,payload,test,generate,timeout,standby,deadline=None,b
                 if len(raw) > 32768:
                     return None
         model_status.set("响应格式错误")
-        content = json.loads(raw)['choices'][0]['message']['content']
+        decoded=json.loads(raw)
+        usage=decoded.get('usage')
+        content = decoded['choices'][0]['message']['content']
         if generate and isinstance(content,str):
             content = re.sub(r'^\s*`{3}(?:json)?\s*|\s*`{3}\s*$','',content,flags=re.I)
         try:
@@ -264,6 +364,7 @@ def _complete(panel,prompt,payload,test,generate,timeout,standby,deadline=None,b
                     or not re.search(r'[一-龥]',content)):
                 raise
             result = dict(text=content.strip())
+        success=isinstance(result,dict)
         model_status.set("模型返回空值")
         return result
     except TimeoutError:
@@ -275,6 +376,10 @@ def _complete(panel,prompt,payload,test,generate,timeout,standby,deadline=None,b
         return None
     finally:
         MODEL_SLOTS.release()
+        if meter is not None:
+            meter['response']=(success,usage)
+        elif started is not None:
+            record_usage(panel,model,bailian(url),round((monotonic()-started)*1000),success,usage)
 
 
 def field(name, size, optional=False):
@@ -399,7 +504,7 @@ def install(panel):
                         if not comparisons.allow('compare',limit=5):
                             raise ValueError('本分钟对比次数已达上限，请稍后重试。')
                         report=compare_models(panel,cfg)
-                        return render_template('sales_settings.html',cfg=cfg,scopes=SCOPES,tab='ai',report=report)
+                        return render_template('sales_settings.html',usage=usage_report(panel),cfg=cfg,scopes=SCOPES,tab='ai',report=report)
                     except ValueError as error:
                         flash(str(error),'error')
                         return redirect(url_for('sales_settings',tab='ai'),code=303)
@@ -421,7 +526,7 @@ def install(panel):
                 tab = ('api' if action in ('issue', 'revoke') else
                        'ai' if action in ('test', 'model', 'clear') else 'faq')
                 return redirect(url_for('sales_settings', tab=tab), code=303)
-            return render_template('sales_settings.html', cfg=settings(panel, True),
+            return render_template('sales_settings.html',usage=usage_report(panel), cfg=settings(panel, True),
                                    scopes=SCOPES, tab=request.args.get('tab', 'faq'))
         except DB_ERRORS:
             abort(503, description='客服设置暂不可用，请检查独立客服库。')

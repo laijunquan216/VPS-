@@ -207,6 +207,9 @@ def ordinary(panel,db,cfg,item,binding,q,now,buyer,buy):
     later = prior['later'] if prior else 0
     if longer:
         later = min(2,later+1)
+    if (longer and prior and prior['later']==2 and pool_matches(binding['sku'],prior['sku'])
+            and rows[-1]['ends']<int(prior['sku'].split('/')[-1])):
+        return answer('刚才的档期已售罄，目前只剩更短的档期，请重新查询现货后再拍。')
     chosen = rows[-1] if later==2 else rows[0]
     if prior and prior['sku'] and not longer and (buy or later==2):
         chosen = next((r for r in rows if r['sku']==prior['sku']),None)

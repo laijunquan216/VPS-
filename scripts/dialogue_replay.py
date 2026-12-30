@@ -170,10 +170,10 @@ def regression_error(question,answer):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--arm',choices=['A','B','C'],default='A',help='A 兼容模式，B 隔离纯模型，C 模型与只读工具')
-    parser.add_argument('--live', action='store_true', help='Use paid Cubence calls')
+    parser.add_argument('--live', action='store_true', help='真实调用所选服务，可能产生费用')
     parser.add_argument('--backup-model',default='',help='C 组备用线路模型，留空沿用主模型')
     parser.add_argument('--model', default='gpt-6.1-sol')
-    parser.add_argument('--host', choices=['api-lb.cubence.ai','api.cubence.ai'], default='api-lb.cubence.ai')
+    parser.add_argument('--host', choices=['api-lb.cubence.ai','api.cubence.ai','bailian'], default='api-lb.cubence.ai')
     parser.add_argument('--max-calls',type=int,help='本次回放模型调用上限，包含纠错')
     suite=parser.add_mutually_exclusive_group()
     suite.add_argument('--scenarios',type=Path,help='仅 C 组，UTF-8 JSON 二维数组，每组一名模拟买家，仅限合成问题')
@@ -189,10 +189,14 @@ def main():
     parser.add_argument('--diagnostics', action='store_true', help='仅在临时测试库开启调试并打印脱敏草稿和耗时')
     parser.add_argument('--jsonl',type=Path,help='仅新建文件，逐轮保存模拟问题、脱敏草稿、处理原因和最终答复')
     args = parser.parse_args()
+    official=args.host=='bailian'
+    url=nc_support.endpoint() if official else 'https://'+args.host+'/v1/chat/completions'
+    if official and (not nc_support.bailian(url) or not args.model.startswith('qwen')):
+        parser.error('百炼需要北京 NC_SALES_AI_URL 和明确的 qwen 模型 ID')
     if not nc_support.valid_model(args.model) or (args.backup_model and (
             args.arm!='C' or not nc_support.valid_model(args.backup_model)
-            or not nc_support.standby_url('https://'+args.host+'/v1/chat/completions'))):
-        parser.error('检查模型 ID，备用模型需 C 组并开启 NC_CUBENCE_FAILOVER=1')
+            or (not official and not nc_support.standby_url(url)))):
+        parser.error('检查模型 ID，备用模型需 C 组，Cubence 还需开启 NC_CUBENCE_FAILOVER=1')
     groups=SEMANTIC if args.semantic else [QUESTIONS]
     failures=[]
     if args.autonomous:
@@ -271,12 +275,13 @@ def main():
         case.enter_context(patch.object(nc_support,'complete',counted))
         case.form['test_buyers']=','.join(f'u{i}' for i in range(1,len(groups)+1))
         if args.live:
-            url = 'https://' + args.host + '/v1/chat/completions'
+            if official and args.backup_model:
+                print('已允许百炼切换同地址备用模型',args.backup_model)
             if args.arm=='C' and nc_support.standby_url(url):
                 print('已允许使用同一密钥切换 Cubence 备用线路',nc_support.standby_url(url))
             print(f'仅发送模拟对话及内置资料，最多 {limit} 次付费请求。', url, args.model)
             os.environ['NC_SALES_AI_URL'] = url
-            secret = getpass.getpass('Cubence Key（不回显，留空退出）: ')
+            secret = getpass.getpass(('百炼' if official else 'Cubence')+' Key（不回显，留空退出）: ')
             if not secret:
                 return 1
             case.client.post('/sales/settings',data=dict(_csrf=case.token,action='model',
@@ -407,7 +412,11 @@ def main():
     finally:
         if log:
             log.close()
-        case.doCleanups()
+        try:
+            if args.live and official and hasattr(case,'a'):
+                print('本组百炼请求统计（费用为原价估算）',json.dumps(nc_support.usage_report(case.a),ensure_ascii=False))
+        finally:
+            case.doCleanups()
 
 
 if __name__ == '__main__':

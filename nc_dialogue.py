@@ -66,7 +66,7 @@ def duration_objection(plain):
     return bool(re.fullmatch(
         r'(?:这|那|怎么|这时间|时间|这租期|租期)?(?:才|就|只剩|只有|也太|太|也就|有点)?'
         r'(?:这么|那么|这|那)?(?:几天|点时间|短|短了|短了点)(?:了|啊|呀|呢|吧|嘛|吗){0,2}'
-        r'|(?:就)?(?:不能|能不能|能|可以|还是要|想要)(?:给我|换|来)?一?个?(?:时间)?(?:更|再)?(?:久|长|晚)一?点的?(?:吗|么|吧|不)?',plain))
+        r'|(?:就)?(?:不能|能不能|能|可以|还是要|想要)(?:给我|给|换|来)?一?个?(?:时间)?(?:更|再)?(?:久|长|晚)一?点的?(?:吗|么|吧|不)?',plain))
 
 
 def direct_intent(q, prior, previous):
@@ -315,13 +315,20 @@ def model_context(payload):
     focus=public.get('focus',{})
     # Ground the writer in source documents, not in a preselected canned
     # response. Preserve additional facts absent from the document index.
+    if advice and not context and focus.get('topic')!='panel':
+        public['reference']=advice
+    if focus.get('sites') or focus.get('topic') in ('accounting','panel','site') or re.search(
+            '保种|删种|入账|到账|HR',str(public.get('question','')),re.I):
+        context.append(('站点规则的含义',
+            'HR 是单种保种考核，具体时长或分享率条件按该站该种要求。未达标别停种或删除，避免自动清理。'
+            '删本地任务不会直接扣掉历史分享率。黑白盒和会员特权分开判断，不能据此推断其他站规则。'
+            '三倍统计是单种在适用窗口内的上限。例如种子体积乘三为上限，不能将总上传除三或编造入账比例。'))
     if focus.get('topic')=='panel':
         context.append(('限速面板操作',
             '仅监控不会操作 RSS 和 qB。全局设置中读取 Vertex RSS 任务，修改选择，勾选后保存选择。'
             '开启托管前先核对 qB 分类。限速时暂停所选 RSS，未保护任务及文件会删除，保留分类暂停，'
-            'HR 受保护分类下载暂停，做种限上传。恢复时间由 Netcup 决定。'))
-    if advice and not context:
-        public['reference']=advice
+            'HR 受保护分类下载暂停，做种限上传。恢复时间由 Netcup 决定。'
+            '选择 RSS 只决定范围，托管同时管理 qB。介绍托管一定说清未保护文件会删除。'))
     if context:
         public['context']=context
     return public
@@ -787,6 +794,7 @@ def commercial_reason(norm):
         return '不能承诺交易、代办或效果'
     public=re.sub(r'(?:不是|并非|不构成|不代表)(?:这台|机器|实测|每天|每月|每日|站内|入账|到账|上传){0,3}(?:的)?(?:保证|保底)', '估算',public)
     public=re.sub(r'(?:不是|并非)(?:这台机器的|本机的?)?实测或保底速度','参考速度',public)
+    public=re.sub(r'不能当(?:作)?(?:保底|保证)(?=哈|[，,。!！]|$)','仅参考',public)
     public=re.sub(r'(?:不能|别|不要)(?:拿|把)(?:这个数|这个|估算值|它|这数)当(?:作)?(?:保底|保证)|(?:别|不要)按一定能用(?:完|满)来算','看实际情况',public)
     public=re.sub(r'(?:不会|不敢|不做|不作|无法|不能|没法|不是|不)(?:给你|做|作)?(?:保证|保底)','不确定',public)
     public=re.sub(r'(?:不能|没法|无法|不支持|不提供|不再|没有|不)(?:再|额外)?(?:便宜|优惠|降价|打折|赠送|送几天)','不议价',public)
@@ -810,7 +818,7 @@ def commercial_reason(norm):
         return '不能承诺交易、代办或效果'
     if '教程' in norm:
         # Permit opening software without inviting the buyer to open a link.
-        description=re.sub(r'打开\s*(?:(?:上面|里面|预装|装好)的?\s*)?(?:工具|软件|浏览器|Vertex|qB(?:ittorrent)?|限速面板)', '使用软件',norm,flags=re.I)
+        description=re.sub(r'打开\s*(?:(?:上面|里面|预装好?|装好)的?\s*)?(?:工具|软件|浏览器|Vertex|qB(?:ittorrent)?|限速面板|面板)', '使用软件',norm,flags=re.I)
         description=re.sub(r'浏览器打开(?=(?:就(?:能|可以))?操作)','浏览器使用',description)
         if (not re.search('发货后|交付后|收到后|后续',norm)
                 or re.search('点击|入口|地址|发送|发你|发给|打开|《|跳转|点开|复制',description)):
@@ -823,6 +831,25 @@ def commercial_reason(norm):
         return '交易数字和可售状态交给 NC 查询'
     return ''
 
+
+
+def technical_correction(question,topic,text):
+    """Correct known, consequential misconceptions without replacing ordinary chat."""
+    compact=re.sub(r'\s+','',text)
+    if topic=='panel':
+        if re.search('未保护|未受保护|没有保护|没加保护',compact) and re.search(
+                '文件不会被?删|不会删(?:除)?文件|只会暂停|只暂停',compact) and not re.search('文件会被?删|文件.{0,2}清掉',compact):
+            return '仅监控不会删种。开启托管后，限速时未受保护的 qB 任务和文件会被删除，先核对保护分类。'
+        if (re.search('限速面板.*(?:干嘛|作用|什么用|做什么|咋用|怎么用)',question) and not all(k in compact for k in ('托管','RSS','删除','文件'))) or (
+                '暂停' in compact and 'RSS' in compact.upper() and re.search('不会动|不操作',compact)):
+            return '仅监控只看状态。开启托管后，限速时会暂停勾选的 RSS，并删除 qB 中未保护的任务和文件，先设好保护分类。'
+        if 'HR' in question.upper() and re.search('暂停做种|做种暂停|停止做种',compact):
+            return '把 qB 分类填进 HR 受保护分类。限速时下载中的暂停，做种中的限制上传，不删文件。仍要满足站内保种要求。'
+    if not re.search('不能|不要|并非|不是|不等于',compact) and re.search('(?:入账|到账|记账|上传量).{0,24}(?:三分之一|1/3|除以?三|除以?3)',compact):
+        return '三倍是单种上传的统计上限，不能按总上传量直接折算。实际入账看每个种子的体积、上传量和站规。'
+    if re.search('拉HR|攒HR|HR不够.*攒上传|删种.{0,6}(?:直接掉|降低)分享率|关掉分享',compact,re.I):
+        return 'HR 要看该站对这条种子的保种要求，达标前保持做种，别让自动清理误删。删本地任务不会直接扣掉历史分享率。'
+    return ''
 
 
 def writer_plan(panel,entries,key,focus,doc,turns,combined,facts,summary,tools,timeout):
@@ -841,7 +868,7 @@ def writer_plan(panel,entries,key,focus,doc,turns,combined,facts,summary,tools,t
         data['history'].pop(0)
     attempts=[]
     deadline=monotonic()+timeout
-    allow_standby=bool(nc_support.standby_url(nc_support.endpoint())) and timeout>=5
+    allow_standby=timeout>=5 and nc_support.standby_ready(panel)
     standby=False
     answer,reason=None,'超时'
     for _ in range(2):
@@ -855,6 +882,11 @@ def writer_plan(panel,entries,key,focus,doc,turns,combined,facts,summary,tools,t
         raw=nc_support.complete(panel,WRITER+TOOLS+SALES_STYLE,data,generate=True,
                                 timeout=budget,bounded=True,standby=standby)
         answer,reason=writer_check(raw,tools)
+        if answer and answer[0]=='chat':
+            corrected=technical_correction(combined,focus.get('topic'),answer[1])
+            if corrected:
+                answer=('corrected',corrected)
+                reason='核对保种、文件或记账规则'
         if raw is None:
             reason=nc_support.model_status.get()
         draft=raw.get('text','') if isinstance(raw,dict) else ''
@@ -876,6 +908,8 @@ def writer_plan(panel,entries,key,focus,doc,turns,combined,facts,summary,tools,t
 
 
 SALES_STYLE = """
+用买家听得懂的话讲事实，不说“不好编给你”“按店内历史资料”。没有实际案例时说明估算依据，不虚构租客或保证效果。不同站分别对应会员等级、黑白盒、Free 下载计量和单种限速，明确区分建议设置值和硬上限，资料冲突只提示具体不确定项。不要把租客推给上游。
+
 像熟悉商品的闲鱼卖家一样回答。先接买家最后一句，能一句说清就停，通常 30 到 60 字。质疑效果时说明估算依据和主要变量，不重复整段参数。买家问选哪款就先推荐并给一个理由，问能刷不就承接刚才的站点和会员状态。上轮提过资料时效、本轮没换站点或规则时，不必重复相同提醒。历史或冲突资料别说成现行保证。先给结论，通常一两句。不要每轮重复历史资料、备案、免责声明和整套参数，但有争议的资料保留必要限定。别主动报多个日期。
 议价、别人卖得便宜、送几天都属于协商，不是查库存。同款统一价，不跟价、不送天数。别把对方的报价当本店价格。比如“别人60”可以答“也看看那台剩多少流量、能用到哪天，我这边同款统一价哈”。只回答这个顾虑，不重复推销。
 讲新手用法直接说用浏览器打开预装工具，发货后有教程。不要提登录凭据。数据安全只解释备份、保种和删种风险。上传估算用满额度周期的条件表达，不代表当前机器余量。"""
@@ -1323,6 +1357,8 @@ def initial_plan(panel,db,cfg,item,q,buyer,messages,stamp,since,renewal_context=
                       recall=previous.get('slot',''),later=prior['later'] if prior else 0)
             if answer:
                 kind,text=answer
+                if kind=='corrected':
+                    return dict(info,intent='chat',engine='facts',text=text)
                 if kind in ('stock','buy') and requested_day:
                     return dict(info,intent='quote',prior_slot=prior['sku'],engine='facts',text=text,
                                 quote=dict(units=1,detail='new',target=requested_day,buy=kind=='buy'))
@@ -1678,6 +1714,10 @@ def base_render(panel,db,cfg,item,q,buyer,plan):
             draft=a.stock(panel,db,cfg,item,query,now,False,buyer)
             if not draft.get('offer',('',))[0].endswith('/'+str(end)):
                 return a.result('澄清需求','这个档期需要再核对具体时刻，先别拍。')
+            # A month inquiry has already disclosed this later slot. Keep its SKU
+            # across subsequent questions, subject to the original TTL and revision.
+            if end>rows[0]:
+                draft['offer']=(*draft['offer'][:2],2)
             if chosen<target:
                 draft['text']='目前没有满月的。'+draft['text']
         else:
