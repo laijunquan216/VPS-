@@ -1192,6 +1192,9 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
             self.assertNotIn('availability',payload)
             self.assertNotIn('price_cents',payload)
             def sell(*args,**kwargs):
+                if 'result' in args[2]:
+                    self.assertIn('01-26',args[2]['result']['截止'])
+                    return dict(text='有的，{型号}，{价格}，{满流量}，可用到{截止}。')
                 with self.a.monitor.db() as db:
                     db.execute('UPDATE servers SET is_rented=1 WHERE reset_day=24')
                 return dict(text='可以预装工具。',tool='stock')
@@ -1200,7 +1203,7 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
             for word in ('预装','01-26','72 元'):
                 self.assertIn(word,answer)
             self.assertNotIn('01-24',answer)
-            self.assertEqual(model.call_count,3)
+            self.assertEqual(model.call_count,4)
 
     def test_v129_rejects_side_effects_and_private_content(self):
         for raw in [dict(tool='send_email'),dict(tool='stock',price=1),dict(tool='stock',buyer='u2'),
@@ -1242,3 +1245,69 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
             self.assertIn('01-26',reply)
             self.assertIn('72 元',reply)
             self.assertNotIn('01-24',reply)
+
+    def test_v130_bargaining_and_technical_context(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete') as model:
+            model.return_value=dict(tool='stock')
+            for q in ('便宜点不','别人60'):
+                reply=self.ask_trial(q)
+                self.assertIn('统一',reply)
+                self.assertNotIn('01-24',reply)
+                self.assertEqual(model.call_args.args[2]['tools'],[])
+            for q,answer in [
+                ('一个月真刷60T？','满流量一个周期估计能传 60–90T，种子热度会影响结果。'),
+                ('到账多少','机器上传估算，不是站内到账保证。'),
+                ('RS流量多少','每月 120TB 双向，不代表机器当前剩余流量。'),
+                ('HR咋办','机器到期也不代表站内保种要求就结束了。')]:
+                model.return_value=dict(text=answer)
+                self.assertEqual(self.ask_trial(q),answer)
+
+    def test_v130_grounded_second_turn_and_final_recheck(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete') as model:
+            model.side_effect=[dict(tool='stock'),dict(text='有的，{型号}，{满流量}，{价格}，可用到{截止}。')]
+            reply=self.ask_trial('有货吗')
+            self.assertTrue(reply.startswith('有的，RS1000'),reply)
+            self.assertIn('120T 满流量',reply)
+            self.assertIn('01-24',reply)
+            self.assertIn('72 元',reply)
+            self.assertEqual(model.call_args.args[2]['result']['价格'],'72 元')
+            self.assertNotIn('sku',str(model.call_args.args[2]))
+            def sold(*args,**kwargs):
+                with self.a.monitor.db() as db:
+                    db.execute('UPDATE servers SET is_rented=1 WHERE reset_day=24')
+                return dict(text='{价格}一台哈。')
+            model.side_effect=lambda *a,**kw:sold(*a,**kw) if "result" in a[2] else dict(tool="stock")
+            self.assertEqual(self.ask_trial('多少钱'),'72 元一台。')
+            self.assertEqual(model.call_count,4)
+
+    def test_v130_template_and_fact_guards(self):
+        for raw in (None,{},dict(text=1),dict(text='{价格}',tool='buy'),
+                    *[dict(text=t) for t in ('只要99元','{价格}到1号','{价格}{}','{价格}{价格}',
+                         '可用到{价格}','{价格}台','{价格}包售后','密码{价格}','{截止}')]):
+            self.assertIsNone(dialog.checked_template(raw,['价格']),raw)
+        for t in ('这台现在满流量','剩余120T','只要72元','保证到账','满流量一直有'):
+            self.assertIsNone(dialog.writer_check(dict(text=t),[])[0],t)
+        self.assertEqual(dialog.checked_template(dict(text='{价格}一台。'),['价格']),'{价格}一台。')
+
+    def test_v130_config_change_drops_inflight_reply(self):
+        self.start()
+        def changed(*args,**kwargs):
+            with self.a.monitor.db() as db:
+                db.execute('UPDATE nc_console SET rev=rev+1')
+            return dict(text='{价格}一台。')
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',side_effect=lambda *a,**kw:changed(*a,**kw) if "result" in a[2] else dict(tool="stock")) as model:
+            self.incoming('多少钱')
+            base.console.tick(self.a)
+            self.assertEqual(model.call_count,2)
+            self.assertFalse(self.sent)
+
+    def test_v130_offline_negotiation_chain(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',return_value=None):
+            for q,expected in [('便宜点不','统一价'),('别人60','对比'),('送几天','没法额外送'),
+                               ('算了考虑下','慢慢考虑'),('对了教程有吗','图文教程'),('行吧多少钱','72 元一台')]:
+                response=self.ask_trial(q)
+                self.assertIn(expected,response)
+                self.assertNotIn('01-24',response)

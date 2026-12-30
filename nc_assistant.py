@@ -621,6 +621,7 @@ def handle(panel, db, cfg, yd, emit, path, candidate, since=0):
     params = dict(account_id=shop, chat_id=chat)
 
     purchase = next((b for b in listings(cfg,item) if b.get('sku','').startswith('p:')),None) if cfg.get('purchase_lock') else None
+    version = panel.nc_console.state(db)['rev']
     baseline=current(db, shop, chat)
     def claim(status, topic):
         with db:
@@ -628,7 +629,7 @@ def handle(panel, db, cfg, yd, emit, path, candidate, since=0):
             old = current(db, shop, chat)
             if old and (old['stamp'] >= stamp or blocked(db, shop, chat)):
                 return None
-            if status=='sending' and cfg.get('generative') and old!=baseline:
+            if status=='sending' and cfg.get('generative') and (old!=baseline or panel.nc_console.state(db)['rev']!=version):
                 return None
             if status=='sending' and draft.get('checkout'):
                 history = sorted(messages,key=lambda m:m['sent_at'],reverse=True)
@@ -783,7 +784,6 @@ def handle(panel, db, cfg, yd, emit, path, candidate, since=0):
         source={'generated':'AI 生成','facts':'AI 识别，NC 核验','fallback':'本地回退','local':'本地处理'}.get(draft['engine'],'本地')
         reason=(plan or {}).get('diagnostic','本地规则')
         emit('model_trace', label=source+' · '+reason)
-    version = panel.nc_console.state(db)['rev']
     rev = claim('sending', draft['topic'])
     if rev is None:
         return

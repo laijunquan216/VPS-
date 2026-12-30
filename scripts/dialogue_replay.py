@@ -322,6 +322,10 @@ def main():
                 diagnostic = (json.loads(case.config()['report']).get('diagnostics') or ['本地处理'])[-1]
                 print(' / '.join(parts), '→', case.sent[-1], '｜', diagnostic, flush=True)
                 if args.round16 and args.arm=='C':
+                    if parts[-1] in ('便宜点不','别人60','送几天') and any(
+                            word in case.sent[-1] for word in ('01-24','01-26','可用到','有现货')):
+                        failures.append((index,'议价误报档期'))
+                        print('验收失败',index,'议价误报档期')
                     if (parts[-1] in ('不够一台','一共多少') and '01-26' not in case.sent[-1]
                             or parts[-1]=='26号两台' and '不足' not in case.sent[-1]):
                         failures.append((index,'指定日期丢失'))
