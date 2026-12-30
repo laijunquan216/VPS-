@@ -323,7 +323,8 @@ def remember(panel,db,key,stamp,plan,draft,sent_ts):
         elif draft['offer'][0]:
             summary['slot']=draft['offer'][0]
     concerns=list(dict.fromkeys(summary.get('concerns',[])+plan['concerns']))
-    summary.update(topic=draft['topic'],progress=plan['intent'],concerns=concerns)
+    if plan['intent']!='estimate_total':
+        summary.update(topic=draft['topic'],progress=plan['intent'],concerns=concerns)
     put(panel,db,key,'summary',stamp,summary)
     if settings(db)['days'] and plan['facts']!=current.get('profile',{}) and 'manual' not in current.get('profile',{}):
         put(panel,db,key,'profile',stamp,plan['facts'])

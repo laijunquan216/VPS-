@@ -2037,3 +2037,61 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
         self.assertIn('95Mbps',issue('馒头单种设95Mbps。'))
         self.assertFalse(issue('馒头新种前72小时有3倍限制。'))
         self.assertIn('64位',issue('馒头64位或72小时内要注意。'))
+
+    def test_v142_r30_public_questions(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',return_value=None) as model:
+            self.ask_trial('馒头普通号')
+            model.reset_mock()
+            self.assertIn('11.875 MB/s',self.ask_trial('那95 Mbps是多少MB/s'))
+            self.assertIn('760 Mbps',self.ask_trial('那么95 MB/s换成多少Mbps'))
+            self.assertIn('上传和下载合计',self.ask_trial('满流量指什么'))
+            self.assertIn('不一样',self.ask_trial('剩余流量和站内上传一样吗'))
+            model.assert_not_called()
+
+    def test_v142_hypothetical_no_mutation(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',return_value=None):
+            self.assertIn('一台 72 元',self.ask_trial('想先拿一台试一下'))
+            self.assertIn('144 元',self.ask_trial('如果两台合计多少'))
+            self.assertIn('不够',self.ask_trial('假如拿9台总共多少钱'))
+            self.assertIn('一台 72 元',self.ask_trial('一共多少钱'))
+
+    def test_v142_preserve_bundle(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE="C"),patch("nc_support.complete",return_value=None):
+            self.assertIn('144 元',self.ask_trial('要两台试试看'))
+            self.assertIn('72 元',self.ask_trial('如果一台多少钱'))
+            self.assertIn('144 元',self.ask_trial('合计多少'))
+
+    def test_v142_tutorial_navigation(self):
+        self.start()
+        draft='下载任务在 qBittorrent 里看，手机上用浏览器打开它，就能查看每个任务的进度和速度；操作步骤发货后的教程里有。'
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',return_value=dict(text=draft)):
+            self.assertEqual(self.ask_trial('下载任务怎么看'),draft)
+        for bad in ['打开这个图文教程','点击教程入口','访问 example.com','已经锁定','只要72元','加微信']:
+            self.assertIsNone(dialog.writer_check(dict(text=draft+bad),[])[0],bad)
+
+    def test_v142_conditional_choice(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',return_value=dict(text='收到。')) as m:
+            self.ask_trial('说反了，馒头没V，猫站有V')
+            right='还是先刷猫站：你是 VIP，但有没有黄星？没有黄星的话就不享受免下载；馒头普通用户下 Free 也算下载。确认有黄星后，再以猫站为主刷。'
+            m.side_effect=[dict(text='猫站 VIP 就免下载。'),dict(text=right)]
+            self.assertEqual(self.ask_trial('那刷哪个'),right)
+            self.assertTrue(dialog.nc_consult.unqualified_exemption('没黄星不享受免下载，但VIP就免下载'))
+
+    def test_v142_repair_keeps_choice(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',return_value=dict(text='好。')) as m:
+            self.ask_trial('猫站有VIP，馒头没有VIP')
+            m.return_value=dict(text='刷猫站，单有VIP就免下载。')
+            reply=self.ask_trial('那刷哪个')
+            self.assertIn('有黄星再优先考虑猫站',reply)
+            self.assertNotIn('就免下载',reply)
+        self.assertFalse(dialog.technical_correction('三倍是限速吗','site','不是限速，三倍是站内记账上限。'))
+
+    def test_v142_task_outage(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',return_value=None):
+            self.assertIn('任务列表',self.ask_trial('下载任务怎么看'))

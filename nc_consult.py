@@ -81,7 +81,8 @@ def unit_answer(question):
     q=re.sub(r'[\s?？。]','',unicodedata.normalize('NFKC',question))
     if re.fullmatch(r'(?:Mbps|MB/s|MiB/s)(?:和|跟)(?:Mbps|MB/s|MiB/s)(?:有啥区别|有什么区别|区别)',q):
         return UNIT_NOTE
-    match=re.fullmatch(r'(\d{1,6}(?:\.\d{1,6})?)(Mbps|MB/s|MiB/s|Gbps)(?:换算成|等于|是|合|=)?多少(Mbps|MB/s|MiB/s|Gbps)',q)
+    q=re.sub(r'^(?:那么|那|请问|帮我算下|所以|比如|如果是)(?:把)?','',q)
+    match=re.fullmatch(r'(\d{1,6}(?:\.\d{1,6})?)(Mbps|MB/s|MiB/s|Gbps)(?:换算成|换成|折合|等于|是|合|=)?多少(Mbps|MB/s|MiB/s|Gbps)',q)
     if not match:
         return ''
     n,source,target=match.groups()
@@ -194,6 +195,8 @@ def unqualified_exemption(part):
         for claim in re.finditer(r'免(?:计|算)?下载|不(?:计|算)(?:入)?下载|下载(?:量)?不(?:计|算|入账|扣)',clause):
             before=clause[:claim.start()]
             after=clause[claim.end():]
+            if re.search(r'(?:不享受|不享有|不能享受|不符合|不具备|没法享受|无法享受)$',before):
+                continue
             if re.search(r'(?:不能|不应|不可|没法|无法|不代表|不等于|不自动|不一定|不算|并非|不是|别|是否)(?:直接|当成|按|认定|说|算|就|享受|自动|能|有|可以|你|是|会){0,5}$',before):
                 continue
             if re.match(r'(?:量)?(?:就?不算你享有|条件|资格|权益|待遇|规则|得|要|需|还要|还需|取决于|看|不成立|不满足|要看)',after):
