@@ -773,40 +773,55 @@ def writer_check(raw,tools):
     reason=nc_memory.privacy_reason(norm)
     if reason:
         return None,reason
-    public=nc_memory.public_terms(norm)
+    reason=commercial_reason(norm)
+    if reason:
+        return None,reason
+    return (tool or 'chat',text.strip()),''
+
+
+def commercial_reason(norm):
+    # Remove only the negated predicate, never exempt its sentence. A second
+    # promise, concrete price or date in the same clause must still be checked.
+    public=re.sub(r'\s+','',nc_memory.public_terms(norm))
+    if re.search(r'(?:不是|并非|不能|不会|不得|没有)(?:没|不|无法|不能|不会)(?:给你)?(?:保证|保底|优惠|降价|打折)',public):
+        return '不能承诺交易、代办或效果'
+    public=re.sub(r'(?:不是|并非|不构成|不代表)(?:这台|机器|实测|每天|每月|每日|站内|入账|到账|上传){0,3}(?:的)?(?:保证|保底)', '估算',public)
+    public=re.sub(r'(?:不能|别|不要)(?:拿|把)(?:这个数|这个|估算值|它|这数)当(?:作)?(?:保底|保证)|(?:别|不要)按一定能用(?:完|满)来算','看实际情况',public)
     public=re.sub(r'(?:不会|不敢|不做|不作|无法|不能|没法|不是|不)(?:给你|做|作)?(?:保证|保底)','不确定',public)
     public=re.sub(r'(?:不能|不支持|不提供|不再|没有|不)(?:再|额外)?(?:便宜|优惠|降价|打折|赠送|送几天)','不议价',public)
     public=re.sub(r'开通(?=了?\s*(?:馒头)?\s*(?:VIP|会员))','办理',public,flags=re.I)
-    public=re.sub(r'(?:不是|并非|不构成)(?:站内)?(?:入账|到账)保证','不等于入账',public)
-    public=re.sub(r'不代表(?:机器)?(?:当前)?剩余流量','不代表实际余量',public)
-    public=re.sub(r'(?:按|如果是)?满流量(?=(?:跑)?(?:一(?:个)?|整)?(?:完整)?周期|的经验)','满额度',public)
+    public=re.sub(r'(?:不是|并非|不代表)(?:机器)?(?:当前|现在)?剩余(?:流量|量)','不代表实际余量',public)
+    public=re.sub(r'(?:按|如果是)?满流量(?=的?(?:跑)?(?:一(?:个)?|整)?(?:完整)?周期|的经验)','满额度',public)
     public=public.replace('机器到期也不代表','租期结束也不代表')
     # A comparison question and an explanation of the billing cycle are
     # not offers. Match just the public phrase; still validate the rest.
     public=re.sub(r'(?:可|能)?用到(?:哪天|几号|什么时候|啥时候)(?=$|[，,。?？!！、\s])','使用期限',public)
     public=re.sub(r'(?:不是|并非|不按)(?:从|按)?下单(?=当?天|日|时间|那天|起算)','不按购买',public)
     public=re.sub(r'不确定到期前(?:能)?刷完','不一定够时间刷完',public)
-    public=re.sub(r'(?:不是|并非|不作|没有)(?:每天|每月|每日)保底','有波动',public)
-    public=re.sub(r'不享受(?:促销|下载)?优惠|(?:黑白盒和|下载)优惠(?=有冲突|失效)','站点记账规则',public)
+    public=re.sub(r'不享受?(?:促销|下载)?优惠|(?:黑白盒[和及]|下载)优惠(?:规则)?(?=有冲突|失效)','站点记账规则',public)
     public=re.sub(r'不会(?:操作\s*RSS、改动\s*qB\s*任务或)?删除文件','不改文件',public,flags=re.I)
+    public=re.sub(r'用到(?:下一次|下次)(?:流量)?重置日?', '按重置周期',public)
+    public=re.sub(r'(?<![\d./-])\d+(?:\.\d+)?-\d+(?:\.\d+)?(?=(?:TB?|TiB|MB/s|Mbps)(?![a-z]))','范围',public,flags=re.I)
+    public=re.sub(r'(?:上下行|双向|上传下载|下载上传)合计(?=\d+(?:\.\d+)?(?:TB?|TiB)(?![a-z]))','双向额度',public,flags=re.I)
     # Static sizes, rates, hours and estimates do not represent a sale.
-    if (nc_consult.FORBIDDEN.search(public) or COMMITMENT.search(public.replace('不限速','无单种限制'))
-            or re.search(r'送你|多送|免费延长|给你留|已.{0,4}(?:收款|发出|预订)|\{事实\}',public)):
-        return None,'不能承诺交易、代办或效果'
+    if (re.search(r'(?:^|\s)root\s*[:=]',norm,re.I) or nc_consult.FORBIDDEN.search(public) or COMMITMENT.search(public.replace('不限速','无单种限制'))
+            or re.search(r'送你|多送|送[一二三四五六七八九十两几0-9]+[天周月]|已收钱|已到账|包刷完|包到账|免费延长|给你留|已.{0,4}(?:收款|发出|预订)|\{事实\}',public)):
+        return '不能承诺交易、代办或效果'
     if '教程' in norm:
         # Permit opening software without inviting the buyer to open a link.
-        description=re.sub(r'打开\s*(?:预装的?\s*)?(?:工具|软件|浏览器|Vertex|qB(?:ittorrent)?|限速面板)', '使用软件',norm,flags=re.I)
-        description=re.sub(r'浏览器打开(?=就(?:能|可以)操作)','浏览器使用',description)
+        description=re.sub(r'打开\s*(?:(?:上面|里面|预装|装好)的?\s*)?(?:工具|软件|浏览器|Vertex|qB(?:ittorrent)?|限速面板)', '使用软件',norm,flags=re.I)
+        description=re.sub(r'浏览器打开(?=(?:就(?:能|可以))?操作)','浏览器使用',description)
         if (not re.search('发货后|交付后|收到后|后续',norm)
                 or re.search('点击|入口|地址|发送|发你|发给|打开|《|跳转|点开|复制',description)):
-            return None,'只说明发货后提供教程'
+            return '只说明发货后提供教程'
     public=re.sub('一台(?=(?:远程|德国|放在|可以|能|用来|用于|服务器|电脑))','单台',public)
     if re.search(r'^(?:[0-9.]+|[一二三四五六七八九十百]+)[！。]?$|可租|可拍|卖完|售完|已订|可下单|已卖|已租|可供|已售|可以拍|'
                  r'有货|缺货|没货|现货|库存|售罄|有售|还能租|可用到|到期|用到|还有.{0,4}台|剩余|还剩|满流量|'
                  r'[¥￥$]|[一二三四五六七八九十零两百千万\d.]+\s*(?:元|块|折|日|号|台)|'
                  r'\d+[-/]\d+|(?:价格|单价|报价|租金|售价|一共|合计|只要|每台|租期)\s*(?:为|是|收)?\s*[一二三四五六七八九十两\d]',public):
-        return None,'交易数字和可售状态交给 NC 查询'
-    return (tool or 'chat',text.strip()),''
+        return '交易数字和可售状态交给 NC 查询'
+    return ''
+
 
 
 def writer_plan(panel,entries,key,focus,doc,turns,combined,facts,summary,tools,timeout):
@@ -860,7 +875,7 @@ def writer_plan(panel,entries,key,focus,doc,turns,combined,facts,summary,tools,t
 
 
 SALES_STYLE = """
-像熟悉商品的闲鱼卖家一样回答。买家问选哪款就先推荐并给一个理由，问能刷不就承接刚才的站点和会员状态。上轮提过资料时效、本轮没换站点或规则时，不必重复相同提醒。历史或冲突资料别说成现行保证。先给结论，通常一两句。不要每轮重复历史资料、备案、免责声明和整套参数，但有争议的资料保留必要限定。别主动报多个日期。
+像熟悉商品的闲鱼卖家一样回答。先接买家最后一句，能一句说清就停，通常 30 到 60 字。质疑效果时说明估算依据和主要变量，不重复整段参数。买家问选哪款就先推荐并给一个理由，问能刷不就承接刚才的站点和会员状态。上轮提过资料时效、本轮没换站点或规则时，不必重复相同提醒。历史或冲突资料别说成现行保证。先给结论，通常一两句。不要每轮重复历史资料、备案、免责声明和整套参数，但有争议的资料保留必要限定。别主动报多个日期。
 议价、别人卖得便宜、送几天都属于协商，不是查库存。同款统一价，不跟价、不送天数。别把对方的报价当本店价格。比如“别人60”可以答“也看看那台剩多少流量、能用到哪天，我这边同款统一价哈”。只回答这个顾虑，不重复推销。
 讲新手用法直接说用浏览器打开预装工具，发货后有教程。不要提登录凭据。数据安全只解释备份、保种和删种风险。上传估算用满额度周期的条件表达，不代表当前机器余量。"""
 
@@ -876,6 +891,12 @@ def price_question(q):
 def continuity(q,turns,facts,entries,key,last):
     """Use the recent subject only for short, unambiguous follow-ups."""
     plain=nc_knowledge.normalized(q)
+    site=facts.get("站点")
+    if re.fullmatch('(?:我|我才)?不信(?:啊|呢)?|真的假的|靠谱吗',plain) and re.search(r'60\s*[-–~到至]\s*90\s*T',last,re.I):
+        return '这是满额度跑一个周期的经验估算，种子少或热度低就会少些，站内入账还得看站规。'
+    if site and nc_memory.site_name(q)==site and facts.get('会员')=='已开通 VIP' and re.fullmatch(
+            r'(?:我|现在|又|把|刚|已经){0,6}'+re.escape(site)+r'(?:的)?(?:会员|vip)(?:开了|开通了|续了)',plain):
+        return f'好，那{site}就按 VIP 来看。'
     if re.fullmatch('(?:老板|你好)?在(?:不|吗|么|不在)',plain):
         return '在的，想了解哪款？'
     if re.fullmatch('(?:好的?|行|行吧)?(?:谢谢|我先看看|多谢|好)',plain):
@@ -884,12 +905,26 @@ def continuity(q,turns,facts,entries,key,last):
         return 'PT 是私有种子站，下载后通常还要继续做种，留意站里的分享率和保种要求。'
     if re.fullmatch('(?:这台|这款|机器|服务器)?(?:啥|什么)配置',plain):
         return entries[key]['spec']
-    site=facts.get('站点')
     def reviewed(name):
         item=entries.get(name,{})
         if item.get('enabled') and item.get('scope','') in ('',key) and not nc_memory.privacy_reason(item['body']):
             return item['body']
         return ''
+    # The provider failed. Reuse only enabled seller material for this product.
+    if key=='rs' and re.fullmatch(r'(?:一个月|每月|一月|一期)(?:真|大概)?(?:能|可以)?(?:刷|跑|上传)(?:到|出)?(?:几十t|多少t?)(?:吗|么|啊)?',plain):
+        return reviewed('rs_estimate')
+    if site=='憨憨' and re.fullmatch(r'(?:我)?憨憨也?(?:想刷|能刷吗|能用吗)',plain):
+        return reviewed('hh_box')
+    if re.fullmatch(r'hr(?:怎么|咋)(?:办|处理|弄)',plain):
+        return '有 HR 的种要按站规保种，达标前别让自动删种清掉它。你是哪个站？'
+    if '保种' in last and re.fullmatch(r'(?:提前)?删种会(?:封|封号|有事)(?:吗|不|么)?',plain):
+        return '没达标就删可能记 HR，处罚看站规。先核对做种时间和分享率。'
+    if re.fullmatch(r'(?:服务器|机器|盒子)?(?:坏了|出问题了)(?:怎么|咋)办',plain):
+        return '直接在这里说下哪个功能用不了、有什么报错，截图记得遮住个人信息。'
+    if re.fullmatch(r'(?:我)?(?:连)?电脑(?:都|也)?(?:不咋会|不太会|不会)(?:用|操作)?',plain):
+        return '用浏览器就能操作，发货后有图文教程，卡在哪一步可以在这里问。'
+    if '可预装' in entries.get(key,{}).get('spec','') and re.fullmatch(r'(?:买了|到手)?你(?:能|可以)?帮我?装(?:吗|不|么)?',plain):
+        return guidance('预装',entries[key])
     if re.search('会员|vip',plain) and '限速' in plain and not site:
         return '你说的是哪个站？会员能不能免单种限速，各站规定不同。'
     if '哪个站' in last and '限速' in last and site=='馒头' and nc_memory.site_name(q)==site:
@@ -899,7 +934,7 @@ def continuity(q,turns,facts,entries,key,last):
             return reviewed('mt_vip' if facts.get('会员')=='已开通 VIP' else 'mt_box')
         if site=='憨憨':
             return reviewed('hh_box')
-    if re.fullmatch('(?:刷哪个|哪个站)(?:划算|比较好|更好)',plain):
+    if re.fullmatch('(?:刷哪个|哪个站)(?:划算|比较好|更好)?',plain):
         levels=facts.get('各站会员',{})
         if levels.get('馒头')=='已开通 VIP' and '不计下载' in reviewed('mt_vip'):
             return '想保分享率，优先用你开了 VIP 的馒头。按历史权益不计下载，上传还要看站内统计规则。'
@@ -1140,6 +1175,31 @@ def initial_plan(panel,db,cfg,item,q,buyer,messages,stamp,since,renewal_context=
         profile=entries[key]
         focus=nc_consult.focus(key,combined,facts,old_focus)
         focus['listing']=bound_key
+        if writer and not cross and not fragments:
+            follow=previous.get('progress')=='two_periods' and (
+                a.YES.fullmatch(q) or re.fullmatch('(?:那|两期)?(?:一共|总共|合计|总价)?(?:多少[钱元]?|到几号|怎么拍|怎么租)',plain))
+            extra=re.fullmatch(r'(?:那|那就|我想|可以|能不能|能)?(?:再|多)?(?:加|延长|多租|加租)(?:一|1)个?(?:月|周期|期)(?:呢|吗|吧|行吗|可以吗)?',plain)
+            double=re.fullmatch(r'(?:那|我想|我要|要|能|可以)?(?:直接|一次|连续|连着)?(?:连租|租)?(?:两|二|2|俩)个?(?:月|周期|期)(?:呢|吗|吧|多少钱|一共多少钱|可以吗)?',plain)
+            if extra or double or follow:
+                if renewal_context or (extra and not prior and a.nc_renewal.leases(db,cfg['cookie_id'],buyer,int(now.timestamp()))):
+                    return local_plan('lease_info')
+                # A read-only two-period quote must not seed a single-unit checkout.
+                if follow:
+                    hint=previous.get('period_hint',{})
+                    if (hint and hint['rev']==panel.nc_console.state(db)['rev']
+                            and 0<=int(now.timestamp())-hint['ts']<900):
+                        return local_plan('two_periods',slot=hint['slot'])
+                    return dict(local_plan('clarify'),text='想连租的是哪天到期的那台？')
+                if previous.get('progress')=='two_periods' and extra:
+                    return dict(local_plan('clarify'),text='刚才算的是两期，你想一共租几期？')
+                slot=prior['sku'] if prior else ''
+                if bundle or ((previous.get('slot') or prior) and (not slot or previous.get('slot')!=slot)):
+                    return dict(local_plan('clarify'),text='想连租的是哪天到期的那台？')
+                if extra and not slot:
+                    return dict(local_plan('clarify'),text='想新租一台连用两期，还是给原来的机器续一期？')
+                return local_plan('two_periods',slot=slot)
+            if duration_objection(plain) and not bundle:
+                return local_plan('longer',objection=True)
         if date_hint and not prior and re.fullmatch(r'\d{1,2}号',plain):
             return None  # retain the original start/end follow-up state
         # A price question about the offered day refers to that exact expiry.
@@ -1441,6 +1501,42 @@ def initial_plan(panel,db,cfg,item,q,buyer,messages,stamp,since,renewal_context=
         return dict(intent='clarify',text='你想问的是哪个站点或哪款机器？',engine='fallback',diagnostic='上下文处理异常')
 
 
+def period_quote(panel,db,cfg,item,slot):
+    """Indicative consecutive periods only. No checkout offer or quantity of two."""
+    import nc_assistant as a
+    bound=a.listings(cfg,item)
+    match=product(panel,db,bound)
+    def say(text):
+        return a.result('连续两期咨询',text)
+    if not match:
+        return say('这款的连租条件需要卖家确认。')
+    binding=bound[0]
+    price=match[0][match[1]]['price']
+    if re.search('每天|按天|日租|/天|每日',price):
+        return say('这款按天计费，想用到几月几号？')
+    now=nc_orders.clock(panel)
+    active=nc_orders.locks(db,now)
+    choices=[]
+    for sku,_,opt in nc_ydisks.available(panel,db,now):
+        if not pool_matches(binding['sku'],sku) or (slot and slot!=sku):
+            continue
+        row=opt['row']
+        first=opt['ends']
+        second=int(panel.build_server_reset_datetime(row,datetime.fromtimestamp(first,panel.TIMEZONE)).timestamp())
+        if not nc_orders.blocked(active,row['id'],first,second):
+            choices.append((first,second,sku))
+    if not choices:
+        return say(('刚才那档' if slot else '这款')+'暂时查不到能连租两期的现货。')
+    first,second,sku=min(choices)
+    renewal=cfg.get('renewals',{}).get(binding['sku'][2:],{}).get('amount_cents')
+    if not renewal and re.search(r'(?:^|[，。；])\s*续租同价(?:[。；，]|$)',price):
+        renewal=binding['amount_cents']
+    amount=f"两期合计 {(binding['amount_cents']+renewal)/100:.2f} 元" if renewal else '续租价格需卖家确认'
+    draft=say(f'首期到 {a.when(panel,first)}，原机再租一期可到 {a.when(panel,second)}，{amount}。连租需人工确认，别拍两件。')
+    draft['period_hint']=dict(slot=sku,ts=int(now.timestamp()),rev=panel.nc_console.state(db)['rev'])
+    return draft
+
+
 def base_render(panel,db,cfg,item,q,buyer,plan):
     """Resolve facts again after remote calls. A model plan cannot start a checkout."""
     import nc_assistant as a
@@ -1462,6 +1558,8 @@ def base_render(panel,db,cfg,item,q,buyer,plan):
         if len(set(policy))==1:
             info='这款'+policy[0]+'管理员权限。'
         return a.result('权限说明',info)
+    if intent=='two_periods':
+        return period_quote(panel,db,cfg,item,plan['slot'])
     if intent=='renew_policy':
         match=product(panel,db,a.listings(cfg,item))
         price=match[0][match[1]]['price'] if match else ''

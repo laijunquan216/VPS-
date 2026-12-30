@@ -263,6 +263,9 @@ def remember(panel,db,key,stamp,plan,draft,sent_ts):
         recent.append(dict(role='卖家',ts=sent_ts,text=draft['text'][:300]))
     put(panel,db,key,'recent',stamp,recent[-60:])
     summary=current.get('summary',{})
+    summary.pop('period_hint',None)
+    if draft.get('period_hint'):
+        summary['period_hint']=draft['period_hint']
     if plan.get('focus'):
         summary['focus']=plan['focus']
     if draft.get('offer'):

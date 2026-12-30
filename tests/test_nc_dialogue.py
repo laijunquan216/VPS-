@@ -1383,3 +1383,56 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
                 release.set()
             self.assertTrue(ended.wait(1))
             conn.request.assert_not_called()
+
+    def test_v132_discussion_and_mixed_claims(self):
+        for t in ('60-90T 只是经验估算，不是实测保证。不能拿这个数当保底。',
+                  '按满流量的一个周期算，上下行合计 120TB，不是当前剩余量。',
+                  '这档是用到下一次流量重置，别按一定能用完来算。',
+                  '前 72 小时不享促销优惠，黑白盒及优惠规则有冲突。',
+                  '用浏览器打开上面的工具就能操作，发货后会提供教程。',
+                  '用浏览器打开操作就行。发货后会提供图文教程。'):
+            self.assertEqual(dialog.writer_check(dict(text=t),[])[0],('chat',t))
+        for t in ('不是实测保证，但我保证能刷完','不能不保证到账','不是不保证','不享促销优惠，我给你优惠',
+                  '不是当前剩余量，现在还剩100T','上下行合计120TB，合计144元','不能拿这个数当保底，但保底60T',
+                  '用浏览器打开工具，发货后点开教程','同款统一价，送三天','不是实测保证，已帮你锁定'):
+            self.assertIsNone(dialog.writer_check(dict(text=t),[])[0],t)
+
+    def test_v132_consecutive_same_server(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',return_value=None):
+            self.step()
+            self.assertIn('01-26',self.ask_trial('要26号的'))
+            text=self.ask_trial('再加一个月')
+            self.assertIn('02-26',text)
+            self.assertIn('144',text)
+            self.assertIn('02-26',self.ask_trial('好'))
+            with self.a.monitor.db() as db:
+                self.assertFalse(db.execute('SELECT 1 FROM nc_purchase_prompt').fetchone())
+                self.assertFalse(db.execute('SELECT 1 FROM nc_orders').fetchone())
+                db.execute("UPDATE servers SET next_rent_status='reserved' WHERE reset_day=26")
+            self.assertIn('查不到',self.ask_trial('两期多少钱'))
+
+    def test_v132_longer_then_extra(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',return_value=None):
+            self.step()
+            self.assertIn('01-24',self.ask_trial('租期太短了'))
+            self.assertIn('01-26',self.ask_trial('能长点不'))
+            self.assertIn('02-26',self.ask_trial('再加一个月'))
+
+    def test_v132_second_period_locked(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',return_value=None):
+            self.assertIn('02-24',self.ask_trial('直接租两期'))
+            with self.a.monitor.db() as db:
+                reset=self.a.build_server_reset_datetime(db.execute('SELECT * FROM servers WHERE id=2').fetchone(),self.now)
+            start=int(reset.timestamp())
+            with patch('nc_orders.locks',return_value={2:[dict(starts=start,ends=start+3600)]}):
+                self.assertIn('查不到',self.ask_trial('一共多少钱'))
+
+    def test_v132_outage_context(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',return_value=None):
+            self.assertIn('VIP',self.ask_trial('我现在又把憨憨会员开了'))
+        self.assertIn('估算',dialog.continuity('我不信',[],{}, {},'','机器上传约 60–90T。'))
+        self.assertNotIn('估算',dialog.continuity('我不信',[],{}, {},'','这款按天算。') or '')
