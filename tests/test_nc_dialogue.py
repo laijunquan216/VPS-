@@ -1714,3 +1714,58 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
             self.assertIn('备份',self.ask_trial('文件呢，会被动吗'))
         for private in ('我用手机号登录','手机关机，验证码发一下','我用手机，13800138000'):
             self.assertFalse(dialog.clean_question(a,private))
+
+    def test_v137_policy_followup(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete') as model:
+            self.assertIn('72 元',self.ask_trial('续租多少'))
+            self.assertIn('建议',self.ask_trial('提前多久问比较好'))
+            self.assertIn('72 元',self.ask_trial('多少钱？'))
+            self.assertIn('管理员权限',self.ask_trial('root给不'))
+            model.assert_not_called()
+        with self.a.monitor.db() as db:
+            self.assertFalse(db.execute('SELECT 1 FROM nc_renewals').fetchone())
+            for q in ['我的续租多少钱','给我续租一个月','续租多少，帮我续一下']:
+                self.assertFalse(dialog.policy_question(self.a,db,{},'item1','u1',q))
+
+    def test_v137_renewal_override(self):
+        self.form.update(renew_group='1',renew_item='r1',renew_price='88')
+        self.start()
+        answer=self.ask_trial('这款续租多少钱？')
+        self.assertIn('88 元',answer)
+        self.assertNotIn('同价',answer)
+        self.assertIsNone(dialog.renewal_price({},dict(sku='p:1',amount_cents=7200),'价格另议'))
+
+    def test_v137_support(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete') as model:
+            for q,draft,term in [('PT是啥','PT 是私密测速分享社区。','Private Tracker'),
+                                 ('有HR的种子怎么办','未保护的文件会删除。','HR 保护'),
+                                 ('数据安全吗','HR 是保种考核。','备份')]:
+                model.return_value=dict(text=draft)
+                self.assertIn(term,self.ask_trial(q))
+                self.assertIn(term,str(model.call_args.args[2]['context']))
+            self.assertEqual('好，慢慢考虑。',self.ask_trial('行考虑下'))
+            self.assertEqual(model.call_count,3)
+        self.assertFalse(dialog.technical_correction('数据安全吗','','建议在本地另存备份。'))
+
+    def test_v137_advice(self):
+        advice='想续租的话，建议到期前几天问一下。'
+        self.assertTrue(dialog.writer_check(dict(text=advice),[])[0])
+        for suffix in ('只要72元。','已经给你留好了。','保证有货。'):
+            self.assertFalse(dialog.writer_check(dict(text=advice+suffix),[])[0])
+
+    def test_v137_custom_delivery_does_not_assume_root(self):
+        self.start()
+        with self.a.monitor.db() as db:
+            db.execute("UPDATE monitor_settings SET delivery_template='custom-template' WHERE id=1")
+        answer=self.ask_trial('root给不')
+        self.assertIn('卖家确认',answer)
+        self.assertNotIn('custom-template',answer)
+
+    def test_v137_trial_still_rejects_auto_renew(self):
+        data=dict(self.form,renew_group='1',renew_item='r1',renew_price='88',auto_renew=1,confirm_renew=1)
+        before=self.config()['rev']
+        self.client.post('/sales/console',data=dict(data,action='save',rev=before,_csrf=self.token))
+        self.assertEqual(self.config()['rev'],before)
+        self.assertFalse(self.config()['active'])

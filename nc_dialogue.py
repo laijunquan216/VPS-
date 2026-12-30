@@ -309,6 +309,11 @@ def guidance(q,profile):
     return TUTORIAL
 
 
+PT_INTRO=re.compile(r'PT(?:是啥|是什么|啥意思|什么意思|指什么|怎么理解)|什么是PT',re.I)
+DATA_SAFETY=re.compile(r'(?:数据|隐私|文件).{0,6}(?:安全|会丢|泄露|保密|备份|丢失)')
+HR_HELP=re.compile(r'HR.{0,10}(?:怎么办|咋办|怎么处理|怎么保|怎么弄)',re.I)
+
+
 def model_context(payload):
     """Separate the writer's source material from local outage answers."""
     public=dict(payload)
@@ -331,6 +336,13 @@ def model_context(payload):
             '开启托管前先核对 qB 分类。限速时暂停所选 RSS，未保护任务及文件会删除，保留分类暂停，'
             'HR 受保护分类下载暂停，做种限上传。恢复时间由 Netcup 决定。'
             '选择 RSS 只决定范围，托管同时管理 qB。介绍托管一定说清未保护文件会删除。'))
+    question=re.sub(r'\s+','',public.get('question',''))
+    if PT_INTRO.search(question):
+        context.append(('PT 入门','PT 是 Private Tracker。私有站点通过 BT 分享资源，下载后继续做种，把数据上传给其他会员。站点按规则统计上传下载。'))
+    if DATA_SAFETY.search(question):
+        context.append(('数据安全','重要文件在本地另存备份，重装、清理和退租前先导出。保种不能替代备份。不要承诺绝对安全、自动备份或能恢复，不在聊天索取登录凭据。'))
+    if HR_HELP.search(question):
+        context.append(('HR 操作','先看种子页考核条件，达标前保持做种并排除自动删种。开启限速托管时要将对应 qB 分类设为 HR 保护。'))
     if context:
         public['context']=context
     return public
@@ -587,11 +599,24 @@ OLD_RENT = re.compile(r'(?:以前|之前|上次|原来|已经|曾经|前阵子|�
 RENEW = re.compile(r'接着租|继续租|续租|续费|能续|可以续|怎么续|续还是|续多少钱|续一个月|续多久|续一下|想续|考虑续')
 
 
+PUBLIC_PRICE=re.compile(r'(?:多少(?:钱|元|米)?|啥价|什么价|怎么收费|怎么收|价格|价钱|同价|贵)[呢啊呀吗不]*')
+RENEW_TIMING=re.compile(r'(?:那|一般)?(?:到期前|提前)(?:多久|几天|多早)(?:问|联系|说|咨询|申请)(?:一下|你|卖家)?(?:比较好|合适|比较合适|好)?[呢呀啊]?')
+
+
+def policy_followup(q):
+    plain=nc_knowledge.normalized(q)
+    return (re.fullmatch('我?还没(?:买|拍|下单|租)[呀呢啊]?',plain)
+            or RENEW_TIMING.fullmatch(plain) or PUBLIC_PRICE.fullmatch(plain))
+
+
 def policy_question(panel,db,cfg,item,buyer,q):
     import nc_assistant as a
     if not RENEW.search(q) or not clean_question(a,re.sub('续费|续租','政策',q)) or OLD_RENT.search(q) or re.search(
             '原机|我的|这台帮|订单|到期时间|文件|数据|重置|帮我|给我|我要续|续一个|续一下|办理|已租|在租|付款|退款',q):
         return False
+    public=re.fullmatch(r'(?:老板|请问|问下|那)?(?:这个|这款|这台)?续[租费](?:一期|一个月)?(?:要)?(.+)',nc_knowledge.normalized(q))
+    if public and (PUBLIC_PRICE.fullmatch(public[1]) or RENEW_TIMING.fullmatch(public[1])):
+        return True
     if not re.search('以后|将来|到时候|后续|能|可以|贵|价格|多少钱|同价|怎么收费|价钱',q):
         return False
     if re.search('以后|将来|到时候|后续',q):
@@ -812,6 +837,8 @@ def commercial_reason(norm):
     public=re.sub(r'(?:不是|并非|不代表)(?:机器)?(?:当前|现在)?剩余(?:流量|量)','不代表实际余量',public)
     public=re.sub(r'(?:按|如果是)?满流量(?=的?(?:跑)?(?:一(?:个)?|整)?(?:完整)?周期|的经验)','满额度',public)
     public=public.replace('机器到期也不代表','租期结束也不代表')
+    public=re.sub(r'(?:想|打算)续租(?:的话)?(?=[，,]?(?:建议|可以提前|提前|到期前))','继续使用',public)
+    public=re.sub(r'到期前(?=(?:几天|一周|提前|先问|问|咨询))','租期结束前',public)
     # A comparison question and an explanation of the billing cycle are
     # not offers. Match just the public phrase; still validate the rest.
     public=re.sub(r'(?:可|能)?用到(?:哪天|几号|什么时候|啥时候)(?=$|[，,。?？!！、\s])','使用期限',public)
@@ -846,6 +873,14 @@ def commercial_reason(norm):
 def technical_correction(question,topic,text):
     """Correct known, consequential misconceptions without replacing ordinary chat."""
     compact=re.sub(r'\s+','',text)
+    q=re.sub(r'\s+','',question)
+    if PT_INTRO.search(q) and ('测速' in compact or not re.search('私有|私密|私人|PrivateTracker',compact,re.I)):
+        return 'PT 是 Private Tracker，简单说就是会员之间用 BT 分享资源的私有站点。下载完继续做种，就能上传给其他人。'
+    if DATA_SAFETY.search(q) and (not re.search('备份|另存|导出',compact) or re.search('绝对安全|肯定不会丢|随时恢复',compact)):
+        return '重要文件建议自己留一份备份，重装、清理或退租前先导出。保种不能代替备份。'
+    if HR_HELP.search(q) and not (re.search('保种|做种',compact) and re.search('时长|分享率|达标|考核|保种要求',compact)
+            and (topic!='panel' or '保护' in compact)):
+        return '先看种子页要求的保种时长或分享率，达标前别停种或删种。用限速托管时，把对应的 qB 分类设为 HR 保护，正在做种的任务只限制上传。'
     if topic=='accounting' and re.search('(?:三|3)倍.*(?:除|乘|翻)',question) and not (
             re.search('上限|封顶',compact) and re.search('不能|不是|不等于',compact)):
         return '三倍是单种统计上限，不是把实际上传乘三或除三。比如按种子体积三倍封顶，10G 的种子最多计 30G，实际入账还要看站规。'
@@ -918,7 +953,7 @@ def writer_plan(panel,entries,key,focus,doc,turns,combined,facts,summary,tools,t
             corrected=technical_correction(combined,focus.get('topic'),answer[1])
             if corrected:
                 answer=('corrected',corrected)
-                reason='核对保种、文件或记账规则'
+                reason='核对技术资料'
         if raw is None:
             reason=nc_support.model_status.get()
         draft=raw.get('text','') if isinstance(raw,dict) else ''
@@ -940,6 +975,8 @@ def writer_plan(panel,entries,key,focus,doc,turns,combined,facts,summary,tools,t
 
 
 SALES_STYLE = """
+先回答买家这次问的事，前文用来理解省略和指代。换话题后不复述上个问题的注意事项。
+新手先用白话解释，再给一个能直接做的步骤。不要每次重复教程、免责声明、推销和反问。
 用买家听得懂的话讲事实，不说“不好编给你”“按店内历史资料”。没有实际案例时说明估算依据，不虚构租客或保证效果。不同站分别对应会员等级、黑白盒、Free 下载计量和单种限速，明确区分建议设置值和硬上限，资料冲突只提示具体不确定项。不要把租客推给上游。
 
 像熟悉商品的闲鱼卖家一样回答。先接买家最后一句，能一句说清就停，通常 30 到 60 字。质疑效果时说明估算依据和主要变量，不重复整段参数。买家问选哪款就先推荐并给一个理由，问能刷不就承接刚才的站点和会员状态。上轮提过资料时效、本轮没换站点或规则时，不必重复相同提醒。历史或冲突资料别说成现行保证。先给结论，通常一两句。不要每轮重复历史资料、备案、免责声明和整套参数，但有争议的资料保留必要限定。别主动报多个日期。
@@ -1413,9 +1450,10 @@ def initial_plan(panel,db,cfg,item,q,buyer,messages,stamp,since,renewal_context=
         # Only the local renderer receives the store, buyer and item identifiers.
         if writer and not (date_hint or uncertain_count or confirm or today or bundle or RECALL.search(q)):
             bargaining=negotiation(combined)
-            pause=re.fullmatch(r'(?:算了|行吧|那)?我?再?考虑(?:考虑|一下|下)?(?:吧|哈)?',nc_knowledge.normalized(q))
+            if re.fullmatch(r'(?:算了|行吧?|那|好的?|嗯)?我?(?:先|再)?考虑(?:考虑|一下|下)?(?:吧|哈)?',nc_knowledge.normalized(combined)):
+                return dict(local_plan('chat'),text='好，慢慢考虑。',focus=focus,concerns=[],diagnostic='买家暂缓决定')
             tutorial=re.fullmatch(r'(?:对了)?(?:有(?:没有)?)?(?:图文|使用)?教程(?:有没有|有吗|吗|么)?',nc_knowledge.normalized(q))
-            tools=[] if cross or comparing or bargaining or pause or tutorial else ['stock','longer','month','buy']
+            tools=[] if cross or comparing or bargaining or tutorial else ['stock','longer','month','buy']
             if cross:
                 summary.pop('上次咨询的截止时间（须复查）',None)
             if requested_day and tools and not re.search('长|久|晚|满月|其他|换|别的',combined):
@@ -1439,10 +1477,8 @@ def initial_plan(panel,db,cfg,item,q,buyer,messages,stamp,since,renewal_context=
                     return dict(info,intent='consult_stock',engine='generated',text=text)
                 return dict(info,intent=kind,engine='generated',text=text if kind=='chat' else '')
             # A failed generation never triggers another provider call.
-            if bargaining or pause or tutorial:
-                if pause:
-                    text='好，慢慢考虑，有问题随时问。'
-                elif tutorial:
+            if bargaining or tutorial:
+                if tutorial:
                     text=TUTORIAL
                 elif '送' in combined:
                     text='租期按机器重置时间算，没法额外送天数哈。'
@@ -1623,6 +1659,13 @@ def initial_plan(panel,db,cfg,item,q,buyer,messages,stamp,since,renewal_context=
         return dict(intent='clarify',text='你想问的是哪个站点或哪款机器？',engine='fallback',diagnostic='上下文处理异常')
 
 
+def renewal_price(cfg,binding,price):
+    renewal=cfg.get('renewals',{}).get(binding['sku'][2:],{}).get('amount_cents')
+    if not renewal and re.search(r'(?:^|[，。；])\s*续租同价(?:[。；，]|$)',price):
+        renewal=binding['amount_cents']
+    return renewal
+
+
 def period_quote(panel,db,cfg,item,slot):
     """Indicative consecutive periods only. No checkout offer or quantity of two."""
     import nc_assistant as a
@@ -1650,9 +1693,7 @@ def period_quote(panel,db,cfg,item,slot):
     if not choices:
         return say(('刚才那档' if slot else '这款')+'暂时查不到能连租两期的现货。')
     first,second,sku=min(choices)
-    renewal=cfg.get('renewals',{}).get(binding['sku'][2:],{}).get('amount_cents')
-    if not renewal and re.search(r'(?:^|[，。；])\s*续租同价(?:[。；，]|$)',price):
-        renewal=binding['amount_cents']
+    renewal=renewal_price(cfg,binding,price)
     amount=f"两期合计 {(binding['amount_cents']+renewal)/100:.2f} 元" if renewal else '续租价格需卖家确认'
     draft=say(f'首期到 {a.when(panel,first)}，原机再租一期可到 {a.when(panel,second)}，{amount}。连租需人工确认，别拍两件。')
     draft['period_hint']=dict(slot=sku,ts=int(now.timestamp()),rev=panel.nc_console.state(db)['rev'])
@@ -1674,11 +1715,14 @@ def base_render(panel,db,cfg,item,q,buyer,plan):
     if intent=='access_policy':
         match=product(panel,db,a.listings(cfg,item))
         body=match[0][match[1]]['body'] if match else ''
-        # Interpret an explicit seller policy only. Never copy free-form secrets to chat.
+        # Seller policy takes precedence. Never read credentials or forward template content.
         policy=re.findall(r'(?:^|[。；\n])\s*(提供|不提供)管理员权限(?=[。；\n]|$)',body)
         info='是否提供管理员权限还需要卖家确认，建议确认后再拍。'
         if len(set(policy))==1:
             info='这款'+policy[0]+'管理员权限。'
+        elif (not policy and match and match[1]=='rs' and body==nc_knowledge.DEFAULTS['rs']['body']
+              and db.execute("SELECT 1 FROM monitor_settings WHERE id=1 AND delivery_template=''").fetchone()):
+            info='这款按标准交付会提供管理员权限，登录信息随发货邮件提供。'
         return a.result('权限说明',info)
     if intent=='two_periods':
         return period_quote(panel,db,cfg,item,plan['slot'])
@@ -1686,13 +1730,19 @@ def base_render(panel,db,cfg,item,q,buyer,plan):
         match=product(panel,db,a.listings(cfg,item))
         price=match[0][match[1]]['price'] if match else ''
         info='续租条件和价格需要提前跟卖家确认。'
-        if re.search(r'(?:^|[，。；])\s*续租同价(?:[。；，]|$)',price):
-            info='可以续，提前确认下一期有没有空档就行。'
-            if re.search('价格|多少钱|同价|贵|收费|价钱',q) and not re.search('每天|按天|日租|/天|每日',price):
-                cents=a.listings(cfg,item)[0]['amount_cents']
-                info=f'这款续租同价，按当前报价是 {cents/100:g} 元一期。'
-            elif re.search('以后|将来|后续|还没',q):
-                info='以后也可以申请续，记得到期前先问一下原机下一期有没有人预订。'
+        if match:
+            binding=a.listings(cfg,item)[0]
+            cents=renewal_price(cfg,binding,price)
+            if re.search('提前|到期前',q) and re.search('多久|几天|多早',q):
+                info='建议到期前几天就问，想留原机也可以更早问，得先看下一期有没有人订。'
+            elif cents and not re.search('每天|按天|日租|/天|每日',price):
+                if re.search('价格|多少|同价|贵|怎么收|收费|价钱|啥价|什么价',q):
+                    same='同价，' if cents==binding['amount_cents'] else ''
+                    info=f'这款续租{same}按当前报价是 {cents/100:g} 元一期。原机要先看下一期有没有空档。'
+                elif re.search('以后|将来|后续|还没',q):
+                    info='以后也可以申请续，记得到期前先问一下原机下一期有没有人预订。'
+                else:
+                    info='可以续，提前确认下一期有没有空档就行。'
         return a.result('售前续租政策',info)
     if intent=='membership':
         site=plan.get('facts',{}).get('站点','')

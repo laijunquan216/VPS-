@@ -738,7 +738,7 @@ def handle(panel, db, cfg, yd, emit, path, candidate, since=0):
     elif not pending and cfg.get('generative') and re.fullmatch('(?:那|我)?先?不(?:谈|聊|考虑|说)续[租费]了?[。！!]*',q):
         plan=dict(intent='chat',text='好，续租先放一边。',engine='local')
     elif (not pending and cfg.get('generative') and old and old['state']=='sent' and old['topic']=='售前续租政策'
-          and stamp-old['stamp']<=900000 and re.fullmatch('我?还没(?:买|拍|下单|租)[呀呢啊]?[。！!]*',q)):
+          and 0<=stamp-old['stamp']<=900000 and nc_dialogue.policy_followup(q)):
         plan=dict(intent='renew_policy',text='',engine='local')
     elif (not pending and dialog and cfg.get('generative') and re.search('续租|续费',q)
           and not (old and old['topic']=='续租咨询' and stamp-old['stamp']<=900000)
