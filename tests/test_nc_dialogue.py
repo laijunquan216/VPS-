@@ -1537,7 +1537,7 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
             rows={r['model']:r for r in support.usage_report(self.a)}
             self.assertEqual(rows['qwen4-max']['ok'],0)
             self.assertEqual(rows['qwen4-35b-a3b']['cached'],20)
-            self.assertAlmostEqual(rows['qwen4-35b-a3b']['cost'],0.0000688)
+            self.assertAlmostEqual(rows['qwen4-35b-a3b']['cost'],0.0000612)
             page=self.client.get('/sales/settings?tab=ai').get_data(as_text=True)
             self.assertIn('含缓存 20',page)
             self.assertNotIn('private-test-key',page)
@@ -1563,3 +1563,79 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
             conn.getresponse.return_value.__enter__.return_value.status=403
             self.ask_trial('会教吗')
             self.assertEqual(conn.request.call_count,1)
+
+    def test_v135_cross_family(self):
+        import nc_support as s
+        url='https://ws-test.cn-beijing.maas.aliyuncs.com/compatible-mode/v1'
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C',NC_SALES_AI_URL=url),patch('nc_support.http.client.HTTPSConnection') as transport:
+            self.start()
+            conn=transport.return_value
+            page=self.client.get('/sales/settings?tab=ai').get_data(as_text=True)
+            for name in s.DEEPSEEK_PRICES:
+                self.assertIn(name,page)
+                self.assertTrue(s.replay_model(name))
+            self.assertFalse(s.replay_model('deepseek-v4-pro'))
+            for i,ds in enumerate(s.DEEPSEEK_PRICES):
+                models=['qwen4-35b-a3b',ds] if i==0 else [ds,'qwen4-max']
+                self.client.post('/sales/settings',data=dict(_csrf=self.token,action='model',
+                                 model=models[0],backup=models[1],enabled=1))
+                from unittest.mock import MagicMock
+                bad,good=MagicMock(),MagicMock()
+                bad.__enter__.return_value.status=502+i
+                res=good.__enter__.return_value
+                res.status=200
+                res.read.return_value=json.dumps({'choices':[{'message':{'content':'{"text":"可以预装。"}',
+                    'reasoning_content':'hidden'}}]}).encode()
+                conn.getresponse.side_effect=[bad,good]
+                conn.request.reset_mock()
+                self.assertEqual(self.ask_trial(['会教吗','小白能用吗','能预装吗'][i]),'可以预装。')
+                params=[json.loads(c.args[2]) for c in conn.request.call_args_list]
+                self.assertEqual([p['model'] for p in params],models)
+                self.assertTrue(all(p['enable_thinking'] is False for p in params))
+
+    def test_v135_clock(self):
+        import nc_support as s
+        for h,busy in [(8,False),(9,True),(11,True),(12,False),(14,True),(18,False)]:
+            self.assertEqual(s.is_peak(s.datetime(2026,12,30,h-8,tzinfo=s.timezone.utc)),busy)
+        for m,d in [(1,1),(1,31),(2,10),(10,5)]:
+            self.assertFalse(s.is_peak(s.datetime(2027,m,d,10,tzinfo=s.BEIJING)))
+
+    def test_v135_meter(self):
+        import nc_support as s
+        data=dict(prompt_tokens=1000,completion_tokens=100,prompt_cache_hit_tokens=250)
+        for peak in (True,False):
+            with patch.object(s,'is_peak',return_value=peak):
+                for ds in s.DEEPSEEK_PRICES:
+                    s.record_usage(self.a,ds,True,10,True,data)
+        rows=s.usage_report(self.a)
+        self.assertEqual(len(rows),6)
+        for r in rows:
+            pro='pro' in r['model']
+            self.assertAlmostEqual(r['cost'],(.0048375 if pro else .001155)*(1+r['period']))
+            self.assertAlmostEqual(r['cache_cost'],(.0001125 if pro else .000005)*(1+r['period']))
+        page=self.client.get('/sales/settings?tab=ai').get_data(as_text=True)
+        for label in ['忙时','闲时','含缓存费']:
+            self.assertIn(label,page)
+
+    def test_v135_old_stats(self):
+        import nc_support as s
+        from contextlib import closing
+        with closing(s.sqlite3.connect(s.usage_path(self.a))) as db, db:
+            db.execute("CREATE TABLE calls(day,model,official,n,ok,ms,measured,inp,out,cached)")
+            db.execute("INSERT INTO calls VALUES(date('now','+8 hours'),'qwen4-max',1,2,2,20,2,200,10,100)")
+        self.assertEqual(s.usage_report(self.a)[0]['n'],2)
+        s.record_usage(self.a,'qwen4-max',True,10,True,dict(prompt_tokens=100,completion_tokens=10))
+        s.record_usage(self.a,'qwen4-max',False,10,True,dict(prompt_tokens=100,completion_tokens=10))
+        old,other=s.usage_report(self.a)
+        self.assertEqual(old['n'],3)
+        self.assertAlmostEqual(old['cost'],.00265)
+        self.assertIsNone(other['cost'])
+
+    def test_v135_device_and_handoff(self):
+        import nc_assistant as a
+        self.assertTrue(dialog.clean_question(a,'第一次玩这个，手机行嘛'))
+        for q in ['手机号是多少','手机能用吗，验证码怎么输','手机行吗 13800138000']:
+            self.assertFalse(dialog.clean_question(a,q))
+        self.assertFalse(a.handoff_choice('不麻烦人工了'))
+        self.assertTrue(a.handoff_choice('不麻烦人工了，还是转人工吧'))
+        self.assertTrue(a.handoff_choice('麻烦人工帮一下'))

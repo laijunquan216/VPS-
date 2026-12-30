@@ -197,6 +197,7 @@ def clean_question(a, text):
     if not 0 < len(text) <= 300 or nc_memory.privacy_reason(text):
         return False
     public=public_question(text)
+    public=re.sub(r"手机(?=行[吗嘛么]|能用|可以用|怎么操作|能操作|端能用)","移动设备",public)
     return (not any(p.search(public) for p in
             (PRIVATE, a.SECRET, a.ESCALATE, nc_support.CREDENTIAL, nc_sales.PRIVATE))
             and not re.search(r'(?:\d[\s.\-]*){6}|[\u200b-\u200f\u202a-\u202e]', text))

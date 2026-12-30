@@ -1,4 +1,5 @@
 """Admin-managed FAQs, model settings and scoped client tokens in a separate DB."""
+from datetime import datetime, timezone, timedelta
 from contextvars import ContextVar, copy_context
 from contextlib import closing, contextmanager
 import hashlib
@@ -23,8 +24,29 @@ MODEL_SLOTS = threading.BoundedSemaphore(2)
 
 
 # Beijing pay-as-you-go Chat Completions. Never infer a destination from a key.
-QWEN_PRICES = {'qwen4-max': (10,30), 'qwen4-35b-a3b': (0.4,2.4),
-               'qwen3.8-max': (12,36), 'qwen3.8-flash': (0.8,2.7)}
+# CNY per million tokens: uncached input, output, cached input.
+QWEN_PRICES = {'qwen4-max': (10,30,.5), 'qwen4-35b-a3b': (.4,2.4,.02),
+               'qwen3.8-max': (12,36,1.5), 'qwen3.8-flash': (.8,2.7,.1)}
+_FLASH = ((1,4,.02),(2,8,.04))
+DEEPSEEK_PRICES = {'deepseek-v4.1-flash': _FLASH, 'deepseek-v4.1-flash-1214': _FLASH,
+                   'deepseek-v4-pro-0813': ((4.5,13.5,.45),(9,27,.9))}
+BEIJING = timezone(timedelta(hours=8))
+# Published holiday ranges, inclusive. Weekend make-up days remain off peak.
+HOLIDAYS = {
+    2026: ((101,103),(215,223),(404,406),(501,505),(619,621),(925,927),(1001,1007)),
+    2027: ((101,103),(205,213),(403,405),(501,505),(609,609),(915,915),(1001,1007)),
+}
+
+
+def is_peak(at):
+    t=at.astimezone(BEIJING)
+    day=t.month*100+t.day
+    return (t.weekday()<5 and (9<=t.hour<12 or 14<=t.hour<18)
+            and not any(a<=day<=b for a,b in HOLIDAYS.get(t.year,())))
+
+
+def replay_model(name):
+    return valid_model(name) and (name.startswith('qwen') or name in DEEPSEEK_PRICES)
 
 
 def bailian(url):
@@ -52,9 +74,11 @@ def usage_path(panel):
     return Path(str(path_for(panel))+'.usage')
 
 
-def record_usage(panel,model,official,elapsed,success,usage):
+def record_usage(panel,model,official,elapsed,success,usage,at=None):
     # Separate file: the caller can hold a sales transaction while waiting.
     try:
+        at=(at or datetime.now(BEIJING)).astimezone(BEIJING)
+        period=int(is_peak(at)) if official and model in DEEPSEEK_PRICES else -1
         path=usage_path(panel)
         path.touch(mode=0o600,exist_ok=True)
         data=usage if isinstance(usage,dict) else {}
@@ -64,18 +88,23 @@ def record_usage(panel,model,official,elapsed,success,usage):
             inp=out=0
         details=data.get('prompt_tokens_details')
         cached=details.get('cached_tokens') if isinstance(details,dict) else None
+        if cached is None:
+            cached=data.get('prompt_cache_hit_tokens')
         cached=cached if type(cached) is int and 0<=cached<=inp else 0
         with closing(sqlite3.connect(path,timeout=0.08)) as db, db:
-            db.execute("""CREATE TABLE IF NOT EXISTS calls(
+            # Keep the original table readable by V1.34 during rollback.
+            db.execute("""CREATE TABLE IF NOT EXISTS metered(
                 day TEXT,model TEXT,official INTEGER,n INTEGER,ok INTEGER,ms INTEGER,
-                measured INTEGER,inp INTEGER,out INTEGER,cached INTEGER,
-                PRIMARY KEY(day,model,official))""")
-            db.execute("""INSERT INTO calls VALUES(date('now','+8 hours'),?,?,1,?,?,?,?,?,?)
-                ON CONFLICT(day,model,official) DO UPDATE SET
+                measured INTEGER,inp INTEGER,out INTEGER,cached INTEGER,period INTEGER,
+                PRIMARY KEY(day,model,official,period))""")
+            db.execute("""INSERT INTO metered VALUES(?,?,?,1,?,?,?,?,?,?,?)
+                ON CONFLICT(day,model,official,period) DO UPDATE SET
                 n=n+1,ok=ok+excluded.ok,ms=ms+excluded.ms,measured=measured+excluded.measured,
                 inp=inp+excluded.inp,out=out+excluded.out,cached=cached+excluded.cached""",
-                (model,int(official),int(success),elapsed,int(known),inp,out,cached))
-            db.execute("DELETE FROM calls WHERE day<date('now','+8 hours','-30 days')")
+                (at.date().isoformat(),model,int(official),int(success),elapsed,int(known),inp,out,cached,period))
+            db.execute("DELETE FROM metered WHERE day<date('now','+8 hours','-30 days')")
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='calls'").fetchone():
+                db.execute("DELETE FROM calls WHERE day<date('now','+8 hours','-30 days')")
     except (sqlite3.Error,OSError,AttributeError):
         pass  # Metering must never interrupt chat.
 
@@ -85,17 +114,30 @@ def usage_report(panel):
         uri=usage_path(panel).resolve().as_uri()+'?mode=ro'
         with closing(sqlite3.connect(uri,uri=True,timeout=0.1)) as db:
             db.row_factory=sqlite3.Row
-            rows=db.execute("""SELECT model,official,sum(n) n,sum(ok) ok,round(sum(ms)*1.0/sum(n)) ms,
-                sum(measured) measured,sum(inp) inp,sum(out) out,sum(cached) cached FROM calls
-                WHERE day>=date('now','+8 hours','start of month')
-                GROUP BY official,model ORDER BY n DESC""").fetchall()
+            tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            sources=[]
+            if 'calls' in tables:
+                sources.append('SELECT *, -1 AS period FROM calls')
+            if 'metered' in tables:
+                sources.append('SELECT * FROM metered')
+            if not sources:
+                return []
+            rows=db.execute("""SELECT model,official,period,sum(n) n,sum(ok) ok,round(sum(ms)*1.0/sum(n)) ms,
+                sum(measured) measured,sum(inp) inp,sum(out) out,sum(cached) cached FROM ("""
+                + " UNION ALL ".join(sources) + """)
+                WHERE day>=date('now','+8 hours','start of month') AND day<=date('now','+8 hours')
+                GROUP BY official,model,period ORDER BY n DESC,model,period""").fetchall()
         result=[]
         for row in rows:
-            rate=QWEN_PRICES.get(row['model']) if row['official'] else None
-            cost=None
+            model=row['model']
+            rate=QWEN_PRICES.get(model) if row['official'] else None
+            if row['official'] and model in DEEPSEEK_PRICES and row['period'] in (0,1):
+                rate=DEEPSEEK_PRICES[model][row['period']]
+            cost=cache_cost=None
             if rate and row['measured']:
-                cost=(row['inp']*rate[0]+row['out']*rate[1])/1000000
-            result.append(dict(row,cost=cost))
+                cache_cost=row['cached']*rate[2]/1000000
+                cost=((row['inp']-row['cached'])*rate[0]+row['out']*rate[1])/1000000+cache_cost
+            result.append(dict(row,cost=cost,cache_cost=cache_cost))
         return result
     except DB_ERRORS:
         return None if usage_path(panel).exists() else []
@@ -167,7 +209,7 @@ def backup_model(db,target):
 def settings(panel, admin=False):
     data = dict(faqs=[], clients=[], enabled=False, configured=False, model='', target=endpoint())
     if admin:
-        data.update(bailian=bailian(data['target']))
+        data.update(bailian=bailian(data['target']),models=tuple(QWEN_PRICES)+tuple(DEEPSEEK_PRICES))
     if not path_for(panel).exists():
         return data
     with reader(panel) as db:
@@ -276,9 +318,9 @@ def complete(panel, prompt, payload, *, test=False, generate=False, timeout=6, b
     except queue.Empty:
         result,status=None,'模型超时'
     if 'attempt' in meter:
-        model,official,started=meter['attempt']
+        model,official,started,at=meter['attempt']
         ok,usage=meter.get('response',(False,None)) if status!='模型超时' else (False,None)
-        record_usage(panel,model,official,round((monotonic()-started)*1000),ok,usage)
+        record_usage(panel,model,official,round((monotonic()-started)*1000),ok,usage,at)
     model_status.set(status)
     return result
 
@@ -308,7 +350,8 @@ def _complete(panel,prompt,payload,test,generate,timeout,standby,deadline=None,b
             {'role':'user','content':json.dumps(payload, ensure_ascii=False)}])
         if generate:
             params['max_tokens'] = 300
-        if (generate or bailian(url)) and model.lower().startswith('qwen'):
+        if ((generate or bailian(url)) and model.lower().startswith('qwen')
+                or bailian(url) and model in DEEPSEEK_PRICES):
             params['enable_thinking'] = False
         body = json.dumps(params, ensure_ascii=False).encode()
         model_status.set("请求过长")
@@ -328,9 +371,10 @@ def _complete(panel,prompt,payload,test,generate,timeout,standby,deadline=None,b
         p = urlsplit(url)
         transport = http.client.HTTPSConnection if p.scheme == 'https' else http.client.HTTPConnection
         model_status.set("连接失败")
+        at=datetime.now(BEIJING)
         started=monotonic()
         if meter is not None:
-            meter['attempt']=(model,bailian(url),started)
+            meter['attempt']=(model,bailian(url),started,at)
         with closing(transport(p.hostname, p.port, timeout=timeout)) as conn:
             if deadline is not None:
                 conn.connect()
@@ -379,7 +423,7 @@ def _complete(panel,prompt,payload,test,generate,timeout,standby,deadline=None,b
         if meter is not None:
             meter['response']=(success,usage)
         elif started is not None:
-            record_usage(panel,model,bailian(url),round((monotonic()-started)*1000),success,usage)
+            record_usage(panel,model,bailian(url),round((monotonic()-started)*1000),success,usage,at)
 
 
 def field(name, size, optional=False):

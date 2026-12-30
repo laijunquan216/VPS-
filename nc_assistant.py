@@ -592,7 +592,7 @@ def renewal_dialog(panel, db, cfg, chat, buyer, q, messages, old, meaning=None):
 
 
 HUMAN = re.compile(r'人工(?:客服)?|找老板|找卖家|找真人|转真人|换真人|真人客服|叫老板')
-NO_HANDOFF = re.compile(r'(?:不用|不必|不需要|别|不要|无需|不想|先不)(?:再|给我|帮我|麻烦你|去|给|转接|转到|转|找|叫|换|接通|联系)*(?:人工(?:客服)?|真人(?:客服)?|老板|卖家)')
+NO_HANDOFF = re.compile(r'(?:不用|不必|不需要|别|不要|无需|不想|不麻烦|先不)(?:再|给我|帮我|麻烦你?|去|给|转接|转到|转|找|叫|换|接通|联系)*(?:人工(?:客服)?|真人(?:客服)?|老板|卖家)')
 
 
 def handoff_choice(text):

@@ -191,8 +191,9 @@ def main():
     args = parser.parse_args()
     official=args.host=='bailian'
     url=nc_support.endpoint() if official else 'https://'+args.host+'/v1/chat/completions'
-    if official and (not nc_support.bailian(url) or not args.model.startswith('qwen')):
-        parser.error('百炼需要北京 NC_SALES_AI_URL 和明确的 qwen 模型 ID')
+    if official and (not nc_support.bailian(url) or not nc_support.replay_model(args.model)
+                     or (args.backup_model and not nc_support.replay_model(args.backup_model))):
+        parser.error('百炼需要北京 NC_SALES_AI_URL 和受支持的千问或 DeepSeek 模型 ID')
     if not nc_support.valid_model(args.model) or (args.backup_model and (
             args.arm!='C' or not nc_support.valid_model(args.backup_model)
             or (not official and not nc_support.standby_url(url)))):
@@ -264,7 +265,7 @@ def main():
             failures.append((index,'模型调用与草稿数量不符'))
             print('诊断缺失',index,actual,flush=True)
         if log:
-            line=dict(schema=3,arm=args.arm,model=args.model,backup_model=args.backup_model or args.model,host=args.host,suite=suite_name,mode='live' if args.live else 'offline',
+            line=dict(schema=3,arm=args.arm,model=args.model,backup_model=args.backup_model or ('' if official else args.model),host=args.host,suite=suite_name,mode='live' if args.live else 'offline',
                       attempts=actual,group=group,index=index,buyer=' / '.join(parts),reply=reply,source=source,
                       elapsed_ms=round((monotonic()-started)*1000),trace=trace)
             print(json.dumps(line,ensure_ascii=False),file=log,flush=True)

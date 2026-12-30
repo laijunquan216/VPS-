@@ -63,11 +63,11 @@
         {% if cfg.changed %}<p>服务地址已变更，原密钥不会发送至新地址。请重新填写。</p>{% endif %}
         <form class="edit" method="post" autocomplete="off">
           {{ csrf_input() }}
-          <label>模型名称<input name="model" list="qwen-models" value="{{ cfg.model }}" maxlength="120" required placeholder="填写服务商提供的模型 ID"></label>
-          <label>备用模型（选填）<input name="backup" list="qwen-models" value="{{ cfg.backup or '' }}" maxlength="120" placeholder="留空时备用线路沿用主模型"></label>
+          <label>模型名称<input name="model" list="bailian-models" value="{{ cfg.model }}" maxlength="120" required placeholder="填写服务商提供的模型 ID"></label>
+          <label>备用模型（选填）<input name="backup" list="bailian-models" value="{{ cfg.backup or '' }}" maxlength="120" placeholder="留空时备用线路沿用主模型"></label>
           {% if cfg.bailian %}
-          <datalist id="qwen-models"><option value="qwen4-max"><option value="qwen4-35b-a3b"><option value="qwen3.8-max"><option value="qwen3.8-flash"></datalist>
-          <small>百炼北京 · C 模式超时或服务异常时可用同一密钥切换至同地址的备用模型。留空不切换。请分别核对模型权限和免费额度。</small>
+          <datalist id="bailian-models">{% for name in cfg.models %}<option value="{{ name }}"></option>{% endfor %}</datalist>
+          <small>百炼北京 · 千问与列表内 DeepSeek 可互备，默认关闭深度思考。C 模式超时或服务异常时可用同一密钥切换至同地址的备用模型。留空不切换。请分别核对模型权限和免费额度。</small>
           {% else %}
           <small>{{ 'C 模式可切换至 ' ~ cfg.secondary if cfg.secondary else '备用线路未启用。仅支持服务端开启的 Cubence 双线路。' }}</small>{% endif %}
           <label>模型 API Key<input type="password" name="secret" autocomplete="new-password" maxlength="1024" placeholder="{{ '留空保留原密钥' if cfg.configured else '填写模型服务密钥' }}"></label>
@@ -79,11 +79,11 @@
           </div>
         </form>
         <h3>本月模型用量</h3>
-        <small>北京时间，含测试和重试。统计响应解析成功次数，未返回用量的请求不计入费用估算。北京百炼按公开原价估算，缓存按普通输入计，未扣免费额度或优惠，以账单为准。</small>
+        <small>北京时间，含测试和重试。统计响应解析成功次数，未返回用量的请求不计入费用估算。北京百炼按公开原价估算，缓存命中按折扣计，DeepSeek 按请求开始时段估算，节假日表截至 2027 年，未扣免费额度或优惠，以账单为准。</small>
         {% for u in usage or [] %}
-        <p><strong>{{ u.model }}</strong> · {{ '百炼北京' if u.official else '其他接口' }}<br>
+        <p><strong>{{ u.model }}</strong> · {{ '百炼北京' if u.official else '其他接口' }}{% if u.period in (0,1) %} · {{ '忙时' if u.period else '闲时' }}{% endif %}<br>
         解析成功 {{ u.ok }}/{{ u.n }} 次 · 平均 {{ u.ms|int }} ms · 有用量 {{ u.measured }} 次<br>
-        输入 {{ u.inp }}（含缓存 {{ u.cached }}） · 输出 {{ u.out }} Tokens · 估算 {{ '¥%.4f'|format(u.cost) if u.cost is not none else '暂无' }}</p>
+        输入 {{ u.inp }}（含缓存 {{ u.cached }}） · 输出 {{ u.out }} Tokens · 估算 {{ '¥%.4f'|format(u.cost) if u.cost is not none else '暂无' }}{% if u.cache_cost is not none %}（含缓存费 {{ '¥%.6f'|format(u.cache_cost) }}）{% endif %}</p>
         {% else %}<p>{{ '统计暂不可用' if usage is none else '本月暂无调用记录' }}</p>{% endfor %}
       </section>
       <section class="panel">
@@ -103,7 +103,7 @@
         {{ csrf_input() }}
         <input name="action" type="hidden" value="compare">
         <div class="grid">
-          <label>候选模型<input required name="candidate" maxlength="120" value="{{ report.candidate if report else cfg.backup }}" placeholder="服务商支持的模型 ID"></label>
+          <label>候选模型<input required name="candidate" list="bailian-models" maxlength="120" value="{{ report.candidate if report else cfg.backup }}" placeholder="服务商支持的模型 ID"></label>
           <label>候选线路<select name="route"><option value="primary">主线路</option>
             {% if cfg.secondary %}<option value="standby" {% if report and report.route=='standby' %}selected{% endif %}>备用线路</option>{% endif %}
           </select></label>
