@@ -1833,3 +1833,67 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
                 self.assertIn('计下载',text)
                 self.assertNotIn('限速',text)
                 self.assertNotIn('95',text)
+
+    def test_v139_quote_preview(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',return_value=dict(intent='stock',text='')):
+            self.assertIn('72 元',self.ask_trial('我想买一台看看'))
+            self.assertIn('144 元',self.ask_trial('想租两台试试'))
+            self.assertNotIn('72 元',self.ask_trial('我手上一台在跑'))
+            self.assertNotIn('72 元',self.ask_trial('不打算买一台'))
+        with self.a.monitor.db() as db:
+            self.assertFalse(db.execute('SELECT 1 FROM nc_intent').fetchone())
+
+    def test_v139_rates(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',return_value=dict(text='直接填50 Mbps。')):
+            self.assertIn('旧表',self.ask_trial('朱雀单种限速多少'))
+            self.assertIn('6.25 MB/s',self.ask_trial('50 Mbps等于多少MB/s？'))
+            self.assertIn('47.683716 MiB/s',self.ask_trial('50 MB/s等于多少MiB/s'))
+            self.assertIn('125 MB/s',self.ask_trial('1 Gbps是多少 MB/s'))
+            self.assertFalse(dialog.nc_consult.unit_answer('50M是多少MB/s'))
+
+    def test_v139_choice(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',return_value=dict(text='先刷猫站。')) as m:
+            self.ask_trial('馒头有V猫站没')
+            self.assertIn('优先馒头',self.ask_trial('刷哪个'))
+            self.assertIn('馒头',m.call_args.args[2]['站点档案'])
+            self.ask_trial('说反了，馒头没V，猫站有V')
+            self.assertNotIn('优先馒头',self.ask_trial('哪个刷着划算'))
+            m.return_value=dict(text='会员不计下载，省带宽。')
+            self.assertIn('仍占带宽',self.ask_trial('会员免计下载就不占带宽吗'))
+
+    def test_v139_promises(self):
+        for phrase in ('不另外打折或送天数哈','可以对比一下那台剩余流量和能用到哪天'):
+            self.assertFalse(dialog.commercial_reason(phrase))
+            self.assertTrue(dialog.commercial_reason(phrase+'，现在72元。'))
+
+    def test_v139_no_model(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',return_value=None):
+            self.assertIn('72 元',self.ask_trial('我想买一台看看'))
+            self.assertIn('144 元',self.ask_trial('两台试试'))
+            self.ask_trial('馒头有V猫站没')
+            self.assertIn('馒头',self.ask_trial('刷哪个'))
+            self.assertIn('馒头',self.ask_trial('哪个刷着划算'))
+            self.ask_trial('说反了，馒头没V，猫站有V')
+            self.assertIn('猫站',self.ask_trial('那刷哪个'))
+            self.assertIn('记账',self.ask_trial('三倍是限速吗'))
+            self.assertIn('144 元',self.ask_trial('一共多少钱'))
+
+    def test_v139_card_scope(self):
+        c=dialog.nc_consult
+        entries=dialog.nc_knowledge.initial()
+        row=['ZQ','白','合计 50 Mbps','50']+['']*10
+        focus=dict(sites=['朱雀'],topic='site')
+        entries['review_ZQ_speed']=dict(enabled=True,scope='g12',body='合计 50 Mbps')
+        def cards():
+            return c.site_cards(entries,'rs',['朱雀'],{},[row])
+        self.assertIn('合计范围',c.rate_advice(cards(),'单种限速多少',focus))
+        entries['review_ZQ_speed']['scope']='rs'
+        self.assertFalse(c.rate_advice(cards(),'单种限速多少',focus))
+        entries['review_ZQ_speed']['enabled']=False
+        self.assertNotIn('卖家核定_speed',cards()['朱雀'])
+        row[2]='合计 1 Gbps'
+        self.assertNotIn('限速待核对',cards()['朱雀'])

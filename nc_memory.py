@@ -252,7 +252,7 @@ def learn(turns,profile):
                         status='未开通'
                     elif re.fullmatch(r'(?:我)?(?:还?没开(?:通)?|没[有开]?V|普通号|普通用户|非V|没会员)',tail,re.I):
                         status='未开通'
-                    elif re.fullmatch(r'(?:我)?(?:也|又)?(?:开了|开会员了|会员开了|有V|开了V|开V了|已开通|是VIP|VIP老用户)',tail,re.I):
+                    elif re.fullmatch(r'(?:我)?(?:也|又)?(?:开了|开会员了|会员开了|有VIP|有V|开了V|开V了|已开通|是VIP|VIP老用户)',tail,re.I):
                         status='已开通 VIP'
                 if status:
                     known[site]=status

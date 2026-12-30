@@ -42,6 +42,8 @@ def focus(key,q,facts,previous):
     topic=''
     if re.search('限速面板|监控|托管|删.*(?:种|文件)|仅监|保护分类|限速.*保.*种|只勾.*[Rr][Ss][Ss]',q) or (old=='panel' and re.search('HR|种子|分类|RSS|暂停|文件|做种|会停|被动|限速|下载中的|那下载的',q,re.I)):
         topic='panel'
+    elif sites and re.search('单种|每种|单个种子',q):
+        topic='site'
     elif re.search('测速|跑分|欧洲节点|法兰克福|巴黎|speedtest|iperf',q,re.I):
         topic='bench'
     elif re.search('站内|到账|入账|记账|上限.*倍|三倍|3倍|除三',q) or (old=='accounting' and re.search('咋算|怎么算',q)):
@@ -61,6 +63,92 @@ def focus(key,q,facts,previous):
     elif old and re.search('保证|忽悠|真的|真能|靠谱吗|多少|有人|恢复|限速|那下载|然后|第二天|超过|能达到',q):
         topic=old
     return dict(product=key,topic=topic,sites=sites)
+
+
+RATE_FACTORS={'Mbps':125000,'MB/s':1000000,'MiB/s':1048576,'Gbps':125000000}
+RATE=re.compile(r'(?<![\d.])(\d+(?:\.\d+)?)\s*(Mbps|MB/s|MiB/s|Gbps)(?![A-Za-z])')
+BARE_RATE=re.compile(r'\d+(?:\.\d+)?\s*[MG](?![a-zA-Z])',re.I)
+UNIT_NOTE='Mbps 是兆比特每秒，MB/s 是十进制兆字节每秒，MiB/s 是二进制兆字节每秒。只换算明确的单位。'
+
+
+def unit_answer(question):
+    q=re.sub(r'[\s?？。]','',unicodedata.normalize('NFKC',question))
+    if re.fullmatch(r'(?:Mbps|MB/s|MiB/s)(?:和|跟)(?:Mbps|MB/s|MiB/s)(?:有啥区别|有什么区别|区别)',q):
+        return UNIT_NOTE
+    match=re.fullmatch(r'(\d{1,6}(?:\.\d{1,6})?)(Mbps|MB/s|MiB/s|Gbps)(?:换算成|等于|是|合|=)?多少(Mbps|MB/s|MiB/s|Gbps)',q)
+    if not match:
+        return ''
+    n,source,target=match.groups()
+    value=float(n)*RATE_FACTORS[source]/RATE_FACTORS[target]
+    return f'{n} {source} ≈ {value:.8g} {target}。'
+
+
+def rates(text):
+    """Compare byte rates without folding the case of the bit/byte symbol."""
+    return [float(n)*RATE_FACTORS[u] for n,u in RATE.findall(text)]
+
+
+def site_cards(entries,key,sites,facts,rows):
+    """Build ephemeral per-site records, never merge one site's benefits into another."""
+    catalog={record['name']:code for code,record in nc_research.SITES.items()}
+    table={row[0].upper():row for row in rows if len(row)>=14}
+    cards={}
+    for name in sites:
+        code=catalog.get(name)
+        if not code:
+            continue
+        row=table.get(code)
+        level=facts.get('各站会员',{}).get(name)
+        if not level and facts.get('站点')==name:
+            level=facts.get('会员')
+        card={'买家会员':level or '未知','历史依据':nc_research.SITES[code]['detail']}
+        if row:
+            for field,i in [('黑白盒',1),('盒子限制原文',2),('单种参考 MB/s',3),('VIP历史条件',11),('HR',13)]:
+                if row[i].strip() not in ('','/','—') and not nc_memory.blocked(row[i]):
+                    card[field]=row[i][:220]
+            limit=card.get('盒子限制原文','')
+            single=card.get('单种参考 MB/s','')
+            if BARE_RATE.search(limit):
+                card['限速待核对']='盒子限制未标明完整单位'
+            elif rates(limit) and re.fullmatch(r'\d+(?:\.\d+)?',single) and min(rates(limit))<float(single)*1000000:
+                card['限速待核对']='单种参考高于盒子限值，需确认合计范围'
+        for topic in ('speed','vip','box','hr'):
+            item=entries.get('review_'+code+'_'+topic,{})
+            if item.get('enabled') and item.get('scope','') in ('',key) and not nc_memory.blocked(item['body']):
+                card['卖家核定_'+topic]=item['body'][:320]
+        cards[name]=card
+    return cards
+
+
+def rate_advice(cards,q,focus):
+    # A site reference is not a guarantee or a safe client setting.
+    if focus['topic']!='site' or not re.search('单种|限速|设多少|设置多少|限多少',q):
+        return ''
+    names=[x[2] for x in nc_memory.site_mentions(q)] or focus['sites']
+    if len(names)!=1:
+        return ''
+    name=names[0]
+    card=cards.get(name,{})
+    if not card.get('限速待核对'):
+        return ''
+    review=card.get('卖家核定_speed','')
+    if review and rates(review) and not BARE_RATE.search(review) and re.search('合计|单种|总限速',review):
+        return ''  # the reviewed entry is given to the writer
+    single=card.get('单种参考 MB/s','')
+    old='旧表单种参考是 '+single+' MB/s，' if re.fullmatch(r'\d+(?:\.\d+)?',single) else ''
+    return name+old+'但'+card['限速待核对']+'。先核对站内单位和限速范围，别直接照填。'
+
+
+def site_preference(cards,entries,key):
+    """Only prefer a documented advantage for the specific pair and buyer."""
+    if set(cards)!={'馒头','猫站'} or cards['馒头']['买家会员']!='已开通 VIP' or cards['猫站']['买家会员']!='未开通':
+        return ''
+    item=entries.get('mt_vip',{})
+    if (item.get('enabled') and item.get('scope','') in ('',key)
+            and item.get('body')==nc_knowledge.DEFAULTS['mt_vip']['body']
+            and not any('卖家核定_vip' in c or '卖家核定_box' in c for c in cards.values())):
+        return '想保分享率，优先馒头。按现有资料，你的 VIP 不计下载，上传仍要看站内统计上限。'
+    return ''
 
 
 def evidence(panel,entries,state,q,doc):
