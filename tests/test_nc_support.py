@@ -211,3 +211,38 @@ class SupportTests(SalesFixture, unittest.TestCase):
         result = nc_sales.answer(self.a, '修改语言', [], doc, {}, self.now, {'faqs': [], 'enabled': False})
         self.assertIn('进入设置', result['answer'])
         self.assertNotIn('导语', result['answer'])
+
+    def test_v133_compare_fixed_prompts(self):
+        with patch.dict(os.environ,NC_CUBENCE_FAILOVER='1',NC_SALES_AI_URL=support._CUBENCE[0]),patch(
+                'nc_support.http.client.HTTPSConnection') as transport:
+            self.change('model',model='one',backup='two',secret='secret-never-render')
+            cfg=support.settings(self.a,True)
+            self.assertFalse(cfg['enabled'])
+            self.assertEqual(cfg['backup'],'two')
+            self.assertIn('模型测速',self.client.get('/sales/settings?tab=ai').get_data(as_text=True))
+            form=dict(candidate='three',route='standby',case='site',paid=1,question='untrusted-buyer')
+            conn=transport.return_value
+            response=conn.getresponse.return_value.__enter__.return_value
+            response.status=200
+            response.read.return_value=json.dumps({'choices':[{'message':{'content':'{"text":"馒头是黑盒。"}'}}]}).encode()
+            html=self.change('compare',**form).get_data(as_text=True)
+            self.assertIn('馒头是黑盒。',html)
+            self.assertNotIn('secret-never-render',html)
+            self.assertEqual([x.args[0] for x in transport.call_args_list],['api-lb.cubence.ai','api.cubence.ai'])
+            sent=[json.loads(c.args[2]) for c in conn.request.call_args_list]
+            self.assertEqual([c['model'] for c in sent],['one','three'])
+            self.assertEqual(sent[0]['messages'],sent[1]['messages'])
+            self.assertNotIn('untrusted-buyer',str(sent))
+            self.assertEqual(support.settings(self.a,True),cfg)
+            self.change('clear')
+            self.assertFalse(support.settings(self.a,True)['backup'])
+
+    def test_v133_invalid_compare_no_call(self):
+        with patch.dict(os.environ,NC_CUBENCE_FAILOVER='0'),patch('nc_support.complete') as complete:
+            self.change('model',model='one',secret='test')
+            form=dict(candidate='two',case='price',route='primary',paid=1)
+            for changes in (dict(route='standby'),dict(paid=0),dict(candidate='bad id'),dict(case='arbitrary')):
+                self.assertEqual(self.change('compare',**{**form,**changes}).status_code,303)
+            complete.assert_not_called()
+            self.change('model',model='changed',backup='bad id')
+            self.assertEqual(support.settings(self.a,True)['model'],'one')

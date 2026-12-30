@@ -171,6 +171,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--arm',choices=['A','B','C'],default='A',help='A 兼容模式，B 隔离纯模型，C 模型与只读工具')
     parser.add_argument('--live', action='store_true', help='Use paid Cubence calls')
+    parser.add_argument('--backup-model',default='',help='C 组备用线路模型，留空沿用主模型')
     parser.add_argument('--model', default='gpt-6.1-sol')
     parser.add_argument('--host', choices=['api-lb.cubence.ai','api.cubence.ai'], default='api-lb.cubence.ai')
     parser.add_argument('--max-calls',type=int,help='本次回放模型调用上限，包含纠错')
@@ -188,6 +189,10 @@ def main():
     parser.add_argument('--diagnostics', action='store_true', help='仅在临时测试库开启调试并打印脱敏草稿和耗时')
     parser.add_argument('--jsonl',type=Path,help='仅新建文件，逐轮保存模拟问题、脱敏草稿、处理原因和最终答复')
     args = parser.parse_args()
+    if not nc_support.valid_model(args.model) or (args.backup_model and (
+            args.arm!='C' or not nc_support.valid_model(args.backup_model)
+            or not nc_support.standby_url('https://'+args.host+'/v1/chat/completions'))):
+        parser.error('检查模型 ID，备用模型需 C 组并开启 NC_CUBENCE_FAILOVER=1')
     groups=SEMANTIC if args.semantic else [QUESTIONS]
     failures=[]
     if args.autonomous:
@@ -232,6 +237,7 @@ def main():
         log=open(
             args.jsonl,'x',encoding='utf8',opener=lambda name,flags:os.open(name,flags,0o600))
         args.diagnostics=True
+    routes=Counter()
     calls=0
     complete=nc_support.complete
     def counted(*a,**kw):
@@ -243,11 +249,18 @@ def main():
 
     def record(reply,source,trace=None):
         actual=calls-before
+        for draft in (trace or {}).get('drafts',[]):
+            route=draft.get('route','primary')
+            routes[route]+=1
+            if draft.get('reason')=='模型超时':
+                routes[route+'_timeout']+=1
+            if route=='standby' and draft.get('decision')!='rejected':
+                routes['rescued']+=1
         if actual!=len((trace or {}).get('drafts',[])):
             failures.append((index,'模型调用与草稿数量不符'))
             print('诊断缺失',index,actual,flush=True)
         if log:
-            line=dict(schema=3,arm=args.arm,model=args.model,host=args.host,suite=suite_name,mode='live' if args.live else 'offline',
+            line=dict(schema=3,arm=args.arm,model=args.model,backup_model=args.backup_model or args.model,host=args.host,suite=suite_name,mode='live' if args.live else 'offline',
                       attempts=actual,group=group,index=index,buyer=' / '.join(parts),reply=reply,source=source,
                       elapsed_ms=round((monotonic()-started)*1000),trace=trace)
             print(json.dumps(line,ensure_ascii=False),file=log,flush=True)
@@ -267,7 +280,7 @@ def main():
             if not secret:
                 return 1
             case.client.post('/sales/settings',data=dict(_csrf=case.token,action='model',
-                             model=args.model,secret=secret,enabled=1))
+                             model=args.model,backup=args.backup_model,secret=secret,enabled=1))
             del secret
             case.action('save',**case.form)
             case.action('activate',confirm='yes')
@@ -386,6 +399,8 @@ def main():
         print(f"共 {total} 轮，{len(case.sent)} 条回复，AI 生成 {counts['generated']}，AI 识别后 NC 核验 {counts['facts']}，"
               f"本地处理 {counts['local']}，本地回退 {counts['fallback']}。")
         if args.diagnostics:
+            print(f"主线路 {routes['primary']} 次，超时 {routes['primary_timeout']} 次，备用线路 {routes['standby']} 次，"
+                  f"超时 {routes['standby_timeout']} 次，备用通过 {routes['rescued']} 次。")
             print('模型调用计数',calls,'，其中纠错也计入预算。')
             print('记录到的模型尝试次数',attempts,'，请逐条核对事实和语气。')
         return int(bool(failures) or (args.live and not counts['generated']))

@@ -1436,3 +1436,43 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
             self.assertIn('VIP',self.ask_trial('我现在又把憨憨会员开了'))
         self.assertIn('估算',dialog.continuity('我不信',[],{}, {},'','机器上传约 60–90T。'))
         self.assertNotIn('估算',dialog.continuity('我不信',[],{}, {},'','这款按天算。') or '')
+
+    def test_v133_live_style_duration_sequence(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',return_value={'text':'确实偏短。'}) as m:
+            for q,answer in [('租期太短了','01-24'),('能长点不','01-26'),('再加一个月','02-26')]:
+                self.assertIn(answer,self.ask_trial(q))
+            m.assert_not_called()
+        for q in ('不嫌租期太短了','租期太短了能送几天吗','太短了不要了','不是太短了'):
+            self.assertFalse(dialog.duration_objection(q))
+
+    def test_v133_public_prose(self):
+        for text in ('目前只有同系列公开测速参考，是分方向测的，不是这台机器的实测或保底速度。',
+                     '不是从你下单当天起算一个月。','不好意思哈，同款都是统一价，没法再便宜了。'):
+            self.assertEqual(dialog.writer_check(dict(text=text),[])[0],('chat',text))
+            for claim in ('但我保证能跑满','我给你优惠','你下单当天发货','已帮你锁定'):
+                self.assertIsNone(dialog.writer_check(dict(text=text+claim),[])[0])
+
+    def test_v133_timeout_site_context(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',return_value=None):
+            self.assertIn('黑盒',self.ask_trial('只刷馒头呢'))
+            self.ask_trial('馒头有V猫站没')
+            self.assertIn('不计下载',self.ask_trial('那只刷馒头呢'))
+            self.assertIn('白盒',self.ask_trial('只刷猫站呢'))
+            self.assertIn('选 RS',self.ask_trial('RS和G12选哪个'))
+
+    def test_v133_switch_models_on_timeout(self):
+        import nc_support as support
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C',NC_CUBENCE_FAILOVER='1',
+                        NC_SALES_AI_URL=support._CUBENCE[0]),patch('nc_support.http.client.HTTPSConnection') as transport:
+            self.start()
+            self.client.post('/sales/settings',data=dict(_csrf=self.token,action='model',
+                             model='first',backup='second',enabled=1))
+            conn=transport.return_value
+            response=conn.getresponse.return_value.__enter__.return_value
+            response.read.return_value=json.dumps({'choices':[{'message':{'content':'{"text":"能预装。"}'}}]}).encode()
+            response.status=200
+            conn.getresponse.side_effect=[TimeoutError(),conn.getresponse.return_value]
+            self.assertEqual(self.ask_trial('会教吗'),'能预装。')
+            self.assertEqual([json.loads(x.args[2])['model'] for x in conn.request.call_args_list],['first','second'])

@@ -64,7 +64,7 @@ def duration_objection(plain):
     if plain in ('几天','几天啊','几天呢','几天呀','几天了'):
         return False
     return bool(re.fullmatch(
-        r'(?:这|那|怎么|这时间|时间|这租期|租期)?(?:才|就|只剩|只有|也太|也就|有点)?'
+        r'(?:这|那|怎么|这时间|时间|这租期|租期)?(?:才|就|只剩|只有|也太|太|也就|有点)?'
         r'(?:这么|那么|这|那)?(?:几天|点时间|短|短了|短了点)(?:了|啊|呀|呢|吧|嘛|吗){0,2}'
         r'|(?:就)?(?:不能|能不能|能|可以|还是要|想要)(?:给我|换|来)?一?个?(?:时间)?(?:更|再)?(?:久|长|晚)一?点的?(?:吗|么|吧|不)?',plain))
 
@@ -786,9 +786,10 @@ def commercial_reason(norm):
     if re.search(r'(?:不是|并非|不能|不会|不得|没有)(?:没|不|无法|不能|不会)(?:给你)?(?:保证|保底|优惠|降价|打折)',public):
         return '不能承诺交易、代办或效果'
     public=re.sub(r'(?:不是|并非|不构成|不代表)(?:这台|机器|实测|每天|每月|每日|站内|入账|到账|上传){0,3}(?:的)?(?:保证|保底)', '估算',public)
+    public=re.sub(r'(?:不是|并非)(?:这台机器的|本机的?)?实测或保底速度','参考速度',public)
     public=re.sub(r'(?:不能|别|不要)(?:拿|把)(?:这个数|这个|估算值|它|这数)当(?:作)?(?:保底|保证)|(?:别|不要)按一定能用(?:完|满)来算','看实际情况',public)
     public=re.sub(r'(?:不会|不敢|不做|不作|无法|不能|没法|不是|不)(?:给你|做|作)?(?:保证|保底)','不确定',public)
-    public=re.sub(r'(?:不能|不支持|不提供|不再|没有|不)(?:再|额外)?(?:便宜|优惠|降价|打折|赠送|送几天)','不议价',public)
+    public=re.sub(r'(?:不能|没法|无法|不支持|不提供|不再|没有|不)(?:再|额外)?(?:便宜|优惠|降价|打折|赠送|送几天)','不议价',public)
     public=re.sub(r'开通(?=了?\s*(?:馒头)?\s*(?:VIP|会员))','办理',public,flags=re.I)
     public=re.sub(r'(?:不是|并非|不代表)(?:机器)?(?:当前|现在)?剩余(?:流量|量)','不代表实际余量',public)
     public=re.sub(r'(?:按|如果是)?满流量(?=的?(?:跑)?(?:一(?:个)?|整)?(?:完整)?周期|的经验)','满额度',public)
@@ -796,7 +797,7 @@ def commercial_reason(norm):
     # A comparison question and an explanation of the billing cycle are
     # not offers. Match just the public phrase; still validate the rest.
     public=re.sub(r'(?:可|能)?用到(?:哪天|几号|什么时候|啥时候)(?=$|[，,。?？!！、\s])','使用期限',public)
-    public=re.sub(r'(?:不是|并非|不按)(?:从|按)?下单(?=当?天|日|时间|那天|起算)','不按购买',public)
+    public=re.sub(r'(?:不是|并非|不按)(?:从|按)?(?:你|您)?下单(?=当?天|日|时间|那天|起算)','不按购买',public)
     public=re.sub(r'不确定到期前(?:能)?刷完','不一定够时间刷完',public)
     public=re.sub(r'不享受?(?:促销|下载)?优惠|(?:黑白盒[和及]|下载)优惠(?:规则)?(?=有冲突|失效)','站点记账规则',public)
     public=re.sub(r'不会(?:操作\s*RSS、改动\s*qB\s*任务或)?删除文件','不改文件',public,flags=re.I)
@@ -850,7 +851,7 @@ def writer_plan(panel,entries,key,focus,doc,turns,combined,facts,summary,tools,t
         nc_support.model_status.set('模型无结果')
         budget=deadline-start
         if allow_standby and not attempts:
-            budget*=0.6
+            budget*=0.55
         raw=nc_support.complete(panel,WRITER+TOOLS+SALES_STYLE,data,generate=True,
                                 timeout=budget,bounded=True,standby=standby)
         answer,reason=writer_check(raw,tools)
@@ -910,6 +911,17 @@ def continuity(q,turns,facts,entries,key,last):
         if item.get('enabled') and item.get('scope','') in ('',key) and not nc_memory.privacy_reason(item['body']):
             return item['body']
         return ''
+    # A short follow-up can refer to just one of several previously discussed sites.
+    mentions=nc_memory.site_mentions(q)
+    if len(mentions)==1:
+        start,end,name=mentions[0]
+        rest=nc_knowledge.normalized(q[:start]+'站点'+q[end:])
+        if re.fullmatch(r'(?:那|我|那我)?(?:只|就|单独|光|主要)?(?:想)?(?:刷|跑|用)站点(?:的话)?(?:呢|咋样|怎么样|行吗|行不|可以吗|可以不)?',rest):
+            return consultation(name+'能刷吗',facts,last,entries,key)
+    if len(nc_consult.families(q))==2 and re.search('选哪|推荐|哪个好',plain):
+        if all(entries.get(k,{}).get('enabled') and entries[k]['traffic']==nc_knowledge.DEFAULTS[k]['traffic']
+               for k in ('rs','g12')):
+            return '想省心刷流就选 RS，流量按月算。G12 要留意过去 24 小时的用量。'
     # The provider failed. Reuse only enabled seller material for this product.
     if key=='rs' and re.fullmatch(r'(?:一个月|每月|一月|一期)(?:真|大概)?(?:能|可以)?(?:刷|跑|上传)(?:到|出)?(?:几十t|多少t?)(?:吗|么|啊)?',plain):
         return reviewed('rs_estimate')
@@ -1038,7 +1050,7 @@ def prepare(panel,db,cfg,item,q,buyer,messages,stamp,since,renewal_context=False
                  result=fields,required=required)
     start=monotonic()
     nc_support.model_status.set('模型无结果')
-    raw=nc_support.complete(panel,QUOTE_STYLE,payload,generate=True,timeout=remaining,bounded=True)
+    raw=nc_support.complete(panel,QUOTE_STYLE,payload,generate=True,timeout=min(remaining,4),bounded=True)
     template=checked_template(raw,required)
     reason='待发送前核对' if template else (nc_support.model_status.get() if raw is None else '报价占位符或措辞不合规，保留 NC 答复')
     plan['attempts'].append(dict(intent='compose',route='primary',decision='compose' if template else 'rejected',

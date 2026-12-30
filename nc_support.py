@@ -55,6 +55,8 @@ def writer(panel):
             revision INTEGER NOT NULL DEFAULT 1)""")
         db.execute("""CREATE TABLE IF NOT EXISTS provider(
             id INTEGER PRIMARY KEY CHECK(id=1), model TEXT, target TEXT, secret TEXT, enabled INTEGER)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS backup_model(
+            id INTEGER PRIMARY KEY CHECK(id=1), target TEXT NOT NULL, model TEXT NOT NULL)""")
         db.execute("""CREATE TABLE IF NOT EXISTS clients(
             id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, scope TEXT NOT NULL,
             digest TEXT UNIQUE NOT NULL, prefix TEXT NOT NULL, created TEXT NOT NULL)""")
@@ -68,6 +70,15 @@ def reader(panel):
         db.row_factory = sqlite3.Row
         db.execute('BEGIN')
         yield db
+
+
+def backup_model(db,target):
+    # Read-only callers must also work before the first settings save after upgrade.
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='backup_model'").fetchone():
+        row=db.execute('SELECT model FROM backup_model WHERE id=1 AND target=?',(target,)).fetchone()
+        if row:
+            return row[0]
+    return ''
 
 
 def settings(panel, admin=False):
@@ -85,6 +96,8 @@ def settings(panel, admin=False):
             data.update(model=row['model'], configured=same, enabled=same and bool(row['enabled']),
                         changed=not same)
         if admin:
+            data['backup']=backup_model(db,data['target'])
+            data['secondary']=standby_url(data['target'])
             data['clients'] = db.execute(
                 'SELECT id,name,scope,prefix,created FROM clients ORDER BY id DESC').fetchall()
     return data
@@ -148,13 +161,13 @@ def standby_url(primary):
     return ''
 
 
-def complete(panel, prompt, payload, *, test=False, generate=False, timeout=6, bounded=False, standby=False):
+def complete(panel, prompt, payload, *, test=False, generate=False, timeout=6, bounded=False, standby=False, benchmark_model=None):
     """Opt-in wall clock limit, including DNS and slow streamed responses."""
     model_status.set("模型并发已满")
     if timeout<=0 or not MODEL_SLOTS.acquire(blocking=False):
         return None
     if not bounded:
-        return _complete(panel,prompt,payload,test,generate,timeout,standby)
+        return _complete(panel,prompt,payload,test,generate,timeout,standby,benchmark_model=benchmark_model)
     # A delayed transport keeps its slot until it actually exits. Late answers
     # are never consumed, and a stuck network cannot create unlimited threads.
     import queue
@@ -163,7 +176,7 @@ def complete(panel, prompt, payload, *, test=False, generate=False, timeout=6, b
     deadline=monotonic()+timeout
     def run():
         try:
-            result=_complete(panel,prompt,payload,test,generate,timeout,standby,deadline)
+            result=_complete(panel,prompt,payload,test,generate,timeout,standby,deadline,benchmark_model)
             done.put((result,model_status.get()))
         except Exception:
             done.put((None,'模型调用异常'))
@@ -181,30 +194,36 @@ def complete(panel, prompt, payload, *, test=False, generate=False, timeout=6, b
     return result
 
 
-def _complete(panel,prompt,payload,test,generate,timeout,standby,deadline=None):
+def _complete(panel,prompt,payload,test,generate,timeout,standby,deadline=None,benchmark_model=None):
     try:
         model_status.set("检查模型设置和地址")
         url = endpoint()
         with reader(panel) as db:
             row = db.execute('SELECT * FROM provider WHERE id=1').fetchone()
+            alternate=backup_model(db,url) if standby else ''
         if not url or not row or row['target'] != url or not (test or row['enabled']):
             return None
         if not row['secret'].startswith(panel.CREDENTIAL_CIPHER_PREFIX):
             return None
+        model=alternate or row['model']
+        if benchmark_model is not None:
+            if not test or not generate or not valid_model(benchmark_model):
+                return None
+            model=benchmark_model
         key = panel.decrypt_credential(row['secret'])
-        params = dict(model=row['model'], messages=[
+        params = dict(model=model, messages=[
             {'role':'system','content':prompt},
             {'role':'user','content':json.dumps(payload, ensure_ascii=False)}])
         if generate:
             params['max_tokens'] = 300
-            if row['model'].lower().startswith('qwen'):
+            if model.lower().startswith('qwen'):
                 params['enable_thinking'] = False
         body = json.dumps(params, ensure_ascii=False).encode()
         model_status.set("请求过长")
         if len(body)>48000:
             return None
         if standby:
-            url=standby_url(url) if generate and not test else ''
+            url=standby_url(url) if generate and (not test or benchmark_model is not None) else ''
             if not url:
                 return None
         if deadline is not None:
@@ -265,11 +284,16 @@ def field(name, size, optional=False):
     return value
 
 
+def valid_model(model):
+    return bool(re.fullmatch(r'[A-Za-z0-9/_.:+-]{1,120}',model))
+
+
 def save_model(panel, db):
     target = endpoint()
     model = field('model', 120)
     key = field('secret', 1024, True)
-    if not target or not re.fullmatch(r'[A-Za-z0-9/_.:+-]+', model):
+    backup=field('backup',120,True)
+    if not target or not valid_model(model) or (backup and not valid_model(backup)):
         raise ValueError('请检查服务地址与模型名称。')
     if key:
         if not re.fullmatch(r'[!-~]+', key) or key.startswith(panel.CREDENTIAL_CIPHER_PREFIX):
@@ -280,6 +304,10 @@ def save_model(panel, db):
         if not old:
             raise ValueError('首次配置或更换服务地址后需要填写密钥。')
         encrypted = old['secret']
+    if 'backup' in request.form or db.execute('SELECT 1 FROM provider WHERE target<>?',(target,)).fetchone():
+        db.execute('DELETE FROM backup_model')
+        if backup:
+            db.execute('INSERT INTO backup_model VALUES(1,?,?)',(target,backup))
     db.execute('INSERT OR REPLACE INTO provider VALUES(1,?,?,?,?)',
                (model, target, encrypted, int(request.form.get('enabled') == '1')))
 
@@ -289,6 +317,7 @@ def change(panel, db, action):
         save_model(panel, db)
     elif action == 'clear':
         db.execute('DELETE FROM provider')
+        db.execute('DELETE FROM backup_model')
     elif action in ('add', 'edit', 'delete'):
         if action != 'delete':
             values = (field('title', 100), field('keywords', 200, True), field('answer', 1500),
@@ -321,12 +350,59 @@ def change(panel, db, action):
         raise ValueError('未知操作。')
 
 
+# Public synthetic prompts only. No conversation store, inventory, tools or chat dispatch.
+PROBES={
+    'site': ('只刷馒头呢', '我没开馒头会员', '馒头按黑盒算，普通号会计下载，单种建议限速 95 MB/s。',
+             ('黑盒','计下载','95')),
+    'estimate': ('我不信', '一个月真能刷几十 T？', '满额度一期机器上传经验估计 60–90T，受种子热度影响，站内入账另算。',
+                 ('热度','估','入账')),
+    'price': ('你便宜点', '别人家才60', '同款统一价，不议价，不跟价，不送天数。', ('统一价',)),
+}
+
+
+def compare_models(panel,cfg):
+    import nc_dialogue as dialogue
+    case=request.form.get('case','')
+    route=request.form.get('route','')
+    candidate=field('candidate',120)
+    if (not cfg['configured'] or request.form.get('paid')!='1' or case not in PROBES
+            or route not in ('primary','standby') or not valid_model(candidate)
+            or (route=='standby' and not cfg.get('secondary'))
+            or (route=='primary' and candidate==cfg['model'])):
+        raise ValueError('请检查候选模型、可用线路和计费确认。同线路请选择不同模型。')
+    question,last,context,points=PROBES[case]
+    data=dict(question=question,history=[dict(role='买家',text=last)],context=[context],tools=[])
+    results=[]
+    for model,secondary in ((cfg['model'],False),(candidate,route=='standby')):
+        start=monotonic()
+        raw=complete(panel,dialogue.WRITER+dialogue.TOOLS+dialogue.SALES_STYLE,data,
+                     generate=True,test=True,timeout=8,bounded=True,standby=secondary,benchmark_model=model)
+        elapsed=round((monotonic()-start)*1000)
+        answer,reason=dialogue.writer_check(raw,[])
+        text=answer[1] if answer else ''
+        results.append(dict(model=model,route='备用线路' if secondary else '主线路',ms=elapsed,
+                            text=text,status=model_status.get() if raw is None else reason or '通过',
+                            hits=[point for point in points if point in text]))
+    return dict(question=question,last=last,points=points,rows=results,case=case,route=route,candidate=candidate)
+
+
 def install(panel):
+    comparisons=Quota()
     @panel.app.route('/sales/settings', methods=['GET', 'POST'])
     def sales_settings():
         try:
             if request.method == 'POST':
                 action = request.form.get('action')
+                if action=='compare':
+                    try:
+                        cfg=settings(panel,True)
+                        if not comparisons.allow('compare',limit=5):
+                            raise ValueError('本分钟对比次数已达上限，请稍后重试。')
+                        report=compare_models(panel,cfg)
+                        return render_template('sales_settings.html',cfg=cfg,scopes=SCOPES,tab='ai',report=report)
+                    except ValueError as error:
+                        flash(str(error),'error')
+                        return redirect(url_for('sales_settings',tab='ai'),code=303)
                 if action == 'test':
                     choice = classify(panel, '现在有货吗？', {'stock': '库存', 'manual': '人工'}, test=True)
                     flash('模型连接成功，测试问题已识别为库存咨询。' if choice == 'stock' else

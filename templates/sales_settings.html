@@ -64,6 +64,8 @@
         <form class="edit" method="post" autocomplete="off">
           {{ csrf_input() }}
           <label>模型名称<input name="model" value="{{ cfg.model }}" maxlength="120" required placeholder="填写服务商提供的模型 ID"></label>
+          <label>备用模型（选填）<input name="backup" value="{{ cfg.backup or '' }}" maxlength="120" placeholder="留空时备用线路沿用主模型"></label>
+          <small>{{ 'C 模式可切换至 ' ~ cfg.secondary if cfg.secondary else '备用线路未启用。仅支持服务端开启的 Cubence 双线路。' }}</small>
           <label>模型 API Key<input type="password" name="secret" autocomplete="new-password" maxlength="1024" placeholder="{{ '留空保留原密钥' if cfg.configured else '填写模型服务密钥' }}"></label>
           <label class="inline"><input type="checkbox" name="enabled" value="1" {% if cfg.enabled %}checked{% endif %}>启用模型服务（含原有辅助匹配）</label>
           <div class="row">
@@ -82,6 +84,41 @@
         <a href="{{ url_for('sales_desk') }}">试一条客户咨询 →</a>
       </section>
     </div>
+    {% if cfg.configured %}
+    <section class="panel" id="compare">
+      <h2>模型测速与回复对比</h2>
+      <p>用同一道模拟题对比已保存的 {{ cfg.model }} 和候选模型。只发送内置资料，每侧最多等待 8 秒。结果仅供参考，不会更换模型。</p>
+      <form class="edit" method="post" action="#compare">
+        {{ csrf_input() }}
+        <input name="action" type="hidden" value="compare">
+        <div class="grid">
+          <label>候选模型<input required name="candidate" maxlength="120" value="{{ report.candidate if report else cfg.backup }}" placeholder="服务商支持的模型 ID"></label>
+          <label>候选线路<select name="route"><option value="primary">主线路</option>
+            {% if cfg.secondary %}<option value="standby" {% if report and report.route=='standby' %}selected{% endif %}>备用线路</option>{% endif %}
+          </select></label>
+        </div>
+        <label>模拟场景<select name="case">
+          {% for key,label in [('site','会员状态与站规'),('estimate','质疑上传估算'),('price','买家议价')] %}
+          <option value="{{ key }}" {% if report and report.case==key %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select></label>
+        <label class="inline"><input type="checkbox" name="paid" value="1" required>同意本次发起两次可能计费的请求，即使模型服务已关闭</label>
+        <button>开始对比</button>
+      </form>
+      {% if report %}
+        <p>买家先说「{{ report.last }}」，接着问「{{ report.question }}」。参考词为 {{ report.points|join('、') }}，命中只代表字面匹配，请核对语义。</p>
+        <div class="grid">
+          {% for row in report.rows %}
+          <article class="hint" style="overflow-wrap:anywhere">
+            <strong>{{ row.model }} · {{ row.route }}</strong>
+            <p>{{ row.ms }} ms · {{ row.status }}</p>
+            {% if row.text %}<p>{{ row.text }}</p><small>命中 {{ row.hits|join('、') or '无' }}</small>{% endif %}
+          </article>
+          {% endfor %}
+        </div>
+      {% endif %}
+    </section>
+    {% endif %}
   {% elif tab == 'api' %}
     <div class="grid">
       <section class="panel">
