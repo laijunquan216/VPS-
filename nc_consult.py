@@ -39,6 +39,9 @@ def focus(key,q,facts,previous):
     if re.search('两个站|这俩|这些站|分别|哪个刷|推荐.*哪个|哪个.*(?:盒|会员|VIP|限速)',q,re.I):
         sites=list(facts.get('各站会员',{}))[-10:] or sites
     old=previous.get('topic') if previous.get('product')==key else ''
+    target=previous.get('active_site') if old=='site' else None
+    if target and re.fullmatch(r'(?:那|这个站|那个站|刚才那个|你推荐的)*(?:单种|限速|下载|会员|黑盒|白盒|备案|HR|保种|算下载|下Free)(?:限速|设多少|多少|呢|吗|算|怎么算|有要求吗|怎么设)*[？?。]?',q.strip(),re.I):
+        return dict(product=key,topic='site',sites=[target],active_site=target)
     topic=''
     if re.search('限速面板|监控|托管|删.*(?:种|文件)|仅监|保护分类|限速.*保.*种|只勾.*[Rr][Ss][Ss]',q) or (old=='panel' and re.search('HR|种子|分类|RSS|暂停|文件|做种|会停|被动|限速|下载中的|那下载的',q,re.I)):
         topic='panel'
@@ -62,7 +65,10 @@ def focus(key,q,facts,previous):
         topic='estimate'
     elif old and re.search('保证|忽悠|真的|真能|靠谱吗|多少|有人|恢复|限速|那下载|然后|第二天|超过|能达到',q):
         topic=old
-    return dict(product=key,topic=topic,sites=sites)
+    result=dict(product=key,topic=topic,sites=sites)
+    if topic=='site' and len(sites)==1 and nc_memory.site_name(q):
+        result['active_site']=sites[0]
+    return result
 
 
 RATE_FACTORS={'Mbps':125000,'MB/s':1000000,'MiB/s':1048576,'Gbps':125000000}
@@ -116,6 +122,10 @@ def site_cards(entries,key,sites,facts,rows):
             item=entries.get('review_'+code+'_'+topic,{})
             if item.get('enabled') and item.get('scope','') in ('',key) and not nc_memory.blocked(item['body']):
                 card['卖家核定_'+topic]=item['body'][:320]
+        if (code=='PTER' and re.search(r'vip\s*[+＋]\s*黄星免下载',card.get('VIP历史条件',''),re.I)
+                and '卖家核定_vip' not in card and '卖家核定_box' not in card):
+            card['免计下载条件']={'同时需要':['VIP','黄星'],'黄星':facts.get('猫站黄星','未知'),
+                              '已满足':level=='已开通 VIP' and facts.get('猫站黄星')=='有'}
         cards[name]=card
     return cards
 
@@ -137,6 +147,73 @@ def rate_advice(cards,q,focus):
     single=card.get('单种参考 MB/s','')
     old='旧表单种参考是 '+single+' MB/s，' if re.fullmatch(r'\d+(?:\.\d+)?',single) else ''
     return name+old+'但'+card['限速待核对']+'。先核对站内单位和限速范围，别直接照填。'
+
+
+def track_choice(focus,facts,reply):
+    # Prefer an explicit recommendation over a site named in the preamble.
+    candidates=[]
+    for start,end,name in nc_memory.site_mentions(reply):
+        if name not in facts.get('各站会员',{}):
+            continue
+        prefix=reply[:start].strip()
+        if re.search(r'(?:^|[，。！：,])(?:那就|还是|我会|我)?(?:建议|优先|推荐|先|就|选|刷)(?:优先)?(?:刷|用|选|看看)?$',prefix):
+            focus.update(topic='site',active_site=name,sites=[name])
+            return
+        if not prefix and re.match('[。，！,]|更合适|更划算',reply[end:]):
+            candidates.append(name)
+    if len(candidates)==1:
+        focus.update(topic='site',active_site=candidates[0],sites=candidates)
+
+
+def benefit_answer(cards,q,focus,last):
+    """Use only a documented condition, and distinguish a hypothetical from buyer history."""
+    rule=cards.get('猫站',{}).get('免计下载条件')
+    if not rule or focus['sites']!=['猫站']:
+        return ''
+    if not (re.search('黄星|免下载|免计下载|下载算|算下载|计下载|下载计',q)
+            or ('黄星' in last and re.fullmatch('(?:那|我)?(?:现在呢|还免吗|有|有的|没|没有|那呢)[？?]?',q))):
+        return ''
+    if re.search('刚说|记得|说过',q):
+        return {'有':'你说猫站有黄星。','无':'你说猫站没有黄星。','未知':'你还没确认猫站有没有黄星。'}[rule['黄星']]
+    if re.search('如果|假如|假设|要是',q):
+        return '按旧表，猫站有 VIP 再加黄星，才满足免计下载条件。'
+    if re.fullmatch('(?:那)?(?:现在呢|还免吗)[？?]?',q):
+        return '按旧表，你说的两项条件都满足了。' if rule['已满足'] else '目前还不能按免计下载来算。'
+    if rule['已满足']:
+        return '按你说的 VIP 加黄星，符合猫站旧表里的免计下载条件。'
+    if rule['黄星']=='无':
+        return '没黄星的话，按猫站旧表，单有 VIP 还不够。'
+    if rule['黄星']=='有':
+        return '有黄星还得同时有 VIP，才符合猫站旧表的免计下载条件。'
+    return '猫站按旧表要 VIP 和黄星同时满足。你有黄星吗？'
+
+
+def benefit_check(cards,text,question,focus):
+    """Do not transfer a conditional exemption to every VIP or to another site."""
+    cat=cards.get('猫站',{})
+    rule=cat.get('免计下载条件')
+    if not rule or rule['已满足']:
+        return ''
+    if re.search('带宽|服务器流量|机器流量',question) and '猫站' not in text:
+        return ''
+    names={m[2] for m in nc_memory.site_mentions(text)}
+    if '猫站' not in names and (names or focus.get('sites')!=['猫站']):
+        return ''
+    # Scope the check to clauses following the site, stopping at the next named site.
+    mentions=nc_memory.site_mentions(text)
+    parts=[text[end:mentions[i+1][0] if i+1<len(mentions) else None]
+           for i,(_,end,name) in enumerate(mentions) if name=='猫站'] if mentions else [text]
+    if not any(re.search('免(?:计|算)?下载|不(?:计|算)(?:入)?下载|下载(?:量)?不(?:计|算|入账|扣)',part)
+               and not re.search('(?:要|需|看|确认|同时|还得|才|是否|得有).{0,10}黄星|黄星.{0,4}才',part)
+               for part in parts):
+        return ''
+    answer=benefit_answer(cards,question,focus,'')
+    if answer:
+        return answer
+    answer='猫站按旧表要 VIP 和黄星同时满足，单有 VIP 不能认定免计下载。'
+    if rule['黄星']=='未知' and cat['买家会员']=='已开通 VIP':
+        answer+='你有黄星吗？'
+    return answer
 
 
 def site_preference(cards,entries,key):

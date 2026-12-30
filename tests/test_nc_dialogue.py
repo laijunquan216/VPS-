@@ -401,12 +401,12 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
         import nc_memory as memo
         self.start()
         earlier=[]
-        for i in range(130):
+        for i in range(170):
             self.incoming(f'第{i}次问候')
             earlier.append(self.msg.copy())
         self.incoming('我来了')
         turns=memo.merge(base.service,[],earlier,'u1',self.stamp,0,0)
-        self.assertEqual(len(turns),120)
+        self.assertEqual(len(turns),160)
         self.assertEqual(turns[0]['text'],'第10次问候')
         def buy(q):
             return dict(role='买家',text=q)
@@ -1897,3 +1897,61 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
         self.assertNotIn('卖家核定_speed',cards()['朱雀'])
         row[2]='合计 1 Gbps'
         self.assertNotIn('限速待核对',cards()['朱雀'])
+
+    def test_v140_recommendation_focus(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',return_value=dict(text='好的。')) as m:
+            self.ask_trial('馒头有V猫站没')
+            m.return_value=dict(text='推荐馒头，你有VIP。')
+            self.assertIn('馒头',self.ask_trial('刷哪个'))
+            m.return_value=dict(text='猫站单种参考不限速。')
+            self.assertIn('馒头',self.ask_trial('单种呢'))
+            self.assertEqual(m.call_args.args[2]['focus']['active_site'],'馒头')
+            self.assertEqual(list(m.call_args.args[2]['站点档案']),['馒头'])
+            self.assertIn('猫站',self.ask_trial('猫站单种呢'))
+
+    def test_v140_conditional_vip(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',return_value=dict(text='猫站 VIP 不计下载。')) as m:
+            self.assertIn('黄星',self.ask_trial('猫站有V'))
+            self.assertIn('黄星',self.ask_trial('没有'))
+            self.assertEqual(m.call_args.args[2]['站点档案']['猫站']['免计下载条件']['黄星'],'无')
+            self.ask_trial('猫站我有黄星')
+            self.assertTrue(m.call_args.args[2]['站点档案']['猫站']['免计下载条件']['已满足'])
+            self.assertIn('黄星',self.ask_trial('猫站黄星没了'))
+
+    def test_v140_estimate(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',return_value=dict(text='站内入账看种子。')):
+            self.ask_trial('馒头有VIP')
+            self.assertIn('60–90T',self.ask_trial('一个月多少上传'))
+            self.assertNotIn('60–90T',self.ask_trial('站内入账多少'))
+
+    def test_v140_normal_refusals(self):
+        for reply in ['老客户也不另打折、不送天数哈。','没法单独优惠哈。','这个保证不了，得看种子。',
+                      '你可以对比下那台剩多少流量。','满流量一个月估计能上传60–90T。']:
+            self.assertFalse(dialog.commercial_reason(reply),reply)
+            for extra in ['已锁定','现在72元','保证到账','给你打折','还剩120T']:
+                self.assertTrue(dialog.commercial_reason(reply+extra),extra)
+
+    def test_v140_badge_fallback(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',return_value=None):
+            self.ask_trial('猫站有VIP')
+            self.assertIn('黄星',self.ask_trial('假如有黄星呢'))
+            self.assertIn('还没确认',self.ask_trial('我刚说我有黄星了吗'))
+            self.assertIn('符合',self.ask_trial('猫站有VIP和黄星'))
+            self.assertIn('不够',self.ask_trial('猫站黄星没了'))
+
+    def test_v140_history(self):
+        data=dict(history=[dict(role='买家',text=str(i)+'问'*175) for i in range(160)])
+        dialog.fit_history(data)
+        self.assertEqual(len(data['history']),160)
+
+    def test_v140_merchant_priority(self):
+        c=dialog.nc_consult
+        entries=dialog.nc_knowledge.initial()
+        entries['review_PTER_vip']=dict(enabled=True,scope='rs',body='以站内新公告为准。')
+        row=['PTER']+['']*10+['VIP+黄星免下载量','','']
+        self.assertNotIn('免计下载条件',c.site_cards(entries,'rs',['猫站'],{},[row])['猫站'])
+        self.assertIn('免计下载条件',c.site_cards(entries,'g12',['猫站'],{},[row])['猫站'])

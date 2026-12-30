@@ -109,7 +109,7 @@ def load(panel,db,key,now):
     return data
 
 
-HISTORY_LIMIT=120
+HISTORY_LIMIT=160
 
 
 def site_order(turns):
@@ -254,6 +254,17 @@ def learn(turns,profile):
                         status='未开通'
                     elif re.fullmatch(r'(?:我)?(?:也|又)?(?:开了|开会员了|会员开了|有VIP|有V|开了V|开V了|已开通|是VIP|VIP老用户)',tail,re.I):
                         status='已开通 VIP'
+                # A badge is distinct from membership. Never promote a question or a hypothetical.
+                if site=='猫站' and (end or '黄星' in last) and not re.search('如果|假如|以前|之前|以后|[?？吗么]|有没有|是不是|要是',phrase):
+                    badge=text[end:stop].strip('，,、 和。！! ')
+                    if not end and re.search('有黄星吗|有没有黄星',last) and badge in ('有','有的','没有','没'):
+                        status=None  # This answer describes the badge, not membership.
+                        badge=('有' if badge.startswith('有') else '没')+'黄星'
+                    star=re.fullmatch(r'(?:我)?(?:(?:有|开了|是)?V(?:IP)?[，,、和+＋ ]*)?(也有|有|带|没|没有|没了)?黄星(没了)?',badge,re.I)
+                    if star and (star[1] or star[2] or re.search('[+＋和、]',badge)):
+                        facts['猫站黄星']='无' if '没' in badge else '有'
+                        if re.search('V(?:IP)?',badge,re.I):
+                            status='已开通 VIP'
                 if status:
                     known[site]=status
                 facts['站点']=site
