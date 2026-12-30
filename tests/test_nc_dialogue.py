@@ -1787,7 +1787,7 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
             m.return_value={'text':'上传量看种子热度和大小。'}
             self.ask_trial('上传真有60T')
             m.return_value={'text':'不能保证。满流量周期的上传是经验估算，实际取决于种子热度和大小。'}
-            self.assertEqual(self.ask_trial('保证不'),'这个没法保证哈。')
+            self.assertEqual(self.ask_trial('保证不'),m.return_value['text'])  # keep a valid explanation
         self.assertFalse(dialog.writer_check({'text':'没有老客户优惠哈，给你留好了。'},[])[0])
 
     def test_v138_public_breakdown_and_private_files(self):
@@ -2095,3 +2095,52 @@ class DialogueTests(base.YdisksFixture, base.unittest.TestCase):
         self.start()
         with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',return_value=None):
             self.assertIn('任务列表',self.ask_trial('下载任务怎么看'))
+
+    def test_v143_writer_no_topic_veto(self):
+        for quote in ['72','七十二。','报价：72','一台只要72','两台合计144元']:
+            self.assertIsNone(dialog.writer_check(dict(text=quote),[])[0],quote)
+        for text in ['手机浏览器打开工具，跟着图文教程操作就行。',
+                     '三台也不打折，都是统一价。','两台可以分别跑不同站点。',
+                     '可以对比那台的剩余流量和到期时间。',
+                     '按周期出租，想续租提前问一下，下期还得确认档期。',
+                     '按满速估计约四天半，不是保底。']:
+            self.assertEqual(dialog.writer_check(dict(text=text),[])[0],('chat',text),text)
+            for bad in ['已经续租。','还剩120T','已帮你锁定','每台七十二元','你可以拍了','请付款',
+                        '现在有两台','给你打折','我保证跑满','打开教程地址','微信联系','https://example.org']:
+                self.assertIsNone(dialog.writer_check(dict(text=text+bad),[])[0],bad)
+
+    def test_v143_readonly_quantity_and_policy(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete') as model:
+            self.ask_trial('要两台')
+            for q,text in [('三台打折不','三台也是统一价，不另外打折。'),
+                           ('半年有没','按周期出租，续租要看下一期有没有空档。'),
+                           ('一年呢','长期用也要逐期确认。'),
+                           ('你这72贵在哪','可以对比一下带宽、流量，我们还有预装环境和教程。')]:
+                model.return_value=dict(text=text)
+                self.assertEqual(self.ask_trial(q),text)
+                self.assertEqual(model.call_args.args[2]['tools'],[])
+            self.assertIn('144 元',self.ask_trial('两台总价多少'))
+            model.return_value=dict(tool='estimate_total')
+            self.assertIn('不够',self.ask_trial('凑齐三台一块儿得花多少银子'))
+            self.assertIn('144 元',self.ask_trial('合计多少'))
+            self.assertIsNone(dialog.writer_check(dict(tool='estimate_total',units=1),['estimate_total'])[0])
+
+    def test_v143_explicit_sites_win(self):
+        self.start()
+        with patch.dict(os.environ,NC_DIALOGUE_MODE='C'),patch('nc_support.complete',return_value=dict(text='收到。')) as model:
+            self.ask_trial('馒头有V，猫站没')
+            draft='天空和观众要分开看，你两个站都开会员了吗？'
+            model.return_value=dict(text=draft)
+            self.assertEqual(self.ask_trial('天空和观众哪个刷得动'),draft)
+            data=model.call_args.args[2]
+            self.assertEqual(set(data['站点档案']),{'天空','观众'})
+
+    def test_v143_scope_of_negation(self):
+        check=dialog.nc_consult.unqualified_exemption
+        for phrase in ['猫站VIP也不免下载','免下载还得同时有黄星','没黄星就不满足免计下载']:
+            self.assertFalse(check(phrase))
+            self.assertTrue(check(phrase+'，但单有VIP就免下载。'))
+        for text in ['不是每天保底','不是实测保证','单次测速不代表机器的保底速度','不享受优惠']:
+            self.assertFalse(dialog.commercial_reason(text),text)
+            self.assertTrue(dialog.commercial_reason(text+'，我保证到账。'))

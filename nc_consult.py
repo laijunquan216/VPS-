@@ -36,7 +36,7 @@ def focus(key,q,facts,previous):
     sites=list(dict.fromkeys(m[2] for m in nc_memory.site_mentions(q)))
     if not sites and facts.get('站点'):
         sites=[facts['站点']]
-    if re.search('两个站|这俩|这些站|分别|哪个刷|推荐.*哪个|哪个.*(?:盒|会员|VIP|限速)',q,re.I):
+    if not nc_memory.site_mentions(q) and re.search('两个站|这俩|这些站|分别|哪个刷|推荐.*哪个|哪个.*(?:盒|会员|VIP|限速)',q,re.I):
         sites=list(facts.get('各站会员',{}))[-10:] or sites
     old=previous.get('topic') if previous.get('product')==key else ''
     target=previous.get('active_site') if old=='site' else None
@@ -195,11 +195,13 @@ def unqualified_exemption(part):
         for claim in re.finditer(r'免(?:计|算)?下载|不(?:计|算)(?:入)?下载|下载(?:量)?不(?:计|算|入账|扣)',clause):
             before=clause[:claim.start()]
             after=clause[claim.end():]
-            if re.search(r'(?:不享受|不享有|不能享受|不符合|不具备|没法享受|无法享受)$',before):
+            if re.search(r'(?:不|不满足|不享受|不享有|不能享受|不符合|不具备|没法享受|无法享受|别急着按)$',before):
                 continue
             if re.search(r'(?:不能|不应|不可|没法|无法|不代表|不等于|不自动|不一定|不算|并非|不是|别|是否)(?:直接|当成|按|认定|说|算|就|享受|自动|能|有|可以|你|是|会){0,5}$',before):
                 continue
-            if re.match(r'(?:量)?(?:就?不算你享有|条件|资格|权益|待遇|规则|得|要|需|还要|还需|取决于|看|不成立|不满足|要看)',after):
+            if re.match(r'(?:量)?(?:就?不算你享有|条件|资格|权益|待遇|规则|得|要|需|还要|还需|还得|都不满足|取决于|看|不成立|不满足|要看)',after):
+                continue
+            if re.search(r'两项(?:一起|同时)?才(?:按历史待遇)?$',before):
                 continue
             if re.search(r'黄星.{0,6}(?:才|同时满足|都满足|一起满足|缺一不可)',before):
                 continue
